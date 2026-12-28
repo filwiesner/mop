@@ -25,7 +25,8 @@ done
 "$here/../../../mop" facts "$repo" | grep -E '^[^	]*\.kts?	' |
   # The compiler's side doesn't list some parts of other things, or say what's empty.
   awk -F'\t' '$3 !~ /^(argument|lambda|default)$/ && !($3 == "receiver" && $5 ~ /^in=(call|reference) /) && !($3 == "annotation" && $5 !~ /^in=(type|type-argument|type-parameter|supertype|receiver|input|result) /)' |
-  sed -E '/	(comment|doc|tag)	|	in=tag /s/	written=[^	]*//
+  sed -E 's/	inferred=[^	]*$//
+  /	(comment|doc|tag)	|	in=tag /s/	written=[^	]*//
   /	(function|catch|tag)	/{
     s/	words=empty(	|$)/\1/
     s/(	words=[^	]*),empty/\1/

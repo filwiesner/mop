@@ -223,7 +223,24 @@ Item is nullable
 - A function that doesn't say what it returns still has a `result` named `"Unit"` or `"Void"`, but that isn't
   `written` as anything.
 - A `type-parameter` has a `type` for each thing it has to be: `T` in `<T : Shape>` has the type `Shape`.
-- Rules only see types that are written down, so `val names = load()` has none.
+
+Many types aren't written down. `typed` and `returns` also find those that are clear from the rest of the file:
+
+```
+val state = MutableStateFlow(0)     // typed "MutableStateFlow"
+val names = load()                  // typed "List", because of the next line
+fun load() = listOf("a", "b")       // returns "List"
+```
+
+- `mop` understands a constructor, a text, number or `true`, a cast, a comparison, a function or property from the
+  same file, and Kotlin's own functions such as `listOf`. A call that starts with a capital letter counts as a
+  constructor.
+- It doesn't look into other files or libraries, so `val stops = repository.stops()` has no type. Neither does anything
+  that isn't clear, such as an `if` or a chain of calls.
+- That's why `not Property typed "Foo"` is also true when the type isn't known. To report something because of the type
+  it has, say which types are wrong instead of which are right.
+- `has type` and `has result` only find types that are written down, and `inferred` only the others.
+- `mop facts FILE` shows the types it worked out, as in `inferred=List`.
 
 ## Comments
 

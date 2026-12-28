@@ -1498,6 +1498,7 @@ priv fn Program.holds(p: Program, a: Atom, f: SourceFile, s: u64) -> bool {
         .Written => p.text_matches(a, f.written(s))
         .Calls => e.kind() == CALL && p.is_named(a, f, e.name)
         .Uses => p.uses_name(a, f, s, e.next())
+        .Inferred => p.is_named(a, f, f.inferred_type(s))
         _ => false
     }
 }

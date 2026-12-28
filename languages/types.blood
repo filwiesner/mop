@@ -1,0 +1,316 @@
+namespace mop
+
+// Types that aren't written down but are clear from the rest of the file, as in `val state = Foo()`. A rule says
+// that code is wrong because of these, so there's no type whenever there's doubt.
+
+const TYPE: u64 = term("type")
+const DEFAULT: u64 = term("default")
+const ARGUMENT: u64 = term("argument")
+const ANNOTATION: u64 = term("annotation")
+const TYPE_PARAMETER: u64 = term("type-parameter")
+const STRING: u64 = term("string")
+const NUMBER: u64 = term("number")
+const BOOLEAN: u64 = term("boolean")
+
+/// How many declarations to go through, as in `val a = b` and `val b = load()`.
+const MOST_HOPS: u64 = 5
+
+/// The type of a property or function that doesn't say it, or nothing when that isn't clear.
+pub fn SourceFile.inferred_type(f: SourceFile, e: u64) -> str {
+    let kind = f.entities[e].kind()
+    if kind != PROPERTY && kind != FUNCTION {
+        return ""
+    }
+    if f.has_part(e, if kind == FUNCTION { RESULT } else { TYPE }) { "" } else { f.type_of_value(e, MOST_HOPS) }
+}
+
+/// The type something is declared with, or the one it's inferred to have.
+priv fn SourceFile.type_of(f: SourceFile, e: u64, hops: u64) -> str {
+    let one = f.entities[e]
+    // The type that's written is of one of them.
+    if f.has_modifier(e, "vararg") || f.has_modifier(e, "...") {
+        return ""
+    }
+    let written = f.part_of(e, if one.kind() == FUNCTION { RESULT } else { TYPE })
+    if written == NONE {
+        return if one.kind() == PARAMETER || hops == 0 { "" } else { f.type_of_value(e, hops - 1) }
+    }
+    let name = f.entities[written].name.clone()
+    // The `T` in `fun <T> load(): T` is up to the caller.
+    for i in e + 1..one.next() {
+        if f.entities[i].kind() == TYPE_PARAMETER && f.entities[i].inside() == e && f.entities[i].name == name {
+            return ""
+        }
+    }
+    name
+}
+
+/// The type of what a property starts with, or of what `fun a() = …` returns.
+priv fn SourceFile.type_of_value(f: SourceFile, e: u64, hops: u64) -> str {
+    let one = f.entities[e]
+    if one.kind() == PROPERTY {
+        // Without a starting value, it's a getter or `by lazy { }`. Swift's `(a, b)` takes something apart.
+        let start = f.part_of(e, DEFAULT)
+        if start == NONE || one.name.starts_with("(") {
+            return ""
+        }
+        let value = f.entities[start]
+        if value.is(STRING) {
+            return "String"
+        }
+        if value.is(BOOLEAN) {
+            return truth(f.lang)
+        }
+        if value.is(NUMBER) {
+            return number_type(f.written(start), f.lang)
+        }
+    }
+    let values = f.values_of(e)
+    if values.len() != 1 {
+        return ""
+    }
+    let c = values[0]
+    let kind = f.entities[c].kind()
+    if kind == OPERATION {
+        f.type_of_operation(c)
+    } else if kind == REFERENCE {
+        let d = f.declaration_of(c)
+        if d == NONE { "" } else { f.type_of(d, hops) }
+    } else {
+        f.type_of_call(c, e, hops)
+    }
+}
+
+priv fn truth(lang: Lang) -> str {
+    if lang == .Kotlin { "Boolean" } else { "Bool" }
+}
+
+priv fn number_type(code: str, lang: Lang) -> str {
+    let digits = code.replace("_", "").lower()
+    let is_hex = digits.contains("0x")
+    let is_fraction = digits.contains(".") || (!is_hex && digits.contains("e"))
+    if lang == .Swift {
+        return if is_fraction { "Double" } else { "Int" }
+    }
+    if digits.contains("u") {
+        return if digits.ends_with("l") { "ULong" } else { "UInt" }
+    }
+    if digits.ends_with("l") {
+        "Long"
+    } else if !is_hex && digits.ends_with("f") {
+        "Float"
+    } else if is_fraction {
+        "Double"
+    } else if digits.len() > 9 {
+        // It's a `Long` if it doesn't fit.
+        ""
+    } else {
+        "Int"
+    }
+}
+
+/// `a as Foo` is a `Foo`, and comparing gives a truth value. Swift code can say what its other operators do.
+priv fn SourceFile.type_of_operation(f: SourceFile, o: u64) -> str {
+    let name = f.entities[o].name.clone()
+    if name is "as" | "as?" | "as!" {
+        let target = f.part_of(o, TYPE)
+        return if target == NONE { "" } else { f.entities[target].name.clone() }
+    }
+    let is_truth = name == "is" || (f.lang == .Kotlin && name is "!is" | "in" | "!in" | "==" | "!=" | "===" | "!==" | "<" | ">" | "<=" | ">=" | "&&" | "||")
+    if is_truth { truth(f.lang) } else { "" }
+}
+
+/// `user` is the declaration that starts with call `c` or returns it.
+priv fn SourceFile.type_of_call(f: SourceFile, c: u64, user: u64, hops: u64) -> str {
+    let name = f.entities[c].name.clone()
+    let has_receiver = f.has_part(c, RECEIVER)
+    let is_init = f.lang == .Swift && name.ends_with(".init")
+    if is_init {
+        name = name[..name.len() - 5].clone()
+    }
+    if f.lang == .Swift && name == "Self" {
+        // The type it's in.
+        for o in f.owners(c) {
+            if TYPE_MARKS.has(f.entities[o].kind()) || f.entities[o].kind() == EXTENSION {
+                return f.entities[o].name.clone()
+            }
+        }
+        return ""
+    }
+    let is_type = names_of(name).all({ n => starts_large(n) })
+    if is_type && (is_init || name.contains(".")) {
+        return name
+    }
+    if has_receiver {
+        // Only something in this very object is known.
+        if name.starts_with("self.") {
+            name = name[5..].clone()
+        } else if f.entities[f.part_of(c, RECEIVER)].name != "this" {
+            return ""
+        }
+    }
+    if name.is_empty() || name.contains(".") {
+        return ""
+    }
+    let (is_declared, found) = f.result_of(name, c, hops)
+    if is_declared || has_receiver {
+        return found
+    }
+    if !is_type {
+        return if f.lang == .Kotlin { library_type(name) } else { "" }
+    }
+    // `@Composable fun Title() = Text("a")` doesn't give anyone a `Text`.
+    if f.entities[user].kind() == FUNCTION && f.is_composable(user) { "" } else { name }
+}
+
+priv fn starts_large(name: str) -> bool {
+    !name.is_empty() && name.byte(0) >= 'A' && name.byte(0) <= 'Z'
+}
+
+priv fn SourceFile.is_composable(f: SourceFile, e: u64) -> bool {
+    for i in e + 1..f.entities[e].next() {
+        if f.entities[i].kind() == ANNOTATION && f.entities[i].inside() == e && last_segment(f.entities[i].name) == "Composable" {
+            return true
+        }
+    }
+    false
+}
+
+/// Whether this file declares something that call `c` to `name` could be to, and what that returns if it's clear.
+priv fn SourceFile.result_of(f: SourceFile, name: str, c: u64, hops: u64) -> (bool, str) {
+    // A parameter or variable can hold a function.
+    for kind in [PROPERTY, PARAMETER] {
+        let (from, to) = f.places(kind)
+        for place in from..to {
+            let d = f.at_place(place)
+            if f.entities[d].name == name && f.is_visible(d, c) {
+                return (true, "")
+            }
+        }
+    }
+    let is_declared = false
+    let result = ""
+    let (from, to) = f.places(FUNCTION)
+    for place in from..to {
+        let d = f.at_place(place)
+        if f.entities[d].name != name || !f.is_visible(d, c) {
+            continue
+        }
+        // What an extension is called on isn't known.
+        let one = if f.has_part(d, RECEIVER) || !f.takes_arguments(d, c) || hops == 0 { "" } else { f.type_of(d, hops) }
+        if one.is_empty() || (is_declared && one != result) {
+            return (true, "")
+        }
+        is_declared = true
+        result = one
+    }
+    (is_declared, result)
+}
+
+/// Whether code at `c` is in what `d` is declared in.
+priv fn SourceFile.is_visible(f: SourceFile, d: u64, c: u64) -> bool {
+    let around = f.entities[d].parent()
+    around == NONE || (around < c && c < f.entities[around].next())
+}
+
+/// Whether function `d` can be called with as many arguments as call `c` has.
+priv fn SourceFile.takes_arguments(f: SourceFile, d: u64, c: u64) -> bool {
+    let given: u64 = 0
+    for i in c + 1..f.entities[c].next() {
+        if f.entities[i].inside() == c && (f.entities[i].kind() == ARGUMENT || f.entities[i].kind() == LAMBDA) {
+            given += 1
+        }
+    }
+    let (least, most): (u64, u64) = (0, 0)
+    for i in d + 1..f.entities[d].next() {
+        if f.entities[i].kind() != PARAMETER || f.entities[i].inside() != d {
+            continue
+        }
+        if f.has_modifier(i, "vararg") || f.has_modifier(i, "...") {
+            most = NONE
+            continue
+        }
+        if most != NONE {
+            most += 1
+        }
+        if !f.has_part(i, DEFAULT) {
+            least += 1
+        }
+    }
+    given >= least && given <= most
+}
+
+/// The property, variable or parameter that reference `r` is to, if this file declares it.
+priv fn SourceFile.declaration_of(f: SourceFile, r: u64) -> u64 {
+    let name = f.entities[r].name.clone()
+    if name.is_empty() || name.contains(".") || f.has_part(r, RECEIVER) || f.entities[r].is(CALLABLE) {
+        return NONE
+    }
+    let closest = NONE
+    for kind in [PROPERTY, PARAMETER] {
+        let (from, to) = f.places(kind)
+        for place in from..to {
+            let i = f.at_place(place)
+            if f.entities[i].name == name && f.is_visible(i, r) && f.is_declared_for(i, r) && (closest == NONE || f.is_closer(i, closest)) {
+                closest = i
+            }
+        }
+    }
+    if closest == NONE || (closest < r && f.is_hidden(closest, r)) { NONE } else { closest }
+}
+
+/// Whether `d` is already there at `r`. Members always are, except in their own value.
+priv fn SourceFile.is_declared_for(f: SourceFile, d: u64, r: u64) -> bool {
+    let e = f.entities[d]
+    if e.is(LOCAL) {
+        let block = f.block_of(d)
+        return e.next() <= r && (block == NONE || r < f.entities[block].next())
+    }
+    r < d || r >= e.next()
+}
+
+/// Whether `a` hides `b`, when both can be seen from the same place. What's around that is nested, so a larger
+/// number is further in.
+priv fn SourceFile.is_closer(f: SourceFile, a: u64, b: u64) -> bool {
+    let (x, y) = (f.entities[a].parent(), f.entities[b].parent())
+    if x == y { a > b } else { x != NONE && (y == NONE || x > y) }
+}
+
+/// The first part of this kind that's directly in `e`, or `NONE`.
+priv fn SourceFile.part_of(f: SourceFile, e: u64, kind: u64) -> u64 {
+    for i in e + 1..f.entities[e].next() {
+        if f.entities[i].kind() == kind && f.entities[i].inside() == e {
+            return i
+        }
+    }
+    NONE
+}
+
+/// What functions of Kotlin's own library return, for those that don't start with a capital letter.
+priv fn library_type(name: str) -> str {
+    match name {
+        "listOf" | "listOfNotNull" | "emptyList" | "buildList" => "List"
+        "setOf" | "setOfNotNull" | "emptySet" | "buildSet" => "Set"
+        "mapOf" | "emptyMap" | "buildMap" => "Map"
+        "mutableListOf" => "MutableList"
+        "mutableSetOf" => "MutableSet"
+        "mutableMapOf" => "MutableMap"
+        "arrayListOf" => "ArrayList"
+        "hashSetOf" => "HashSet"
+        "linkedSetOf" => "LinkedHashSet"
+        "hashMapOf" => "HashMap"
+        "linkedMapOf" => "LinkedHashMap"
+        "arrayOf" | "arrayOfNulls" | "emptyArray" => "Array"
+        "byteArrayOf" => "ByteArray"
+        "shortArrayOf" => "ShortArray"
+        "intArrayOf" => "IntArray"
+        "longArrayOf" => "LongArray"
+        "floatArrayOf" => "FloatArray"
+        "doubleArrayOf" => "DoubleArray"
+        "booleanArrayOf" => "BooleanArray"
+        "charArrayOf" => "CharArray"
+        "sequenceOf" | "emptySequence" => "Sequence"
+        "buildString" => "String"
+        _ => ""
+    }
+}

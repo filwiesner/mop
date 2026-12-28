@@ -29,6 +29,7 @@ pub enum Verb {
     RunsBefore
     InsteadOf
     Invokes
+    Inferred
     FileImports
     FilePath
 }
@@ -172,6 +173,7 @@ pub fn verbs() -> Vec<VerbSpec> {
         VerbSpec { word: "contains", verb: .Contains, operand: .KindAndVariable, help: "contains at any depth: Fun contains call Inner" }
         VerbSpec { word: "contains-directly", verb: .ContainsDirectly, operand: .KindAndVariable, help: "contains, but not in a lambda, branch or other block in it: Fun contains-directly return Out" }
         VerbSpec { word: "evaluates-to", verb: .EvaluatesTo, operand: .Variable, help: "all of its value is this call or operation: Right evaluates-to Call" }
+        VerbSpec { word: "inferred", verb: .Inferred, operand: .Pattern, help: "its type isn't written, but the rest of the file makes it clear: State inferred \"MutableStateFlow\" finds `val state = MutableStateFlow(0)`. `typed` and `returns` include this" }
         VerbSpec { word: "modifies", verb: .Modifies, operand: .Variable, help: "a call chained onto this one: in `Text(a).padding()`, padding modifies Text (Swift)" }
         VerbSpec { word: "uses", verb: .Uses, operand: .VariableOrPattern, help: "some code in it uses this parameter, variable, \"name\" or /regex/: Fun uses Param" }
         VerbSpec { word: "before", verb: .Before, operand: .Variable, help: "comes earlier in the same declaration" }

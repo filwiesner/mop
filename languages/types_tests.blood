@@ -1,0 +1,46 @@
+namespace mop
+
+/// Everything in a file with an inferred type, as `name: type`.
+priv fn inferred(lang: Lang, code: str) -> str needs { TreeSitter } fails { Unparsable } {
+    let f = Grammars.load().read(lang, "a", code.clone(), true)?
+    let out: Vec<str> = []
+    for i in 0..f.entities.len() {
+        let type = f.inferred_type(i)
+        if !type.is_empty() {
+            out.push("${f.entities[i].name}: $type")
+        }
+    }
+    std.text.join(out, ", ")
+}
+
+test "types that are clear from the file are inferred" {
+    provide { TreeSitter } {
+        assert inferred(.Kotlin, "val a = Foo(1)\nval b = Foo.Bar<Int>()\nval c = x as Foo\nval d = a\nfun e() = Foo()")? == "a: Foo, b: Foo.Bar, c: Foo, d: Foo, e: Foo"
+        assert inferred(.Kotlin, "val a = \"a\"\nval b = 1\nval c = 1L\nval d = 1.5f\nval e = 1e3\nval f = 0xFF\nval g = true\nval h = a == b")? == "a: String, b: Int, c: Long, d: Float, e: Double, f: Int, g: Boolean, h: Boolean"
+        assert inferred(.Kotlin, "val a = load()\nval b = this.load()\nfun load(all: Boolean = true): List<Int> { }\nval c = listOf(1)")? == "a: List, b: List, c: List"
+        assert inferred(.Swift, "let a = Foo.init()\nlet b = 1.5\nlet c = true\nlet d = x as? Foo\nlet e = try await load()\nfunc load() -> [Int] { }")? == "a: Foo, b: Double, c: Bool, d: Foo, e: Array"
+        assert inferred(.Swift, "struct Area { static let all = Self(1) }")? == "all: Area"
+    }
+}
+
+test "types that aren't clear are left out" {
+    provide { TreeSitter } {
+        // Written, or not the value itself.
+        assert inferred(.Kotlin, "val a: Foo = Bar()\nval b by lazy { Foo() }\nval c get() = Foo()\nval d = { Foo() }\nval (e, f) = Foo()")? == ""
+        // More than one, or something unknown.
+        assert inferred(.Kotlin, "val a = if (x) Foo() else \"a\"\nval b = x ?: Foo()\nval c = Foo().size()\nval d = other.load()\nval e = x?.Foo()\nval f = null")? == ""
+        assert inferred(.Kotlin, "fun a(x: Int): Foo {}\nfun a(x: String): Bar {}\nfun <T> b(): T {}\nfun Foo.c(): Foo {}\nval d = a(1)\nval e = b()\nval f = c()")? == ""
+        // It takes something else, or a parameter has the same name.
+        assert inferred(.Kotlin, "fun load(x: Int): Foo {}\nval a = load()\nfun b(load: () -> Int) { val c = load() }")? == ""
+        assert inferred(.Kotlin, "fun a() = b()\nfun b() = a()\nval c = 10_000_000_000")? == ""
+        assert inferred(.Kotlin, "@Composable fun Title() = Text(\"a\")")? == ""
+        assert inferred(.Swift, "let (a, b) = Foo()\nlet c = { Foo() }()\nlet d = Foo.shared\nlet e = a < b")? == ""
+    }
+}
+
+test "the closest declaration with a name counts" {
+    provide { TreeSitter } {
+        assert inferred(.Kotlin, "class A(val x: Foo) {\nfun a(x: Bar) { val b = x }\nfun c() { val d = x }\nfun e() { f { x -> val g = x } }\n}")? == "b: Bar, d: Foo"
+        assert inferred(.Kotlin, "fun a() {\nif (b) { val x = 1 }\nval c = x\n}\nval x = \"a\"")? == "x: Int, c: String, x: String"
+    }
+}
