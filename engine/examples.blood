@@ -1,24 +1,15 @@
 namespace mop
 
-/// The loaded tree-sitter grammars. Kotlin has its own parser and needs none.
-pub struct Grammars {
-    pub swift: Grammar
-}
-
-pub fn Grammars.load() -> Grammars needs { TreeSitter } {
-    Grammars { swift: Grammar.load() }
-}
-
-pub fn Grammars.read(g: Grammars, lang: Lang, path: str, move src: str, snippet: bool) -> SourceFile needs { TreeSitter } fails { Unparsable } {
-    let r = g.read_all(lang, path, move src, snippet)?
+pub fn read_code(lang: Lang, path: str, move src: str, snippet: bool) -> SourceFile {
+    let r = read_all(lang, path, move src, snippet)
     (move r).finish()
 }
 
 /// Reads a file with everything there is to know about it.
-pub fn Grammars.read_all(g: Grammars, lang: Lang, path: str, move src: str, snippet: bool) -> Reading needs { TreeSitter } fails { Unparsable } {
+pub fn read_all(lang: Lang, path: str, move src: str, snippet: bool) -> Reading {
     match lang {
         .Kotlin => read_kotlin(path, move src, snippet)
-        .Swift => read_swift(g.swift, path, move src, snippet)?
+        .Swift => read_swift(path, move src, snippet)
     }
 }
 
@@ -29,25 +20,21 @@ pub struct ExampleResult {
 }
 
 /// Runs a rule over its own examples: bad ones must be reported, good ones must not.
-pub fn Program.try_examples(mut p: Program, g: Grammars, rule: u64) -> Vec<ExampleResult> needs { TreeSitter } {
+pub fn Program.try_examples(mut p: Program, rule: u64) -> Vec<ExampleResult> {
     let out: Vec<ExampleResult> = []
     for e in p.definitions[rule].examples {
-        let why = try {
-            let f = g.read(e.lang, e.path, e.code.clone(), true)?
-            p.learn([f.clone()])
-            let found = p.run(rule, f)
-            if f.error_at is .Some(at) {
-                let (line, _) = position(f.src, at)
-                "line $line has a syntax error"
-            } else if e.bad && found.is_empty() {
-                "not reported, but it should be"
-            } else if !e.bad && !found.is_empty() {
-                "reported, but it shouldn't be: ${found[0].message}"
-            } else {
-                ""
-            }
-        } catch {
-            Unparsable { .. } => "could not be parsed"
+        let f = read_code(e.lang, e.path, e.code.clone(), true)
+        p.learn([f.clone()])
+        let found = p.run(rule, f)
+        let why = if f.error_at is .Some(at) {
+            let (line, _) = position(f.src, at)
+            "line $line has a syntax error"
+        } else if e.bad && found.is_empty() {
+            "not reported, but it should be"
+        } else if !e.bad && !found.is_empty() {
+            "reported, but it shouldn't be: ${found[0].message}"
+        } else {
+            ""
         }
         out.push(ExampleResult { example: e.clone(), why })
     }
@@ -56,7 +43,7 @@ pub fn Program.try_examples(mut p: Program, g: Grammars, rule: u64) -> Vec<Examp
 
 /// Where good examples of the rules in `tested` break another rule, one line for each. People and agents copy
 /// those examples. Rules about what uses something are left out, because an example never shows the whole app.
-pub fn Program.clashes(mut p: Program, g: Grammars, tested: Vec<Definition>) -> Vec<str> needs { TreeSitter } {
+pub fn Program.clashes(mut p: Program, tested: Vec<Definition>) -> Vec<str> {
     let out: Vec<str> = []
     let others = [k for k in 0..p.definitions.len() if p.definitions[k].report is .Some(_) && !p.is_about_uses(k)]
     for d in tested {
@@ -64,11 +51,7 @@ pub fn Program.clashes(mut p: Program, g: Grammars, tested: Vec<Definition>) -> 
             if e.bad {
                 continue
             }
-            let f = try {
-                g.read(e.lang, e.path, e.code.clone(), true)?
-            } catch {
-                Unparsable { .. } => continue
-            }
+            let f = read_code(e.lang, e.path, e.code.clone(), true)
             p.learn([f.clone()])
             for k in others {
                 let found = p.run(k, f)

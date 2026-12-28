@@ -167,7 +167,7 @@ pub fn check_example_order(definitions: Vec<Definition>) fails { Stop } {
 }
 
 /// Reads and tests every `.mop` file under `path`. They can use the definitions in `shared`.
-pub fn compile(path: str, shared: Vec<Definition>) -> Program needs { std.sys.Fs, TreeSitter } fails { Stop } {
+pub fn compile(path: str, shared: Vec<Definition>) -> Program needs { std.sys.Fs } fails { Stop } {
     let files: Vec<(str, str)> = []
     let w = walk.Walk.new(walk.Options.new([path.clone()]))
     while w.next() is .Some(e) {
@@ -309,7 +309,7 @@ priv fn check_new(d: Definition, others: Vec<Definition>) fails { Stop } {
 /// Everything a project's `sources` come to, and the Git repositories among them. A folder's rules
 /// can use those from the sources before it. When the newest shared rules don't fit the project's own,
 /// such as when both define the same name, it uses the last ones that did.
-pub fn load_sources(root: str, sources: Vec<str>, cache: str, force: bool) -> (Program, Vec<Library>) needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, TreeSitter } fails { Stop, std.sys.IoError, std.Malformed } {
+pub fn load_sources(root: str, sources: Vec<str>, cache: str, force: bool) -> (Program, Vec<Library>) needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process } fails { Stop, std.sys.IoError, std.Malformed } {
     let newest: Vec<Library> = []
     for s in sources {
         if !(std.sys.Fs.exists(std.path.join(root, s)) ?? false) {
@@ -360,7 +360,7 @@ pub fn load_sources(root: str, sources: Vec<str>, cache: str, force: bool) -> (P
 
 /// The rules of all `sources`. Those in the project's own folders are as they were at the Git version `at`, or as
 /// they are now without one.
-pub fn put_together(root: str, sources: Vec<str>, fetched: Vec<Library>, at: str) -> Program needs { std.sys.Fs, std.sys.Env, std.sys.Process, TreeSitter } fails { Stop } {
+pub fn put_together(root: str, sources: Vec<str>, fetched: Vec<Library>, at: str) -> Program needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { Stop } {
     let program = Program.empty()
     for s in sources {
         let is_fetched = false
@@ -436,11 +436,10 @@ priv fn link(move all: Vec<Definition>) -> Program fails { Stop } {
 }
 
 /// What's wrong with each example that misbehaves, from definition `from` on.
-priv fn Program.failing_examples(mut p: Program, from: u64) -> Vec<str> needs { TreeSitter } {
-    let g = Grammars.load()
+priv fn Program.failing_examples(mut p: Program, from: u64) -> Vec<str> {
     let out: Vec<str> = []
     for i in from..p.authored().len() {
-        for r in p.try_examples(g, i) {
+        for r in p.try_examples(i) {
             if !r.why.is_empty() {
                 let kind = if r.example.bad { "bad" } else { "good" }
                 out.push("${p.definitions[i].name}: $kind ${r.example.lang.name()} example: ${r.why}\n${r.example.code}")
@@ -501,7 +500,7 @@ pub fn newest_commit(address: str, interactive: bool) -> str needs { std.sys.Env
 /// The rules in a Git repository, through a tested copy in `cache`. Looks for newer ones when the
 /// last look was over an hour ago, or always with `force`. If those can't be fetched or don't work,
 /// the copy stays in use. Ones pinned to a commit never change, so they're only fetched once.
-pub fn fetch_rules(url: str, cache: str, force: bool) -> Library needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, TreeSitter } fails { Stop, std.sys.IoError, std.Malformed } {
+pub fn fetch_rules(url: str, cache: str, force: bool) -> Library needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process } fails { Stop, std.sys.IoError, std.Malformed } {
     let dir = std.path.join(cache, cache_name(url))
     let file = std.path.join(dir, "rules.mop")
     let copy = read_copy(file, url)
@@ -523,7 +522,7 @@ pub fn fetch_rules(url: str, cache: str, force: bool) -> Library needs { std.sys
     library
 }
 
-priv fn look_for_newer(url: str, dir: str, force: bool) needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, TreeSitter } fails { std.sys.IoError } {
+priv fn look_for_newer(url: str, dir: str, force: bool) needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process } fails { std.sys.IoError } {
     std.sys.Fs.with_lock(std.path.join(dir, "lock"), .Exclusive) {
         // Another check may have done it while this one waited.
         if force || read_copy(std.path.join(dir, "rules.mop"), url) is .None || is_due(dir) {
@@ -577,7 +576,7 @@ priv fn read_copy(file: str, url: str) -> Option<Library> needs { std.sys.Fs } {
     }
 }
 
-priv fn refresh(url: str, dir: str, interactive: bool) needs { std.sys.Fs, std.sys.Env, std.sys.Process, TreeSitter } fails { Stop, std.sys.IoError } {
+priv fn refresh(url: str, dir: str, interactive: bool) needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { Stop, std.sys.IoError } {
     let (address, pinned) = pin_of(url)
     let commit = if pinned.is_empty() { newest_commit(address, interactive)? } else { pinned.clone() }
     if read_copy(std.path.join(dir, "rules.mop"), url) is .Some(copy) && copy.commit == commit {

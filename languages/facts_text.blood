@@ -31,11 +31,13 @@ pub fn Reading.describe(f: Reading) -> str {
             }
         }
         push_details(mut out, "branches", arms)
-        push_detail(mut out, "default", one_line(e.default))
+        push_detail(mut out, "default", one_line(std.text.join(f.names_in(i, "default"), "")))
         push_details(mut out, "words", e.words)
         push_details(mut out, "modifiers", e.modifiers)
-        push_details(mut out, "annotations", e.annotations)
-        push_details(mut out, "passes", e.passes)
+        if !is_part(e.kind) {
+            push_details(mut out, "annotations", f.names_in(i, "annotation"))
+        }
+        push_details(mut out, "passes", f.names_in(i, "argument"))
         let values: Vec<str> = []
         for v in e.values {
             if nodes.lookup(v) is .Some(k) {
@@ -45,6 +47,19 @@ pub fn Reading.describe(f: Reading) -> str {
         push_details(mut out, "evaluates-to", values)
         push_detail(mut out, "inferred", finished.inferred_type(i))
         out.push("\n")
+    }
+    out
+}
+
+/// The names of all `kind`s directly in `e`.
+fn Reading.names_in(f: Reading, e: u64, kind: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let k = e + 1
+    while k < std.num.min(f.entities[e].next, f.entities.len()) {
+        if f.entities[k].inside == e && f.entities[k].kind == kind && !f.entities[k].name.is_empty() {
+            out.push(f.entities[k].name.clone())
+        }
+        k = std.num.max(f.entities[k].next, k + 1)
     }
     out
 }

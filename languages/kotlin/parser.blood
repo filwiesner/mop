@@ -41,7 +41,7 @@ const MAX_DEPTH: u64 = 500
 pub fn read_kotlin(path: str, move src: str, snippet: bool) -> Reading {
     let t = kotlin_tokens(src)
     let p = KotlinParser {
-        file: Reading { path: path.clone(), lang: .Kotlin, snippet, src, error_at: t.broken_at }
+        file: Reading { path: path.clone(), lang: .Kotlin, snippet, src, error_at: t.broken_at, entities: Vec.with_capacity<Draft>(t.all.len() / 2) }
         tokens: std.mem.take(mut t.all)
         at: 0
         unbalanced: t.broken_at is .Some(_)
@@ -439,7 +439,7 @@ priv fn KotlinParser.type_parameters(mut p: KotlinParser, mut e: Draft) {
         }
         t.from = p.tokens[from].start
         t.to = p.tokens[std.num.max(p.at, from + 1) - 1].end
-        e.type_parameters.push(move t)
+        e.types.push(("type-parameter", t))
         if p.kind() != .Comma {
             break
         }
@@ -553,7 +553,7 @@ priv fn KotlinParser.receiver_and_name(mut p: KotlinParser, mut e: Draft) {
         on.annotations.append_move(inner.annotations.clone())
         inner.annotations = on.annotations.clone()
         p.type_ends(mut inner, start)
-        e.extended = [inner]
+        e.only_type("receiver", inner)
         if p.kind() is .Dot | .SafeDot {
             p.advance()
         } else {
@@ -571,7 +571,7 @@ priv fn KotlinParser.receiver_and_name(mut p: KotlinParser, mut e: Draft) {
         on.name = if on.name.is_empty() { e.name.clone() } else { "${on.name}.${e.name}" }
         on.arguments.append_move(given)
         p.type_ends(mut on, start)
-        e.extended = [on.clone()]
+        e.only_type("receiver", on)
         if !(p.kind() is .Dot | .SafeDot) {
             break
         }
@@ -608,11 +608,7 @@ priv fn KotlinParser.constraints(mut p: KotlinParser, e: u64) {
         p.expect(.Name)
         p.expect(.Colon)
         let bound = p.type_form()
-        for i in 0..p.file.entities[e].type_parameters.len() {
-            if p.file.entities[e].type_parameters[i].name == name {
-                p.file.entities[e].type_parameters[i].bounds.push(bound.clone())
-            }
-        }
+        p.file.entities[e].bind(name, bound)
         if p.kind() != .Comma {
             break
         }
@@ -724,8 +720,8 @@ priv fn KotlinParser.function(mut p: KotlinParser, move e: Draft, parent: u64, i
         p.type_of(me)
     }
     p.constraints(me)
-    if p.file.entities[me].typed.is_empty() && p.kind() != .Assign {
-        p.file.entities[me].typed = [TypeForm { name: "Unit" }]
+    if p.file.entities[me].type_name().is_empty() && p.kind() != .Assign {
+        p.file.entities[me].set_type(TypeForm { name: "Unit" })
     }
     let has_block = p.kind() == .OpenBrace
     p.body(me, me)
@@ -825,7 +821,8 @@ priv fn KotlinParser.parameters(mut p: KotlinParser, parent: u64, entities: bool
             let from = p.tokens[p.at].start
             let _ = p.expression(me)
             if entities && p.tokens[p.at - 1].end > from {
-                p.file.entities[me].default = p.file.src[from..p.tokens[p.at - 1].end].clone()
+                p.file.entities[me].from = from
+                p.file.entities[me].to = p.tokens[p.at - 1].end
             }
         }
         if entities {
@@ -984,10 +981,10 @@ priv fn KotlinParser.supertypes(mut p: KotlinParser, parent: u64, record: bool) 
         p.advance()
         let t = p.type_form()
         if record {
-            p.file.entities[parent].supertypes.push(move t)
+            p.file.entities[parent].types.push(("supertype", t))
         }
         if p.kind() == .OpenParen {
-            let _ = p.arguments(parent, false)
+            p.arguments(parent, false)
         }
         if p.is_name("by") {
             p.advance()
@@ -1049,7 +1046,7 @@ priv fn KotlinParser.initializer(mut p: KotlinParser, parent: u64) -> bool {
         p.advance()
         if p.kind() is .This | .Super {
             p.advance()
-            let _ = p.arguments(parent, false)
+            p.arguments(parent, false)
         } else {
             p.trouble()
         }
@@ -1073,7 +1070,7 @@ priv fn KotlinParser.enum_entries(mut p: KotlinParser, parent: u64) {
         p.name(mut e)
         let me = p.open(move e)
         if p.kind() == .OpenParen {
-            let _ = p.arguments(me, false)
+            p.arguments(me, false)
         }
         if p.kind() == .OpenBrace {
             p.members(me, false)
@@ -1316,7 +1313,7 @@ priv fn KotlinParser.expression(mut p: KotlinParser, parent: u64) -> u64 {
             let written = p.entity("type", parent)
             let t = p.type_form()
             written.name = t.name.clone()
-            written.typed = [t]
+            written.types = [("type", t)]
             let one = p.piece(from, p.file.entities.len(), NONE)
             one.written = .Some(written)
             pieces.push(move one)
@@ -1332,12 +1329,12 @@ priv fn KotlinParser.expression(mut p: KotlinParser, parent: u64) -> u64 {
         } else {
             break
         }
-        operators.push(Operator { name: name.clone(), node, rank: kotlin_rank(name, k == .Name) })
+        operators.push(p.operator(name, node, kotlin_rank(name, k == .Name)))
     }
     if !operators.is_empty() {
         // Very long ones are data, such as text in pieces. Nesting them would only risk the stack.
         let is_known = operators.len() <= MAX_OPERATORS && !operators.any({ o => o.rank == 0 })
-        value = if is_known { p.combine(first, arms, pieces, operators, false, parent) } else { NONE }
+        value = if is_known { p.combine(first, arms, Operated { pieces, operators, parent }) } else { NONE }
     }
     p.depth -= 1
     value
@@ -1379,20 +1376,6 @@ priv fn kotlin_rank(name: str, is_infix: bool) -> u64 {
     }
 }
 
-/// What's between two operators, which has been read already.
-priv struct Piece {
-    /// Its code, in bytes.
-    from: u64
-    to: u64
-    /// Its entities.
-    first: u64
-    end: u64
-    /// The node of the call or operation it is, or `NONE`.
-    value: u64
-    /// The type after `is` or `as`.
-    written: Option<Draft> = .None
-}
-
 /// The piece from token `start` to here, with the entities from `first` on.
 priv fn KotlinParser.piece(p: KotlinParser, start: u64, first: u64, value: u64) -> Piece {
     let from = p.tokens[start].start
@@ -1400,37 +1383,9 @@ priv fn KotlinParser.piece(p: KotlinParser, start: u64, first: u64, value: u64) 
     Piece { from, to, first, end: p.file.entities.len(), value }
 }
 
-/// What `combine` works with: the entities still to be placed, last first, and where the others went.
-priv struct Placing {
-    left: Vec<Draft>
-    places: Vec<u64> = []
-    parent: u64
-    inside: u64
-}
-
-/// Puts the operations around the entities from `first` on, which are what's between the operators. That's only
-/// possible once all of them are read. Returns the node of the outermost operation.
-priv fn KotlinParser.combine(mut p: KotlinParser, first: u64, arms: u64, pieces: Vec<Piece>, operators: Vec<Operator>, is_unary: bool, parent: u64) -> u64 {
-    let around = p.file.unfinished.len()
-    let placing = Placing { left: [], parent, inside: if around == 0 { NONE } else { p.file.unfinished[around - 1] } }
-    while p.file.entities.len() > first {
-        let e = p.file.entities.pop() catch { std.NotFound { .. } => break }
-        placing.left.push(move e)
-    }
-    p.nest(pieces, operators, 0, operators.len(), is_unary, mut placing)
-    // In broken code, some of them aren't part of any piece.
-    while !placing.left.is_empty() {
-        let e = placing.left.pop() catch { std.NotFound { .. } => break }
-        p.file.entities.push(move e)
-        placing.places.push(p.file.entities.len() - 1)
-    }
-    let places = placing.places.clone()
-    for n in places {
-        let (parent, inside, next) = (p.file.entities[n].parent, p.file.entities[n].inside, p.file.entities[n].next)
-        p.file.entities[n].parent = moved(parent, first, places)
-        p.file.entities[n].inside = moved(inside, first, places)
-        p.file.entities[n].next = moved(next - 1, first, places) + 1
-    }
+/// Puts the operations around the entities from `first` on. Returns the node of the outermost one.
+priv fn KotlinParser.combine(mut p: KotlinParser, first: u64, arms: u64, move o: Operated) -> u64 {
+    let places = p.file.combine(first, arms, o)
     let tails: Vec<(u64, u64)> = []
     for i in 0..places.len() {
         if p.tails.lookup(first + i) is .Some(tail) {
@@ -1441,82 +1396,13 @@ priv fn KotlinParser.combine(mut p: KotlinParser, first: u64, arms: u64, pieces:
     for (e, tail) in tails {
         p.tails.insert(e, tail)
     }
-    for i in arms..p.file.arms.len() {
-        let arm = p.file.arms[i]
-        if arm.from < arm.to {
-            p.file.arms[i].from = moved(arm.from, first, places)
-            p.file.arms[i].to = moved(arm.to - 1, first, places) + 1
-        }
-    }
     p.tail = moved(p.tail, first, places)
-    operators[last_applied(operators, 0, operators.len())].node
+    o.operators[last_applied(o.operators, 0, o.operators.len())].node
 }
 
-/// Where entity `e` is now.
-priv fn moved(e: u64, first: u64, places: Vec<u64>) -> u64 {
-    if e == NONE || e < first || e - first >= places.len() { e } else { places[e - first] }
-}
-
-/// Adds what the operators between `from` and `to` make of the pieces around them.
-priv fn KotlinParser.nest(mut p: KotlinParser, pieces: Vec<Piece>, operators: Vec<Operator>, from: u64, to: u64, is_unary: bool, mut placing: Placing) {
-    if from == to {
-        for _ in pieces[from].first..pieces[from].end {
-            let e = placing.left.pop() catch { std.NotFound { .. } => return }
-            p.file.entities.push(move e)
-            placing.places.push(p.file.entities.len() - 1)
-        }
-        return
-    }
-    let k = last_applied(operators, from, to)
-    let sign = p.tokens[operators[k].node]
-    let last = if is_unary { from } else { to }
-    let start = std.num.min(sign.start, pieces[from].from)
-    let me = p.file.entities.len()
-    let is_step = operators[k].name is "++" | "--"
-    let is_name = p.at > 0 && p.tokens[p.at - 1].kind == .Name
-    p.file.entities.push(Draft {
-        kind: if is_step { "assignment" } else { "operation" }
-        name: if !is_step { operators[k].name.clone() } else if is_name { p.text(p.at - 1) } else { "" }
-        at: start
-        node: operators[k].node
-        parent: placing.parent
-        inside: placing.inside
-        from: start
-        to: std.num.max(sign.end, pieces[last].to)
-        words: operator_words(operators[k].name, false)
-    })
-    if is_unary {
-        p.side(pieces, operators, from, from, me, "", mut placing)
-    } else {
-        p.side(pieces, operators, from, k, me, "left", mut placing)
-        p.side(pieces, operators, k + 1, to, me, "right", mut placing)
-    }
-    p.file.entities[me].next = p.file.entities.len()
-}
-
-/// Adds one side of operation `owner`: the pieces from `from` to `to`, and what's between them.
-priv fn KotlinParser.side(mut p: KotlinParser, pieces: Vec<Piece>, operators: Vec<Operator>, from: u64, to: u64, owner: u64, word: str, mut placing: Placing) {
-    let me = p.file.entities.len()
-    if pieces[from].written is .Some(written) {
-        let e = written.clone()
-        e.inside = owner
-        let t = e.typed[0].clone()
-        e.typed = []
-        p.file.entities.push(move e)
-        p.file.fill_type(me, t)
-        return
-    }
-    let (start, end) = (pieces[from].from, pieces[to].to)
-    let words = literal_words(p.file.src[start..end])
-    if !word.is_empty() {
-        words.push(word.clone())
-    }
-    let value = if from == to { pieces[from].value } else { operators[last_applied(operators, from, to)].node }
-    let is_target = p.file.entities[owner].kind == "assignment"
-    let values: Vec<u64> = if value == NONE || is_target { [] } else { [value] }
-    p.file.entities.push(Draft { kind: if is_target { "target" } else { "operand" }, name: "", at: start, node: NONE, parent: placing.parent, inside: owner, from: start, to: end, words, values })
-    p.nest(pieces, operators, from, to, false, mut placing)
-    p.file.entities[me].next = p.file.entities.len()
+/// The operator at token `node`.
+priv fn KotlinParser.operator(p: KotlinParser, name: str, node: u64, rank: u64) -> Operator {
+    Operator { name: name.clone(), node, rank, words: operator_words(name), from: p.tokens[node].start, to: p.tokens[node].end }
 }
 
 /// Whether `name@` starts here.
@@ -1568,14 +1454,17 @@ priv fn KotlinParser.operand(mut p: KotlinParser, parent: u64) -> u64 {
         let sign = signs[signs.len() - 1]
         signs.truncate(signs.len() - 1)
         let name = if p.tokens[sign].kind == .BangBang { "!" } else { p.text(sign) }
-        value = p.combine(first, arms, [p.piece(sign + 1, first, value)], [Operator { name, node: sign, rank: 1 }], true, parent)
+        value = p.combine(first, arms, Operated { pieces: [p.piece(sign + 1, first, value)], operators: [p.operator(name, sign, 1)], parent })
     }
     value
 }
 
 /// Adds the assignment in `a++` or `--a`, whose sign is token `sign`, around what it changes.
 priv fn KotlinParser.step(mut p: KotlinParser, sign: u64, changed: Piece, first: u64, arms: u64, parent: u64) {
-    let _ = p.combine(first, arms, [changed.clone()], [Operator { name: p.text(sign), node: sign, rank: 1 }], true, parent)
+    let one = p.operator(p.text(sign), sign, 1)
+    one.kind = "assignment"
+    let name = if p.at > 0 && p.tokens[p.at - 1].kind == .Name { p.text(p.at - 1) } else { "" }
+    let _ = p.combine(first, arms, Operated { pieces: [changed.clone()], operators: [one], parent, changed: name })
 }
 
 /// The names being read in `a.b.c`. It starts over after a call, `?.` and the like, which gives `.c`.
@@ -1664,7 +1553,7 @@ priv fn KotlinParser.postfix(mut p: KotlinParser, parent: u64) -> u64 {
         let k = p.kind()
         if k == .OpenBracket {
             let _ = p.refer(mut c, parent)
-            let _ = p.arguments(parent, false)
+            p.arguments(parent, false)
             c.start_over(NONE, false)
             value = NONE
         } else if k == .OpenParen || p.lambda_at() != NONE || (k == .Less && p.type_arguments_end(p.at) != NONE) {
@@ -1711,7 +1600,7 @@ priv fn KotlinParser.postfix(mut p: KotlinParser, parent: u64) -> u64 {
                 value = NONE
             } else {
                 let whole = p.piece(start, first, value)
-                value = p.combine(first, arms, [whole], [Operator { name: "!!", node: p.at, rank: 1 }], true, parent)
+                value = p.combine(first, arms, Operated { pieces: [whole], operators: [p.operator("!!", p.at, 1)], parent })
                 p.advance()
             }
             c.start_over(value, false)
@@ -1791,14 +1680,11 @@ priv fn KotlinParser.call(mut p: KotlinParser, mut c: Chain, base: str, given: V
             words: if c.is_safe && c.is_single() { ["safe-call"] } else { [] }
             receiver: if !base.is_empty() && c.names == "$base.${p.text(callee)}" { base.clone() } else { "" }
             before: p.before_dot(c.start, c.dot, value)
-            type_arguments: given.clone()
+            types: [("type-argument", t.clone()) for t in given]
         })
     }
     if p.kind() == .OpenParen && !p.at_newline() {
-        let names = p.arguments(me, callee != NONE)
-        if callee != NONE {
-            p.file.entities[me].passes = names
-        }
+        p.arguments(me, callee != NONE)
     }
     while p.lambda_at() != NONE {
         p.at = p.lambda_at()
@@ -1811,8 +1697,7 @@ priv fn KotlinParser.call(mut p: KotlinParser, mut c: Chain, base: str, given: V
 }
 
 /// Reads `(a, b = c, *d)` or `[a, b]`, and gives back the names in it: here, `b`.
-priv fn KotlinParser.arguments(mut p: KotlinParser, parent: u64, is_call: bool) -> Vec<str> {
-    let names: Vec<str> = []
+priv fn KotlinParser.arguments(mut p: KotlinParser, parent: u64, is_call: bool) {
     let flat = p.flat
     let no_lambda = p.no_lambda
     p.flat = true
@@ -1823,7 +1708,6 @@ priv fn KotlinParser.arguments(mut p: KotlinParser, parent: u64, is_call: bool) 
         let start = p.at
         let argument = p.entity("argument", parent)
         if p.kind() == .Name && p.ahead(1) == .Assign {
-            names.push(p.text(p.at))
             argument.name = p.text(p.at)
             p.skip(2)
         }
@@ -1850,7 +1734,6 @@ priv fn KotlinParser.arguments(mut p: KotlinParser, parent: u64, is_call: bool) 
     p.flat = flat
     p.no_lambda = no_lambda
     p.expect(end)
-    names
 }
 
 /// Whether this is `(val a, val b) = pair`, which names no single property, like `val (a, b)`.
@@ -1887,7 +1770,7 @@ priv fn KotlinParser.other_primary(mut p: KotlinParser, parent: u64) {
         .Literal => p.advance()
         .Quote => p.string(parent)
         .OpenBracket => {
-            let _ = p.arguments(parent, false)
+            p.arguments(parent, false)
         }
         .OpenBrace => p.lambda(parent)
         .ColonColon => p.callable(p.at, NONE, parent)

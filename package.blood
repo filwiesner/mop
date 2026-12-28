@@ -8,16 +8,6 @@ Package {
         Dep { name: "walk", source: .Blood, caps: [.Env, .Fs], allow_ffi: true }
     ]
     ffi: Ffi {
-        symbols: ["mop_parse", "mop_symbol_name"]
-        common: Link {
-            c_sources: [
-                "vendor/shim.c",
-                "vendor/tree-sitter/src/lib.c",
-                "vendor/swift/parser.c",
-                "vendor/swift/scanner.c",
-            ]
-            include_dirs: ["vendor/tree-sitter/include", "vendor/tree-sitter/src"]
-        }
         // musl's own malloc makes threads wait for each other. Huge pages would take 20 MB more.
         linux: Link {
             c_sources: ["vendor/mimalloc/src/static.c"]

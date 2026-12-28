@@ -124,7 +124,7 @@ priv fn timestamp() -> str needs { std.sys.Clock } {
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.sys.FsSys, std.tasks.PoolTasks, TreeSitter } {
+    provide { std.sys.Host, std.sys.FsSys, std.tasks.PoolTasks } {
         try {
             let a = parse_args(std.os.args())?
             a.folder = portable(std.sys.cwd()?)
@@ -149,7 +149,7 @@ priv fn complain(why: str) -> u8 needs { std.sys.Stdio } {
     2
 }
 
-priv fn run_command(a: Args) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Process, std.tasks.Tasks, TreeSitter } fails { Stop, std.sys.IoError, std.Malformed } {
+priv fn run_command(a: Args) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Process, std.tasks.Tasks } fails { Stop, std.sys.IoError, std.Malformed } {
     if a.words.is_empty() || a.words[0] == "help" {
         say(USAGE)?
         return 0
@@ -239,7 +239,7 @@ priv fn by_language(all: str) -> str {
 }
 
 /// The rules a project uses, with a warning if they aren't the newest.
-priv fn Args.rules(a: Args, place: Place) -> Program needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Process, TreeSitter } fails { Stop, std.sys.IoError, std.Malformed } {
+priv fn Args.rules(a: Args, place: Place) -> Program needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Process } fails { Stop, std.sys.IoError, std.Malformed } {
     let (program, sources) = a.library(place, false)?
     for s in sources {
         if !s.problem.is_empty() {
@@ -250,7 +250,7 @@ priv fn Args.rules(a: Args, place: Place) -> Program needs { std.sys.Fs, std.sys
 }
 
 /// The project's rules, or those from `--rules`, and the Git repositories they came from.
-priv fn Args.library(a: Args, place: Place, force: bool) -> (Program, Vec<Library>) needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, TreeSitter } fails { Stop, std.sys.IoError, std.Malformed } {
+priv fn Args.library(a: Args, place: Place, force: bool) -> (Program, Vec<Library>) needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process } fails { Stop, std.sys.IoError, std.Malformed } {
     let given = a.options.lookup("--rules") ?? ""
     if given.is_empty() {
         return load_sources(place.root, configuration(place.root)?.sources, cache_folder(), force)?
@@ -281,17 +281,17 @@ priv fn configuration(root: str) -> Config needs { std.sys.Fs } fails { Stop, st
 }
 
 /// Only a note: an example isn't a whole file, so another rule can be wrong about it.
-priv fn say_clashes(move p: Program, tested: Vec<Definition>) needs { std.sys.Stdio, TreeSitter } fails { std.sys.IoError } {
+priv fn say_clashes(move p: Program, tested: Vec<Definition>) needs { std.sys.Stdio } fails { std.sys.IoError } {
     for line in p.repeats(tested) {
         say("$line\n")?
     }
-    for line in p.clashes(Grammars.load(), tested) {
+    for line in p.clashes(tested) {
         say("$line\n")?
     }
 }
 
 /// Tests a project's own rules together with the shared ones they build on, or a folder on its own.
-priv fn test_rules(a: Args) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Process, TreeSitter } fails { Stop, std.sys.IoError, std.Malformed } {
+priv fn test_rules(a: Args) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Process } fails { Stop, std.sys.IoError, std.Malformed } {
     let path = if a.words.len() > 1 { a.words[1].clone() } else { "." }
     let place = a.locate(path)?
     if std.sys.Fs.exists(std.path.join(place.root, CONFIG_FILE))? {
@@ -317,7 +317,7 @@ priv fn test_rules(a: Args) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio
     0
 }
 
-priv fn update(a: Args) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Process, TreeSitter } fails { Stop, std.sys.IoError, std.Malformed } {
+priv fn update(a: Args) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Process } fails { Stop, std.sys.IoError, std.Malformed } {
     let (program, fetched) = a.library(a.locate(".")?, true)?
     let commits: Vec<str> = []
     for l in fetched {
@@ -341,19 +341,14 @@ priv fn update(a: Args) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, st
     0
 }
 
-priv fn facts(a: Args) -> u8 needs { std.sys.Fs, std.sys.Stdio, TreeSitter } fails { Stop, std.sys.IoError } {
+priv fn facts(a: Args) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { Stop, std.sys.IoError } {
     let place = a.locate(a.word(1, "a path")?)?
-    let g = Grammars.load()
     for full in source_paths(place) {
         let rel = std.path.relative(place.root, full)
         let .Some(lang) = Lang.from_path(full) else { continue }
         let f = try {
-            g.read_all(lang, rel, std.sys.Fs.read_text(full)?, false)?
+            read_all(lang, rel, std.sys.Fs.read_text(full)?, false)
         } catch {
-            Unparsable { .. } => {
-                say("$rel\tunreadable\n")?
-                continue
-            }
             std.Malformed { .. } => {
                 say("$rel\tunreadable\n")?
                 continue
@@ -369,7 +364,7 @@ priv fn facts(a: Args) -> u8 needs { std.sys.Fs, std.sys.Stdio, TreeSitter } fai
     0
 }
 
-priv fn show(a: Args) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Process, TreeSitter } fails { Stop, std.sys.IoError, std.Malformed } {
+priv fn show(a: Args) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Process } fails { Stop, std.sys.IoError, std.Malformed } {
     let name = a.word(1, "the name of a rule or matcher")?
     for v in verbs() {
         if v.word == name {
@@ -584,11 +579,10 @@ priv struct Read {
 }
 
 /// Reads a file and runs the rules on it that need no others. Few files have to be kept after that.
-priv fn read_source(p: Program, g: Grammars, root: str, full: str, rules: Vec<u64>) -> Read needs { std.sys.Fs, TreeSitter } {
+priv fn read_source(p: Program, root: str, full: str, rules: Vec<u64>) -> Read needs { std.sys.Fs } {
     let out = Read { path: std.path.relative(root, full) }
     let .Some(lang) = Lang.from_path(full) else { return out }
-    let f = try { g.read(lang, out.path, std.sys.Fs.read_text(full)?, false)? } catch {
-        Unparsable { .. } => return out
+    let f = try { read_code(lang, out.path, std.sys.Fs.read_text(full)?, false) } catch {
         std.Malformed { .. } => return out
         std.sys.IoError { .. } => return out
     }
@@ -644,7 +638,7 @@ priv fn hits_in(p: Program, rules: Vec<u64>, f: SourceFile, mut answers: Answers
     out
 }
 
-priv fn scan(move p: Program, place: Place) -> Scan needs { std.sys.Fs, std.tasks.Tasks, TreeSitter } fails { Stop, std.sys.IoError, std.Malformed } {
+priv fn scan(move p: Program, place: Place) -> Scan needs { std.sys.Fs, std.tasks.Tasks } fails { Stop, std.sys.IoError, std.Malformed } {
     let ignores = read_ignores(place.root)?
     let config = project_config(place.root)?
     let useless = config.useless(p)
@@ -662,7 +656,6 @@ priv fn scan(move p: Program, place: Place) -> Scan needs { std.sys.Fs, std.task
             p.definitions[i].report = .Some(move changed)
         }
     }
-    let g = Grammars.load()
     let out = Scan { place: place.clone(), files: [], hits: [], partial: [], stale: [], useless, unstated: [] }
     let wanted = source_paths(place)
     // Calls can lead to files that weren't asked about. Those aren't reported on.
@@ -688,7 +681,7 @@ priv fn scan(move p: Program, place: Place) -> Scan needs { std.sys.Fs, std.task
     let swift = fitting(p, .Swift, config)
     // Which rules run on each file that's read.
     let rules = [if !asked.contains(f) { [] } else if Lang.from_path(f) == .Some(.Kotlin) { kotlin.rules.clone() } else { swift.rules.clone() } for f in paths]
-    let all = std.tasks.for_n_bounded(paths.len(), FILES_AT_ONCE, { i => read_source(p, g, place.root, paths[i], rules[i]) })
+    let all = std.tasks.for_n_bounded(paths.len(), FILES_AT_ONCE, { i => read_source(p, place.root, paths[i], rules[i]) })
     let read: Set<str> = Set.new()
     let found: Vec<Vec<Hit>> = []
     let glances: Vec<Glance> = []
@@ -788,7 +781,7 @@ priv fn Args.only_changed(a: Args, mut s: Scan) -> str needs { std.sys.Env, std.
 }
 
 /// Shows code that fits some conditions.
-priv fn find(a: Args) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Process, std.tasks.Tasks, TreeSitter } fails { Stop, std.sys.IoError, std.Malformed } {
+priv fn find(a: Args) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Process, std.tasks.Tasks } fails { Stop, std.sys.IoError, std.Malformed } {
     let place = a.locate(a.word(1, "a path to search")?)?
     let text = std.text.join([w.clone() for w in a.words[2..]], "\n")
     if text.is_empty() && !std.sys.Stdio.is_tty(0) {
@@ -829,7 +822,7 @@ priv fn find(a: Args) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.
 }
 
 /// The matchers a search can use. It still works when the project's can't be read.
-priv fn Args.matchers(a: Args, place: Place) -> Vec<Definition> needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Process, TreeSitter } fails { Stop, std.sys.IoError, std.Malformed } {
+priv fn Args.matchers(a: Args, place: Place) -> Vec<Definition> needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Process } fails { Stop, std.sys.IoError, std.Malformed } {
     if a.has("--rules") {
         return a.rules(place)?.authored()
     }
@@ -845,7 +838,7 @@ priv fn Args.matchers(a: Args, place: Place) -> Vec<Definition> needs { std.sys.
     }
 }
 
-priv fn check(a: Args) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Process, std.tasks.Tasks, TreeSitter } fails { Stop, std.sys.IoError, std.Malformed } {
+priv fn check(a: Args) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Process, std.tasks.Tasks } fails { Stop, std.sys.IoError, std.Malformed } {
     let place = a.locate_all(a.words[1..])?
     let s = scan(a.rules(place)?, place)?
     let checked = a.only_changed(mut s)?
@@ -901,7 +894,7 @@ priv fn project_config(root: str) -> Config needs { std.sys.Fs } fails { Stop, s
     if std.sys.Fs.exists(std.path.join(root, CONFIG_FILE))? { configuration(root)? } else { Config { versions: Map.new() } }
 }
 
-priv fn compare(a: Args) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Process, std.tasks.Tasks, TreeSitter } fails { Stop, std.sys.IoError, std.Malformed } {
+priv fn compare(a: Args) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Process, std.tasks.Tasks } fails { Stop, std.sys.IoError, std.Malformed } {
     let version = a.word(1, "a Git version of these rules, such as main")?
     let place = a.locate(a.word(2, "a project to check")?)?
     let here = a.locate(".")?
@@ -1003,7 +996,7 @@ priv fn sign(reason: str, by: str) -> str needs { std.sys.Clock } {
     "$words - $by, ${timestamp()[..10]}"
 }
 
-priv fn baseline(a: Args) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Process, std.tasks.Tasks, TreeSitter } fails { Stop, std.sys.IoError, std.Malformed } {
+priv fn baseline(a: Args) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Process, std.tasks.Tasks } fails { Stop, std.sys.IoError, std.Malformed } {
     let reason = sign("Already there", a.need("--by")?)
     let place = a.locate_all(a.words[1..])?
     let s = scan(a.rules(place)?, place)?
@@ -1022,7 +1015,7 @@ priv fn save_hits(s: Scan, reason: str) needs { std.sys.Fs, std.sys.Stdio } fail
     }
 }
 
-priv fn ignore(a: Args) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Process, std.tasks.Tasks, TreeSitter } fails { Stop, std.sys.IoError, std.Malformed } {
+priv fn ignore(a: Args) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Process, std.tasks.Tasks } fails { Stop, std.sys.IoError, std.Malformed } {
     let rule = a.word(1, "a rule's name")?
     let given = if a.has("--project") && a.words.len() < 3 { "." } else { a.word(2, "a file, as FILE:LINE, or --project")? }
     let (path, line, column) = split_position(given)

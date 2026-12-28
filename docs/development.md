@@ -10,13 +10,21 @@
 | `engine/` | The rule language, matching, running examples, fetching them and ignoring findings |
 | `languages/` | What rules can see in a file: functions, parameters, calls and so on |
 | `languages/kotlin/` | Reading Kotlin with our own parser, and comparing it with the Kotlin compiler's |
-| `languages/swift/` | Reading Swift, through tree-sitter |
-| `vendor/` | Tree-sitter's C runtime and its Swift grammar, and mimalloc for the Linux build. [Where it's from](../vendor/README.md) |
+| `languages/swift/` | Reading Swift with our own parser, and comparing it with the Swift compiler's |
+| `vendor/` | mimalloc, for the Linux build. [Where it's from](../vendor/README.md) |
 
-To add a language, vendor its grammar, add it to `Lang`, and write one file like `languages/swift/swift.blood`.
+A parser turns tokens straight into the things rules can see, without a syntax tree in between. `languages/reading.blood`
+has those, and `languages/nesting.blood` puts operators in the right order. To add a language, add it to `Lang` and write
+one like `languages/swift/`.
 
-After changing the Kotlin parser, build `mop` and run `languages/kotlin/compare/run.sh PATH` on a few Kotlin codebases.
-It needs Java 17, downloads the Kotlin compiler the first time, and lists every difference between the two.
+After changing a parser, build `mop` and compare it with the language's own on a few codebases. Both scripts list every
+difference between the two:
+
+- `languages/kotlin/compare/run.sh PATH` needs Java 17, and downloads the Kotlin compiler the first time.
+- `languages/swift/compare/run.sh PATH` needs a Mac with Xcode, which has Swift's parser.
+
+Some differences are fine, because the compilers' side also has to choose what to call things. When mop's reading is the
+right one, fix the script.
 
 ## Building
 

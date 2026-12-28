@@ -6,7 +6,7 @@ priv fn kotlin_file(path: str, code: str, snippet: bool) -> SourceFile {
 }
 
 /// The names a rule body reports in a Kotlin snippet, joined with spaces.
-priv fn reported(body: str, code: str) -> str needs { TreeSitter } fails { Problem, BadDefinition, Unparsable } {
+priv fn reported(body: str, code: str) -> str fails { Problem, BadDefinition } {
     let origin = "author \"a\"\nfiled 2026-12-24\nreason \"r\"\n"
     let text = """
         matcher t.takes(Fun, Param) {
@@ -21,7 +21,7 @@ priv fn reported(body: str, code: str) -> str needs { TreeSitter } fails { Probl
         }
         """
     let p = Program.link(parse_definitions(text)?)?
-    let f = Grammars.load().read(.Kotlin, "a.kt", code.clone(), true)?
+    let f = read_code(.Kotlin, "a.kt", code.clone(), true)
     let names: Vec<str> = []
     for found in p.run(1, f) {
         names.push(f.entities[found.entity].name.clone())
@@ -30,50 +30,43 @@ priv fn reported(body: str, code: str) -> str needs { TreeSitter } fails { Probl
 }
 
 test "conditions narrow, negate and combine" {
-    provide { TreeSitter } {
-        let code = "fun a(x: Int) {}\nfun b() {}\nprivate fun c(x: Int, y: Int = 1) = 1\nval d = b()\n"
-        assert reported("Found is function", code)? == "a b c"
-        assert reported("Found is function\nFound named \"b\"", code)? == "b"
-        assert reported("Found is function\nFound named /^[ab]$/", code)? == "a b"
-        assert reported("t.takes(Found, Param)", code)? == "a c"
-        assert reported("Found is function\nnot t.takes(Found, Param)", code)? == "b"
-        assert reported("t.takes(Found, Param)\nt.takes(Found, Other)\nParam before Other", code)? == "c"
-        assert reported("Found is function\nany {\nFound is \"private\"\nFound named \"a\"\n}", code)? == "a c"
-        assert reported("Found evaluates-to Call\nCall calls \"b\"", code)? == "d"
-    }
+    let code = "fun a(x: Int) {}\nfun b() {}\nprivate fun c(x: Int, y: Int = 1) = 1\nval d = b()\n"
+    assert reported("Found is function", code)? == "a b c"
+    assert reported("Found is function\nFound named \"b\"", code)? == "b"
+    assert reported("Found is function\nFound named /^[ab]$/", code)? == "a b"
+    assert reported("t.takes(Found, Param)", code)? == "a c"
+    assert reported("Found is function\nnot t.takes(Found, Param)", code)? == "b"
+    assert reported("t.takes(Found, Param)\nt.takes(Found, Other)\nParam before Other", code)? == "c"
+    assert reported("Found is function\nany {\nFound is \"private\"\nFound named \"a\"\n}", code)? == "a c"
+    assert reported("Found evaluates-to Call\nCall calls \"b\"", code)? == "d"
 }
 
 test "an inferred type satisfies neither a type condition nor its negation" {
-    provide { TreeSitter } {
-        let code = "fun a() = 1\nfun b(): Int = 1\nfun c() {}\n"
-        assert reported("Found is function\nFound returns \"Unit\"", code)? == "c"
-        assert reported("Found is function\nFound has result Type\nnot Found returns \"Unit\"", code)? == "b"
-        assert reported("Found returns-value", code)? == "b"
-    }
+    let code = "fun a() = 1\nfun b(): Int = 1\nfun c() {}\n"
+    assert reported("Found is function\nFound returns \"Unit\"", code)? == "c"
+    assert reported("Found is function\nFound has result Type\nnot Found returns \"Unit\"", code)? == "b"
+    assert reported("Found returns-value", code)? == "b"
 }
 
 test "typed and returns know types that are clear" {
-    provide { TreeSitter } {
-        let code = "val a = Foo()\nval b: Foo = c()\nval d = c()\nfun e() = Foo()\nfun g(): Foo {}\nval h: () -> Foo = {}\n"
-        assert reported("Found is property\nFound typed \"Foo\"", code)? == "a b"
-        assert reported("Found typed /^F/", code)? == "b a"
-        assert reported("Found is function\nFound returns \"Foo\"", code)? == "e g"
-        assert reported("Found inferred \"Foo\"", code)? == "a e"
-        assert reported("Found is property\nnot Found has type Type", code)? == "a d"
-        assert reported("Found typed \"x.y.Foo\"", "import x.y.Foo\nval a = Foo()")? == "a"
-        assert reported("Found typed \"x.y.Foo\"", "import x.z.Foo\nval a = Foo()")? == ""
-    }
+    let code = "val a = Foo()\nval b: Foo = c()\nval d = c()\nfun e() = Foo()\nfun g(): Foo {}\nval h: () -> Foo = {}\n"
+    assert reported("Found is property\nFound typed \"Foo\"", code)? == "a b"
+    assert reported("Found typed /^F/", code)? == "b a"
+    assert reported("Found is function\nFound returns \"Foo\"", code)? == "e g"
+    assert reported("Found inferred \"Foo\"", code)? == "a e"
+    assert reported("Found is property\nnot Found has type Type", code)? == "a d"
+    assert reported("Found typed \"x.y.Foo\"", "import x.y.Foo\nval a = Foo()")? == "a"
+    assert reported("Found typed \"x.y.Foo\"", "import x.z.Foo\nval a = Foo()")? == ""
 }
 
 /// Why a rule with this body is refused, or nothing.
-priv fn refused(body: str) -> str needs { TreeSitter } {
+priv fn refused(body: str) -> str {
     try {
         let _ = reported(body, "fun a() {}")?
         ""
     } catch {
         BadDefinition { problem, .. } => problem.why.clone()
         Problem { why, .. } => why.clone()
-        _ => "other"
     }
 }
 
@@ -89,78 +82,66 @@ test "linked definitions can be linked again" {
 }
 
 test "arguments have values, names and receivers" {
-    provide { TreeSitter } {
-        let code = "fun f() { a(b = null); c.d(\"x\"); e(b = x ?: null) { }; g { h() } }"
-        assert reported("Found has argument Value\nValue is null", code)? == "a"
-        assert reported("Found has argument Value\nValue is string\nValue written /x/", code)? == "c.d"
-        assert reported("Found has argument Label\nLabel named \"b\"", code)? == "a e"
-        assert reported("Found takes call Any", "fun f() { a(b(c())); d({ e() }); g(if (h) i() else j { k() }) }")? == "a b g"
-        assert reported("Found named \"d\"", code)? == "c.d"
-        assert reported("Found written \"d\"", code)? == ""
-        assert reported("Found has receiver Scope\nScope named \"c\"", code)? == "c.d"
-        assert reported("Found has lambda Block\nBlock is empty", code)? == "e"
-        assert reported("Found encloses call Inner\nInner named \"h\"", code)? == "g"
-    }
+    let code = "fun f() { a(b = null); c.d(\"x\"); e(b = x ?: null) { }; g { h() } }"
+    assert reported("Found has argument Value\nValue is null", code)? == "a"
+    assert reported("Found has argument Value\nValue is string\nValue written /x/", code)? == "c.d"
+    assert reported("Found has argument Label\nLabel named \"b\"", code)? == "a e"
+    assert reported("Found takes call Any", "fun f() { a(b(c())); d({ e() }); g(if (h) i() else j { k() }) }")? == "a b g"
+    assert reported("Found named \"d\"", code)? == "c.d"
+    assert reported("Found written \"d\"", code)? == ""
+    assert reported("Found has receiver Scope\nScope named \"c\"", code)? == "c.d"
+    assert reported("Found has lambda Block\nBlock is empty", code)? == "e"
+    assert reported("Found encloses call Inner\nInner named \"h\"", code)? == "g"
 }
 
 test "names are compared and things counted" {
-    provide { TreeSitter } {
-        let code = "fun a(b: Int, c: Int, d: Int = 1) {}\nfun e(f: Int) { f(); g(); g() }"
-        assert reported("Found is function\nat-least 3 Param { Found has parameter Param }", code)? == "a"
-        assert reported("Found is function\nat-least 3 Param {\nFound has parameter Param\nnot Param has-default\n}", code)? == ""
-        assert reported("Found is function\nFound has parameter Param\nFound contains call Call\nCall named Param", code)? == "e"
-        assert reported("Found is function\nfile named Found", code)? == "a"
-        assert reported("Found is function\nfile named \"a\"\nnot file named Found", code)? == "e"
-    }
+    let code = "fun a(b: Int, c: Int, d: Int = 1) {}\nfun e(f: Int) { f(); g(); g() }"
+    assert reported("Found is function\nat-least 3 Param { Found has parameter Param }", code)? == "a"
+    assert reported("Found is function\nat-least 3 Param {\nFound has parameter Param\nnot Param has-default\n}", code)? == ""
+    assert reported("Found is function\nFound has parameter Param\nFound contains call Call\nCall named Param", code)? == "e"
+    assert reported("Found is function\nfile named Found", code)? == "a"
+    assert reported("Found is function\nfile named \"a\"\nnot file named Found", code)? == "e"
 }
 
 test "rules see branches and loops" {
-    provide { TreeSitter } {
-        let code = "fun a() { if (b) c() else if (d) e() else f() }\nfun g() { for (h in i()) { if (j) { while (k) { l() } } } }\nfun m() { n(o = if (p) { { q() } } else null) }"
-        assert reported("Found is function\nFound contains if Choice\nat-least 3 Branch { Choice has branch Branch }", code)? == "a"
-        assert reported("Found is function\nFound contains if Choice\nChoice has branch Branch\nBranch is else\nBranch contains call Call\nCall named \"f\"", code)? == "a"
-        assert reported("Found is call\nChoice is if\nChoice has branch Branch\nBranch is last\nBranch contains call Found", code)? == "f l"
-        assert reported("Found is call\nat-least 3 Around {\nany {\nAround is branch\nAround is body\n}\nAround contains call Found\n}", code)? == "l"
-        assert reported("Found has argument Value\nValue has lambda Block", code)? == "n"
-        assert reported("Found encloses call Inner\nInner named \"l\"", code)? == "g"
-        let more = "fun a(): Int { b(); return c() }\nfun d() { if (e) { return }; f { g() } }"
-        assert reported("Found is function\nFound contains-directly return Out", more)? == "a"
-        assert reported("Out is return\nOut evaluates-to Found", more)? == "c"
-        assert reported("Found is unused", more)? == "b if f"
-        assert reported("Found is call\nFun is function\nFun contains-directly call Found", more)? == "b c f"
-        assert refused("Found has if Choice").contains("use `contains`")
-        assert refused("Found encloses branch Choice").contains("so use `has`")
-    }
+    let code = "fun a() { if (b) c() else if (d) e() else f() }\nfun g() { for (h in i()) { if (j) { while (k) { l() } } } }\nfun m() { n(o = if (p) { { q() } } else null) }"
+    assert reported("Found is function\nFound contains if Choice\nat-least 3 Branch { Choice has branch Branch }", code)? == "a"
+    assert reported("Found is function\nFound contains if Choice\nChoice has branch Branch\nBranch is else\nBranch contains call Call\nCall named \"f\"", code)? == "a"
+    assert reported("Found is call\nChoice is if\nChoice has branch Branch\nBranch is last\nBranch contains call Found", code)? == "f l"
+    assert reported("Found is call\nat-least 3 Around {\nany {\nAround is branch\nAround is body\n}\nAround contains call Found\n}", code)? == "l"
+    assert reported("Found has argument Value\nValue has lambda Block", code)? == "n"
+    assert reported("Found encloses call Inner\nInner named \"l\"", code)? == "g"
+    let more = "fun a(): Int { b(); return c() }\nfun d() { if (e) { return }; f { g() } }"
+    assert reported("Found is function\nFound contains-directly return Out", more)? == "a"
+    assert reported("Out is return\nOut evaluates-to Found", more)? == "c"
+    assert reported("Found is unused", more)? == "b if f"
+    assert reported("Found is call\nFun is function\nFun contains-directly call Found", more)? == "b c f"
+    assert refused("Found has if Choice").contains("use `contains`")
+    assert refused("Found encloses branch Choice").contains("so use `has`")
 }
 
 test "a `not` doesn't depend on the order of lines" {
-    provide { TreeSitter } {
-        assert refused("Found is function\nnot Found contains call Any\nAny named \"x\"").contains("first used inside")
-        assert refused("Found is function\nFound has call Any").contains("use `contains`")
-        assert refused("Found takes call Any") == ""
-        assert refused("Found takes lambda Any").contains("so use `has`")
-        assert refused("Found is function\nnot {\nFound contains call Any\nAny named \"x\"\n}") == ""
-        assert refused("Found is function\nAny named \"x\"\nnot Found contains call Any") == ""
-        assert refused("Found is function\nFound has parameter Param\nat-least 2 Param { Found has parameter Param }").contains("already stands")
-        assert refused("Found is function\nnot Found contains call Any\nnot Found contains call Any") == ""
-    }
+    assert refused("Found is function\nnot Found contains call Any\nAny named \"x\"").contains("first used inside")
+    assert refused("Found is function\nFound has call Any").contains("use `contains`")
+    assert refused("Found takes call Any") == ""
+    assert refused("Found takes lambda Any").contains("so use `has`")
+    assert refused("Found is function\nnot {\nFound contains call Any\nAny named \"x\"\n}") == ""
+    assert refused("Found is function\nAny named \"x\"\nnot Found contains call Any") == ""
+    assert refused("Found is function\nFound has parameter Param\nat-least 2 Param { Found has parameter Param }").contains("already stands")
+    assert refused("Found is function\nnot Found contains call Any\nnot Found contains call Any") == ""
 }
 
 test "conditions that can never be true are refused" {
-    provide { TreeSitter } {
-        for (body, is_possible) in [("Found is function\nFound has argument Value", false), ("Found is function\nFound has parameter Param\nParam has argument Any", false), ("Found calls \"a\"\nnot Found has parameter Param", false), ("Found calls \"a\"\nFound is \"suspend\"", false), ("any {\nFound is function\nFound calls \"a\"\n}\nFound has argument Value", true), ("Found has receiver Scope", true), ("Found is function\nFound has operand Side", false), ("Found is call\nFound is forced", false)] {
-            let p = Program.link(parse_definitions("matcher a.b(Found) {\nreason \"r\"\nwhen {\n$body\n}\n}")?)?
-            assert (try p.check_sense()).is_ok() == is_possible
-        }
+    for (body, is_possible) in [("Found is function\nFound has argument Value", false), ("Found is function\nFound has parameter Param\nParam has argument Any", false), ("Found calls \"a\"\nnot Found has parameter Param", false), ("Found calls \"a\"\nFound is \"suspend\"", false), ("any {\nFound is function\nFound calls \"a\"\n}\nFound has argument Value", true), ("Found has receiver Scope", true), ("Found is function\nFound has operand Side", false), ("Found is call\nFound is forced", false)] {
+        let p = Program.link(parse_definitions("matcher a.b(Found) {\nreason \"r\"\nwhen {\n$body\n}\n}")?)?
+        assert (try p.check_sense()).is_ok() == is_possible
     }
 }
 
 test "snippets match qualified names without imports" {
-    provide { TreeSitter } {
-        let code = "@Composable\nfun a() {}\nfun b() {}\n"
-        assert reported("Found annotated \"Composable\"", code)? == "a"
-        assert reported("Found annotated \"androidx.compose.runtime.Composable\"", code)? == "a"
-    }
+    let code = "@Composable\nfun a() {}\nfun b() {}\n"
+    assert reported("Found annotated \"Composable\"", code)? == "a"
+    assert reported("Found annotated \"androidx.compose.runtime.Composable\"", code)? == "a"
 }
 
 test "a body for one language only runs on that language" {
@@ -169,56 +150,50 @@ test "a body for one language only runs on that language" {
     assert d[0].variants[0].lang is .Some(.Kotlin)
     assert d[0].variants[1].lang is .Some(.Swift)
     let p = Program.link(move d)?
-    provide { TreeSitter } {
-        let f = Grammars.load().read(.Kotlin, "a.kt", "fun a() {}\n", true)?
-        assert p.solve_definition(p.definitions[0], f, [NONE], mut Answers.new()).len() == 1
-    }
+    let f = read_code(.Kotlin, "a.kt", "fun a() {}\n", true)
+    assert p.solve_definition(p.definitions[0], f, [NONE], mut Answers.new()).len() == 1
 }
 
 test "a regex matches anywhere unless it is anchored" {
-    provide { TreeSitter } {
-        let code = "fun fancyButton() {}\nfun Fancy() {}\n"
-        assert reported("Found is function\nFound named /^[a-z]/", code)? == "fancyButton"
-        assert reported("Found is function\nFound named /Button$/", code)? == "fancyButton"
-        assert reported("Found is function\nFound named /ancy/", code)? == "fancyButton Fancy"
-    }
+    let code = "fun fancyButton() {}\nfun Fancy() {}\n"
+    assert reported("Found is function\nFound named /^[a-z]/", code)? == "fancyButton"
+    assert reported("Found is function\nFound named /Button$/", code)? == "fancyButton"
+    assert reported("Found is function\nFound named /ancy/", code)? == "fancyButton Fancy"
 }
 
 test "calls are followed across files" {
-    provide { TreeSitter } {
-        let origin = "author \"a\"\nfiled 2026-12-24\nreason \"r\"\n"
-        let text = """
-            matcher draws(Fun) {
-            reason "r"
-            when { Fun encloses call Call
-            any { Call named "Text"
-            Call calls draws } }
-            }
-            rule x {
-            $origin
-            when { Fun is function
-            draws(Fun) }
-            info at Fun "m"
-            kotlin { bad "x" }
-            }
-            """
-        let p = Program.link(parse_definitions(text)?)?
-        let files: Vec<SourceFile> = [
-            kotlin_file("a.kt", "package a\nfun Top() { Middle() }\nfun Loop() { Loop() }\nfun Other() { Hidden() }", false)
-            kotlin_file("b.kt", "package a\nfun Middle() { Label() }\nprivate fun Hidden() { Text() }\nprivate fun Label() { Text() }", false)
-            kotlin_file("c.kt", "package c\nimport a.Middle\nfun Imported() { Middle() }\nfun Label() {}\nfun Same() { Label() }", false)
-            kotlin_file("d.kt", "package d\nfun NotImported() { Middle() }\nfun OnValue(x: X) { x.Member() }", false)
-            kotlin_file("e.kt", "package e\nclass X { fun Member() { Text() } }", false)
-        ]
-        p.learn(files)
-        let names: Vec<str> = []
-        for f in files {
-            for found in p.run(1, f) {
-                names.push(f.entities[found.entity].name.clone())
-            }
+    let origin = "author \"a\"\nfiled 2026-12-24\nreason \"r\"\n"
+    let text = """
+        matcher draws(Fun) {
+        reason "r"
+        when { Fun encloses call Call
+        any { Call named "Text"
+        Call calls draws } }
         }
-        assert std.text.join(names, " ") == "Top Middle Hidden Label Imported OnValue Member"
+        rule x {
+        $origin
+        when { Fun is function
+        draws(Fun) }
+        info at Fun "m"
+        kotlin { bad "x" }
+        }
+        """
+    let p = Program.link(parse_definitions(text)?)?
+    let files: Vec<SourceFile> = [
+        kotlin_file("a.kt", "package a\nfun Top() { Middle() }\nfun Loop() { Loop() }\nfun Other() { Hidden() }", false)
+        kotlin_file("b.kt", "package a\nfun Middle() { Label() }\nprivate fun Hidden() { Text() }\nprivate fun Label() { Text() }", false)
+        kotlin_file("c.kt", "package c\nimport a.Middle\nfun Imported() { Middle() }\nfun Label() {}\nfun Same() { Label() }", false)
+        kotlin_file("d.kt", "package d\nfun NotImported() { Middle() }\nfun OnValue(x: X) { x.Member() }", false)
+        kotlin_file("e.kt", "package e\nclass X { fun Member() { Text() } }", false)
+    ]
+    p.learn(files)
+    let names: Vec<str> = []
+    for f in files {
+        for found in p.run(1, f) {
+            names.push(f.entities[found.entity].name.clone())
+        }
     }
+    assert std.text.join(names, " ") == "Top Middle Hidden Label Imported OnValue Member"
 }
 
 /// Why a matcher that finds `Fun` through its call `Call` is refused, or "" when it isn't.
@@ -233,41 +208,39 @@ priv fn refusal(condition: str) -> str {
 }
 
 test "nothing is reported when a followed matcher has too much to try" {
-    provide { TreeSitter } {
-        let text = """
-            matcher tracked(Fun) {
-            reason "r"
-            when { Fun is function
-            Fun contains call Start
-            Fun contains call Middle
-            Fun contains call Stop
-            Start before Middle
-            Middle before Stop
-            Stop calls "stop" }
-            }
-            rule x {
-            filed 2026-12-24
-            reason "r"
-            when { Found is call
-            Found named "load"
-            not Found calls tracked }
-            info at Found "m"
-            kotlin { bad "x" }
-            }
-            """
-        let p = Program.link(parse_definitions(text)?)?
-        let long = "fun load() {\n"
-        for i in 0..800 {
-            long.push("step$i()\n")
+    let text = """
+        matcher tracked(Fun) {
+        reason "r"
+        when { Fun is function
+        Fun contains call Start
+        Fun contains call Middle
+        Fun contains call Stop
+        Start before Middle
+        Middle before Stop
+        Stop calls "stop" }
         }
-        long.push("}\n")
-        let files: Vec<SourceFile> = [kotlin_file("a.kt", "fun a() { load() }", false), kotlin_file("b.kt", "fun load() { }", false)]
-        p.learn(files)
-        assert p.can_tell(1) && p.run(1, files[0]).len() == 1
-        files[1] = kotlin_file("b.kt", long, false)
-        p.learn(files)
-        assert !p.can_tell(1) && p.gave_up_in.contains("b.kt")
+        rule x {
+        filed 2026-12-24
+        reason "r"
+        when { Found is call
+        Found named "load"
+        not Found calls tracked }
+        info at Found "m"
+        kotlin { bad "x" }
+        }
+        """
+    let p = Program.link(parse_definitions(text)?)?
+    let long = "fun load() {\n"
+    for i in 0..800 {
+        long.push("step$i()\n")
     }
+    long.push("}\n")
+    let files: Vec<SourceFile> = [kotlin_file("a.kt", "fun a() { load() }", false), kotlin_file("b.kt", "fun load() { }", false)]
+    p.learn(files)
+    assert p.can_tell(1) && p.run(1, files[0]).len() == 1
+    files[1] = kotlin_file("b.kt", long, false)
+    p.learn(files)
+    assert !p.can_tell(1) && p.gave_up_in.contains("b.kt")
 }
 
 test "a followed matcher can't negate the calls it follows" {
@@ -296,9 +269,7 @@ test "only rules have a date and someone responsible" {
 }
 
 test "var in a constructor is a modifier" {
-    provide { TreeSitter } {
-        assert reported("Class is class\nClass has property Found\nFound is \"var\"", "class A(val a: Int, var b: Int)")? == "b"
-    }
+    assert reported("Class is class\nClass has property Found\nFound is \"var\"", "class A(val a: Int, var b: Int)")? == "b"
 }
 
 test "examples are grouped by language" {
@@ -335,11 +306,9 @@ test "variables start with a capital letter" {
 }
 
 test "calls of a parameter, a matcher or a function" {
-    provide { TreeSitter } {
-        let code = "fun a(b: () -> C) { b(); d.b(); e() }"
-        assert reported("Slot is parameter\nFound calls Slot", code)? == "b"
-        assert reported("Found calls \"e\"", code)? == "e"
-    }
+    let code = "fun a(b: () -> C) { b(); d.b(); e() }"
+    assert reported("Slot is parameter\nFound calls Slot", code)? == "b"
+    assert reported("Found calls \"e\"", code)? == "e"
     assert refused_when("when { Found calls a.none }") == "there is no matcher called `a.none`"
 }
 
@@ -348,111 +317,132 @@ test "variables are words" {
 }
 
 test "a function type shows what it takes" {
-    provide { TreeSitter } {
-        let code = "fun f(a: (Modifier) -> Unit, b: (modifier: Modifier?, Int) -> Unit, c: (S.(@A Modifier) -> Unit)?, d: Modifier.() -> Unit, e: (() -> Modifier) -> Unit) {}"
-        assert reported("Found has type Type\nType has input Input\nInput named \"Modifier\"", code)? == "a b c"
-        assert reported("Found returns \"Unit\"\nFound is parameter", code)? == "a b c d e"
+    let code = "fun f(a: (Modifier) -> Unit, b: (modifier: Modifier?, Int) -> Unit, c: (S.(@A Modifier) -> Unit)?, d: Modifier.() -> Unit, e: (() -> Modifier) -> Unit) {}"
+    assert reported("Found has type Type\nType has input Input\nInput named \"Modifier\"", code)? == "a b c"
+    assert reported("Found returns \"Unit\"\nFound is parameter", code)? == "a b c d e"
+}
+
+test "who gives a Swift property its value is known across files" {
+    let text = """
+        rule x {
+        filed 2026-12-28
+        reason "r"
+        when swift { View is struct
+        View has property State
+        not State is passed }
+        info at State "m"
+        swift { bad "x" }
+        }
+        """
+    let p = Program.link(parse_definitions(text)?)?
+    assert p.is_about_uses(0)
+    let files: Vec<SourceFile> = [
+        read_code(.Swift, "a.swift", "struct A { var b = c; var d = e; var f = g; var h = i; var j = k; var l = m }", false)
+        read_code(.Swift, "b.swift", "struct B { var b = c }\nlet a = A(b: 1)\nlet d: A = .init(d: 1)\nfunc f() -> A { .init(f: 1) }\nlet h = n.A.init(h: 1)\no(.init(j: 1)); a(l: 1)", false)
+    ]
+    p.learn(files)
+    let names: Vec<str> = []
+    for f in files {
+        for found in p.run(0, f) {
+            names.push(f.entities[found.entity].name.clone())
+        }
     }
+    assert std.text.join(names, " ") == "j l b"
 }
 
 test "what uses a function is followed across files" {
-    provide { TreeSitter } {
-        let text = """
-            matcher ui(Fun) {
-            reason "r"
-            when { Fun annotated "Composable" }
-            }
-            matcher shown(Fun) {
-            reason "r"
-            when { ui(Fun)
-            any { Fun used-outside ui
-            Fun used-in shown } }
-            }
-            rule x {
-            filed 2026-12-24
-            reason "r"
-            when { ui(Fun)
-            not shown(Fun) }
-            info at Fun "m"
-            kotlin { bad "x" }
-            }
-            """
-        let p = Program.link(parse_definitions(text)?)?
-        let files: Vec<SourceFile> = [
-            kotlin_file("a.kt", "class Main { fun start() { show { App() } } }\n@Composable fun App() { Home(::Footer) }\n@Composable private fun Same() {}", false)
-            kotlin_file("b.kt", "@Composable fun Home(f: F) { val x = { Card() } }\n@Composable fun Footer() {}\n@Composable fun Card() {}", false)
-            kotlin_file("c.kt", "@Composable fun Old() { OldRow() }\n@Composable fun OldRow() { OldRow() }\n@Composable fun Loop() { Loop() }", false)
-            kotlin_file("d.kt", "val slot = @Composable { Slot() }\n@Composable fun Slot() {}\nfun other() { Same() }", false)
-        ]
-        assert p.is_about_uses(2) && !p.is_about_uses(0)
-        p.learn(files)
-        let names: Vec<str> = []
-        for f in files {
-            for found in p.run(2, f) {
-                names.push(f.entities[found.entity].name.clone())
-            }
+    let text = """
+        matcher ui(Fun) {
+        reason "r"
+        when { Fun annotated "Composable" }
         }
-        assert std.text.join(names, " ") == "Same Old OldRow Loop"
-
-        // A file can import it under another name.
-        files.push(kotlin_file("f.kt", "import Old as Ancient\nfun main() { Ancient() }", false))
-        p.learn(files)
-        assert p.run(2, files[2]).len() == 1
-        let _ = files.pop()?
-
-        // What the parser didn't understand could be a use.
-        files.push(kotlin_file("e.kt", "fun broken( { Old() ) )", false))
-        p.learn(files)
-        assert p.run(2, files[2]).len() == 1
+        matcher shown(Fun) {
+        reason "r"
+        when { ui(Fun)
+        any { Fun used-outside ui
+        Fun used-in shown } }
+        }
+        rule x {
+        filed 2026-12-24
+        reason "r"
+        when { ui(Fun)
+        not shown(Fun) }
+        info at Fun "m"
+        kotlin { bad "x" }
+        }
+        """
+    let p = Program.link(parse_definitions(text)?)?
+    let files: Vec<SourceFile> = [
+        kotlin_file("a.kt", "class Main { fun start() { show { App() } } }\n@Composable fun App() { Home(::Footer) }\n@Composable private fun Same() {}", false)
+        kotlin_file("b.kt", "@Composable fun Home(f: F) { val x = { Card() } }\n@Composable fun Footer() {}\n@Composable fun Card() {}", false)
+        kotlin_file("c.kt", "@Composable fun Old() { OldRow() }\n@Composable fun OldRow() { OldRow() }\n@Composable fun Loop() { Loop() }", false)
+        kotlin_file("d.kt", "val slot = @Composable { Slot() }\n@Composable fun Slot() {}\nfun other() { Same() }", false)
+    ]
+    assert p.is_about_uses(2) && !p.is_about_uses(0)
+    p.learn(files)
+    let names: Vec<str> = []
+    for f in files {
+        for found in p.run(2, f) {
+            names.push(f.entities[found.entity].name.clone())
+        }
     }
+    assert std.text.join(names, " ") == "Same Old OldRow Loop"
+
+    // A file can import it under another name.
+    files.push(kotlin_file("f.kt", "import Old as Ancient\nfun main() { Ancient() }", false))
+    p.learn(files)
+    assert p.run(2, files[2]).len() == 1
+    let _ = files.pop()?
+
+    // What the parser didn't understand could be a use.
+    files.push(kotlin_file("e.kt", "fun broken( { Old() ) )", false))
+    p.learn(files)
+    assert p.run(2, files[2]).len() == 1
 }
 
 test "what uses a Swift type is followed, apart from Kotlin's" {
-    provide { TreeSitter } {
-        let text = """
-            matcher ui(Code) {
-            reason "r"
-            when { any { Code extends "View"
-            Code is macro } }
-            }
-            matcher shown(View) {
-            reason "r"
-            when { View extends "View"
-            any { View used-outside ui
-            View used-in shown } }
-            }
-            rule x {
-            filed 2026-12-27
-            reason "r"
-            when { View is struct
-            not shown(View) }
-            info at View "m"
-            swift { bad "x" }
-            }
-            """
-        let p = Program.link(parse_definitions(text)?)?
-        let g = Grammars.load()
-        let files: Vec<SourceFile> = [
-            g.read(.Swift, "a.swift", "struct Home: View { var body: some View { top } }\nstruct Side: View {}\nlet hosts: [Any] = [Host<Home>(), Side.self]", false)?
-            g.read(.Swift, "b.swift", "extension Home { var top: some View { Row() } }\nstruct Row: View {}\nprivate struct Mine: View {}", false)?
-            g.read(.Swift, "c.swift", "struct Old: View {}\nextension Old { static let one = Old() }\n#Preview { Old() }\nstruct Part: View { let old: Old }", false)?
-            kotlin_file("d.kt", "fun main() { Old(); Part() }", false)
-        ]
-        p.learn(files)
-        let names: Vec<str> = []
-        for f in files {
-            for found in p.run(2, f) {
-                names.push(f.entities[found.entity].name.clone())
-            }
+    let text = """
+        matcher ui(Code) {
+        reason "r"
+        when { any { Code extends "View"
+        Code is macro } }
         }
-        assert std.text.join(names, " ") == "Mine Old Part"
-
-        // Another file can't use a private type, and a file that wasn't understood could use anything.
-        files.push(g.read(.Swift, "e.swift", "let a = Mine()\nlet b = Part()", false)?)
-        files.push(g.read(.Swift, "f.swift", "struct { Old( ", false)?)
-        p.learn(files)
-        assert p.run(2, files[1]).len() == 1 && p.run(2, files[2]).is_empty()
+        matcher shown(View) {
+        reason "r"
+        when { View extends "View"
+        any { View used-outside ui
+        View used-in shown } }
+        }
+        rule x {
+        filed 2026-12-27
+        reason "r"
+        when { View is struct
+        not shown(View) }
+        info at View "m"
+        swift { bad "x" }
+        }
+        """
+    let p = Program.link(parse_definitions(text)?)?
+    let files: Vec<SourceFile> = [
+        read_code(.Swift, "a.swift", "struct Home: View { var body: some View { top } }\nstruct Side: View {}\nlet hosts: [Any] = [Host<Home>(), Side.self]", false)
+        read_code(.Swift, "b.swift", "extension Home { var top: some View { Row() } }\nstruct Row: View {}\nprivate struct Mine: View {}", false)
+        read_code(.Swift, "c.swift", "struct Old: View {}\nextension Old { static let one = Old() }\n#Preview { Old() }\nstruct Part: View { let old: Old }", false)
+        kotlin_file("d.kt", "fun main() { Old(); Part() }", false)
+    ]
+    p.learn(files)
+    let names: Vec<str> = []
+    for f in files {
+        for found in p.run(2, f) {
+            names.push(f.entities[found.entity].name.clone())
+        }
     }
+    assert std.text.join(names, " ") == "Mine Old Part"
+
+    // Another file can't use a private type, and a file that wasn't understood could use anything.
+    files.push(read_code(.Swift, "e.swift", "let a = Mine()\nlet b = Part()", false))
+    files.push(read_code(.Swift, "f.swift", "struct { Old( ", false))
+    p.learn(files)
+    assert p.run(2, files[1]).len() == 1 && p.run(2, files[2]).is_empty()
 }
 
 test "a matcher can't look outside of what depends on it" {
@@ -484,27 +474,23 @@ test "words of the other language are refused" {
 }
 
 test "operations can be asked about" {
-    provide { TreeSitter } {
-        let code = "fun a() { if (b.find { c } != null) d!!.e() }"
-        assert reported("Found is operation\nFound named \"!=\"\nFound has operand Side\nSide evaluates-to Call\nCall named \"find\"", code)? != ""
-        assert reported("Found is operation\nFound is forced", code)? != ""
-        assert reported("Found is operation\nFound has operand Side\nSide is right\nSide is number", code)? == ""
-        assert refused("Found has operation Any").contains("use `contains`")
-        assert reported("Found is operation\nFound has operand First\nFirst is left\nFound has operand Second\nSecond is right\nFirst written Second", "fun a() = b.c == b.c")? != ""
-    }
+    let code = "fun a() { if (b.find { c } != null) d!!.e() }"
+    assert reported("Found is operation\nFound named \"!=\"\nFound has operand Side\nSide evaluates-to Call\nCall named \"find\"", code)? != ""
+    assert reported("Found is operation\nFound is forced", code)? != ""
+    assert reported("Found is operation\nFound has operand Side\nSide is right\nSide is number", code)? == ""
+    assert refused("Found has operation Any").contains("use `contains`")
+    assert reported("Found is operation\nFound has operand First\nFirst is left\nFound has operand Second\nSecond is right\nFirst written Second", "fun a() = b.c == b.c")? != ""
 }
 
 test "names can be asked about" {
-    provide { TreeSitter } {
-        let code = "fun a(b: B, c: C) { d(b.e) }\nprivate val f = 1\nprivate val g = f"
-        assert reported("Fun is function\nFun has parameter Found\nnot Fun uses Found", code)? == "c"
-        assert reported("Found is property\nnot file uses Found", code)? == "g"
-        assert reported("Found is function\nFound uses /^e$/", code)? == "a"
-        assert reported("Found is function\nFound uses \"f\"", code)? == ""
-        assert reported("Found is reference\nFound named \"e\"\nFound written \"b.e\"", code)? == "b.e"
-        assert reported("Found is call\nThing is parameter\nFound mentions Thing", code)? == "d"
-        assert reported("Found is reference\nFound has receiver List\nList evaluates-to Call\nCall named \"h\"", "val i = h().j")? == ".j"
-    }
+    let code = "fun a(b: B, c: C) { d(b.e) }\nprivate val f = 1\nprivate val g = f"
+    assert reported("Fun is function\nFun has parameter Found\nnot Fun uses Found", code)? == "c"
+    assert reported("Found is property\nnot file uses Found", code)? == "g"
+    assert reported("Found is function\nFound uses /^e$/", code)? == "a"
+    assert reported("Found is function\nFound uses \"f\"", code)? == ""
+    assert reported("Found is reference\nFound named \"e\"\nFound written \"b.e\"", code)? == "b.e"
+    assert reported("Found is call\nThing is parameter\nFound mentions Thing", code)? == "d"
+    assert reported("Found is reference\nFound has receiver List\nList evaluates-to Call\nCall named \"h\"", "val i = h().j")? == ".j"
 }
 
 test "modifiers go in quotes" {
@@ -515,31 +501,25 @@ test "modifiers go in quotes" {
     assert refused_when("when { Found is \"future\" }") == ""
     assert refused_when("when { Found is \"private(set)\" }") == ""
     assert refused_when("when kotlin { Found is \"weak\" }") == "nothing is `weak` in Kotlin"
-    provide { TreeSitter } {
-        let code = "class A { public var b = 1\nvar c = 1\n  private set\nvar d = 1 }"
-        assert reported("Found is \"public\"", code)? == "b"
-        assert reported("Found is \"var\"\nnot Found is \"private set\"", code)? == "b d"
-    }
+    let code = "class A { public var b = 1\nvar c = 1\n  private set\nvar d = 1 }"
+    assert reported("Found is \"public\"", code)? == "b"
+    assert reported("Found is \"var\"\nnot Found is \"private set\"", code)? == "b d"
 }
 
 test "types can be asked about" {
-    provide { TreeSitter } {
-        let code = "fun a(b: List<C?>, d: List<E>): Unit { }\nfun f(g: H.() -> Unit) { }"
-        assert reported("Found has type Type\nType named \"List\"\nType has type-argument Item\nItem is nullable", code)? == "b"
-        assert reported("Found has result Result\nFound is function\nResult written \"Unit\"", code)? == "a"
-        assert reported("Found has result Result\nFound is function\nResult named \"Unit\"", code)? == "a f"
-        assert reported("Found has type Type\nType has receiver Scope\nScope named \"H\"", code)? == "g"
-    }
+    let code = "fun a(b: List<C?>, d: List<E>): Unit { }\nfun f(g: H.() -> Unit) { }"
+    assert reported("Found has type Type\nType named \"List\"\nType has type-argument Item\nItem is nullable", code)? == "b"
+    assert reported("Found has result Result\nFound is function\nResult written \"Unit\"", code)? == "a"
+    assert reported("Found has result Result\nFound is function\nResult named \"Unit\"", code)? == "a f"
+    assert reported("Found has type Type\nType has receiver Scope\nScope named \"H\"", code)? == "g"
 }
 
 test "comments can be asked about" {
-    provide { TreeSitter } {
-        let code = "/** @param b B */\nfun a(c: C) { }\nfun d() { try { e() } catch (f: G) { }\ntry { e() } catch (h: G) { /* ok */ } }"
-        assert reported("Found has doc Doc\nDoc has tag Tag\nTag has subject Name\nnot {\nFound has parameter Param\nParam named Name\n}", code)? == "a"
-        assert reported("Found is function\nnot Found has doc Any", code)? == "d"
-        assert reported("Found is catch\nFound is empty\nnot Found contains comment Any", code)? == "f"
-        assert refused("Found has comment Any").contains("use `contains`")
-    }
+    let code = "/** @param b B */\nfun a(c: C) { }\nfun d() { try { e() } catch (f: G) { }\ntry { e() } catch (h: G) { /* ok */ } }"
+    assert reported("Found has doc Doc\nDoc has tag Tag\nTag has subject Name\nnot {\nFound has parameter Param\nParam named Name\n}", code)? == "a"
+    assert reported("Found is function\nnot Found has doc Any", code)? == "d"
+    assert reported("Found is catch\nFound is empty\nnot Found contains comment Any", code)? == "f"
+    assert refused("Found has comment Any").contains("use `contains`")
 }
 
 /// Which of some files are kept for a rule with this body, and what it finds in those.

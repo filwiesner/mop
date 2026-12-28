@@ -1,0 +1,610 @@
+namespace mop
+
+// Branches, loops and other statements in Swift.
+
+/// Reads `{ .. }`.
+fn SwiftParser.block(mut p: SwiftParser, parent: u64) {
+    p.expect(.OpenBrace)
+    p.statements(parent)
+    p.expect(.CloseBrace)
+}
+
+/// Whether the statements being read end here.
+fn SwiftParser.at_end(p: SwiftParser, parent: u64) -> bool {
+    p.kind() is .End | .CloseBrace | .Case | .Default || (p.kind() == .At && p.says(p.at + 1, "unknown") && p.ahead(2) == .Default) || (parent != NONE && p.is_lost())
+}
+
+/// Reads statements up to a closing brace, the next `case` or the end of the file.
+fn SwiftParser.statements(mut p: SwiftParser, parent: u64) {
+    let drops = p.drops
+    let count: u64 = 0
+    let (is_leaving, leaves) = (false, false)
+    let begin = p.at
+    let (first, from, to, value) = (NONE, 0u64, 0u64, NONE)
+    loop {
+        while p.kind() == .Semicolon {
+            p.advance()
+        }
+        if p.at_end(parent) {
+            break
+        }
+        if p.is_word(p.at) && p.ahead(1) == .Colon && p.ahead(2) is .For | .While | .Repeat | .If | .Switch | .Do {
+            // `outer: for a in b { }`
+            p.skip(2)
+        }
+        let start = p.at
+        count += 1
+        let k = p.kind()
+        is_leaving = k is .Return | .Throw | .Break | .Continue
+        leaves = leaves || k is .Return | .Throw
+        first = p.file.entities.len()
+        from = p.tokens[p.at].start
+        value = NONE
+        if p.declaration(parent, false) {
+            first = NONE
+        } else {
+            // What an `if` gives is dropped when the `if` itself is a statement.
+            p.drops = drops && k is .If | .Guard | .Switch | .Do | .For | .While | .Repeat
+            value = p.statement(parent)
+            p.drops = drops
+        }
+        to = p.end()
+        if drops && first != NONE {
+            p.say_all(first, from, to, value, "unused")
+        }
+        if p.at == start {
+            p.trouble()
+            p.advance()
+        } else if !(p.tokens[p.at].newline || p.kind() == .Semicolon || p.at_end(parent)) {
+            p.trouble()
+        }
+    }
+    if count == 1 && first != NONE && p.kind() != .End {
+        p.say_all(first, from, to, value, "alone")
+    }
+    p.was_empty = count == 0
+    p.was_leaving = is_leaving
+    p.leaves = leaves
+    p.only = if count == 1 { value } else { NONE }
+    p.code_from = p.tokens[begin].start
+    p.code_to = std.num.max(p.code_from, to)
+}
+
+/// Adds a word to everything that stands for the statement from byte `from` to `to`: `try await save()` is all of
+/// these.
+fn SwiftParser.say_all(mut p: SwiftParser, first: u64, from: u64, to: u64, value: u64, word: str) {
+    let (first, from) = (first, from)
+    loop {
+        let e = p.file.statement(first, from, to, value)
+        if e == NONE {
+            return
+        }
+        let kind = p.file.entities[e].kind.clone()
+        if word != "unused" || kind is "call" | "if" | "switch" | "do" | "operation" | "ternary" | "reference" {
+            p.file.say(e, word)
+        }
+        if !(kind is "try" | "await") {
+            return
+        }
+        let inner = p.file.entities[e].node + 1
+        if p.tokens[inner].kind is .Question | .Bang {
+            inner += 1
+        }
+        first = e + 1
+        from = p.tokens[inner].start
+    }
+}
+
+/// Reads a statement that isn't a declaration. Returns the node of the call, name or operation that it is.
+fn SwiftParser.statement(mut p: SwiftParser, parent: u64) -> u64 {
+    match p.kind() {
+        .If => p.branches("if", parent, NONE)
+        .Guard => p.branches("guard", parent, NONE)
+        .Switch => p.switch_of(parent)
+        .For => p.for_loop(parent)
+        .While => {
+            let me = p.open_flow("loop", "while", parent, NONE)
+            p.advance()
+            p.conditions(parent, me, false)
+            p.loop_body(parent, me)
+            p.close_flow(me)
+        }
+        .Repeat => {
+            let me = p.open_flow("loop", "repeat", parent, NONE)
+            p.advance()
+            p.loop_body(parent, me)
+            p.expect(.While)
+            let condition = p.open_flow("condition", "", parent, me)
+            let value = p.expression(parent)
+            p.evaluates(condition, value)
+            p.close_flow(condition)
+            p.close_flow(me)
+        }
+        .Do => p.do_of(parent)
+        .Defer => {
+            let me = p.open_flow("defer", "defer", parent, NONE)
+            p.advance()
+            p.drops = true
+            let _ = p.code_of("body", parent, me)
+            p.close_flow(me)
+        }
+        .Return => {
+            let me = p.open_flow("return", "return", parent, NONE)
+            p.advance()
+            if p.at_value() {
+                p.value_of_jump(me, parent)
+                if p.returns_from != NONE {
+                    for v in p.file.entities[me].values.clone() {
+                        p.file.entities[p.returns_from].values.push(v)
+                    }
+                }
+            }
+            p.close_flow(me)
+        }
+        .Throw => {
+            p.throws += 1
+            let me = p.open_flow("throw", "throw", parent, NONE)
+            p.advance()
+            p.value_of_jump(me, parent)
+            p.close_flow(me)
+        }
+        .Break => p.jump("break", parent)
+        .Continue => p.jump("continue", parent)
+        .Fallthrough => p.advance()
+        _ => {
+            if p.is_one_of(p.at, " yield discard then ") && !p.tokens[p.at + 1].newline && p.ahead(1) is .Name | .This | .And | .Literal | .Quote {
+                p.advance()
+            }
+            return p.expression(parent)
+        }
+    }
+    NONE
+}
+
+/// Whether a `return` gives something. That can be on the next line.
+fn SwiftParser.at_value(p: SwiftParser) -> bool {
+    let k = p.kind()
+    if p.tokens[p.at].is_apart || p.at_end(NONE) || k is .Semicolon | .CloseParen | .CloseBracket {
+        return false
+    }
+    !p.at_newline() || !(k is .If | .Switch | .Do | .For | .While | .Repeat | .Guard | .Defer | .Return | .Throw | .Break | .Continue | .Fallthrough | .Import || p.declared_at(p.at) != NONE)
+}
+
+fn SwiftParser.value_of_jump(mut p: SwiftParser, owner: u64, parent: u64) {
+    let me = p.open_flow("value", "", parent, owner)
+    let value = p.expression(parent)
+    p.evaluates(owner, value)
+    p.evaluates(me, value)
+    p.close_flow(me)
+}
+
+/// Reads `break` or `continue outer`.
+fn SwiftParser.jump(mut p: SwiftParser, kind: str, parent: u64) {
+    let me = p.open_flow(kind, kind, parent, NONE)
+    p.advance()
+    if p.kind() == .Name && !p.at_newline() {
+        p.advance()
+        p.file.say(me, "labelled")
+    }
+    p.close_flow(me)
+}
+
+/// Adds a branch, loop or part of one that starts here. `owner` is what it's a part of, or `NONE`.
+fn SwiftParser.open_flow(mut p: SwiftParser, kind: str, name: str, parent: u64, owner: u64) -> u64 {
+    let e = p.entity(kind, parent)
+    e.name = name.clone()
+    e.inside = owner
+    p.open(move e)
+}
+
+/// Ends it before the current token.
+fn SwiftParser.close_flow(mut p: SwiftParser, e: u64) {
+    let from = p.file.entities[e].at
+    let to = std.num.max(from, p.end())
+    p.file.entities[e].end = to
+    p.file.leave_code(e, from, to)
+}
+
+/// Ends something whose code is the block that was read last.
+fn SwiftParser.close_code(mut p: SwiftParser, e: u64) {
+    p.file.entities[e].end = p.end()
+    if p.was_empty {
+        p.file.entities[e].words.push("empty")
+        p.file.leave(e)
+        return
+    }
+    if p.was_leaving {
+        p.file.entities[e].words.push("leaving")
+    }
+    let (from, to) = (p.code_from, p.code_to)
+    p.file.leave_code(e, from, to)
+}
+
+/// Reads the braces here as a part of `owner`.
+fn SwiftParser.code_of(mut p: SwiftParser, kind: str, parent: u64, owner: u64) -> u64 {
+    let me = p.open_flow(kind, "", parent, owner)
+    let outer = p.enter_group()
+    p.block(parent)
+    p.leave_block(outer)
+    p.close_code(me)
+    me
+}
+
+/// Reads the conditions before a block: `a, let b = c, case .d = e`.
+fn SwiftParser.conditions(mut p: SwiftParser, parent: u64, owner: u64, is_guard: bool) {
+    let outer = p.enter_group()
+    p.is_header = true
+    p.is_guard = is_guard
+    loop {
+        let me = p.open_flow("condition", "", parent, owner)
+        if p.kind() is .Let | .Var {
+            p.bound(parent, me)
+        } else if p.kind() == .Case {
+            p.advance()
+            let _ = p.pattern(parent)
+            if p.kind() == .Colon {
+                p.advance()
+                let _ = p.type_form()
+            }
+            p.expect(.Assign)
+            let _ = p.expression(parent)
+        } else {
+            let value = p.expression(parent)
+            p.evaluates(me, value)
+        }
+        p.close_flow(me)
+        if p.kind() != .Comma {
+            break
+        }
+        p.advance()
+        if p.kind() is .OpenBrace | .Else {
+            break
+        }
+    }
+    p.leave_block(outer)
+}
+
+/// Reads the `let a = b` or `let a` of a condition, as a local property.
+fn SwiftParser.bound(mut p: SwiftParser, parent: u64, condition: u64) {
+    let e = p.entity("property", parent)
+    e.inside = condition
+    e.words.push("local")
+    e.modifiers.push(p.text(p.at))
+    p.advance()
+    let name = p.at
+    p.bound_name(mut e)
+    if p.kind() == .Colon {
+        p.advance()
+        p.declared(mut e)
+    }
+    let me = p.open(move e)
+    if p.kind() == .Assign {
+        p.advance()
+        p.starts_with(me)
+    } else if p.is_word(name) {
+        // `if let a { }` uses `a`.
+        let c = SwiftChain { start: name, path: p.text(name), last: name }
+        let value = p.refer(mut c, me)
+        p.evaluates(me, value)
+        p.file.entities[me].from = p.tokens[name].start
+        p.file.entities[me].to = p.tokens[name].end
+    }
+    p.close(me)
+}
+
+/// Reads an `if` or `guard`. An `else if` adds its conditions and branches to the same `owner`.
+fn SwiftParser.branches(mut p: SwiftParser, kind: str, parent: u64, owner: u64) {
+    let group = p.tokens[p.at].start
+    let is_guard = kind == "guard"
+    let me = if owner == NONE { p.open_flow(kind, kind, parent, NONE) } else { owner }
+    p.advance()
+    p.conditions(parent, me, is_guard)
+    let index: u64 = 0
+    if !is_guard {
+        p.arm(parent, group, 0, me, false, false)
+        index = 1
+    }
+    if p.kind() == .Else {
+        p.advance()
+        if p.kind() == .If {
+            let from = p.file.entities.len()
+            p.branches("if", parent, me)
+            p.file.arms.push(Arm { group, index, from, to: p.file.entities.len(), leaves: false })
+        } else {
+            p.arm(parent, group, index, me, true, is_guard)
+        }
+    } else if is_guard {
+        p.trouble()
+    }
+    if owner == NONE {
+        p.close_flow(me)
+    }
+}
+
+/// Reads one branch of the statement at byte `group`. What comes after a `guard` only runs when its `else` doesn't.
+fn SwiftParser.arm(mut p: SwiftParser, parent: u64, group: u64, index: u64, owner: u64, is_else: bool, is_guard: bool) {
+    let from = p.file.entities.len()
+    let me = p.code_of("branch", parent, owner)
+    if is_else {
+        p.file.entities[me].words.push("else")
+    }
+    p.file.arms.push(Arm { group, index, from, to: p.file.entities.len(), leaves: is_guard || p.leaves })
+}
+
+fn SwiftParser.switch_of(mut p: SwiftParser, parent: u64) {
+    let group = p.tokens[p.at].start
+    let me = p.open_flow("switch", "switch", parent, NONE)
+    p.advance()
+    let outer = p.enter_group()
+    p.is_header = true
+    let subject = p.open_flow("subject", "", parent, me)
+    let value = p.expression(parent)
+    p.evaluates(subject, value)
+    p.close_flow(subject)
+    p.is_header = false
+    p.expect(.OpenBrace)
+    let index: u64 = 0
+    while p.kind() != .CloseBrace && !p.is_over() {
+        let start = p.at
+        while p.kind() == .At {
+            // `@unknown default:`
+            p.at = std.num.max(p.at + 1, p.after_attribute(p.at))
+        }
+        let is_else = p.kind() == .Default
+        if is_else {
+            p.advance()
+        } else if p.kind() == .Case {
+            p.advance()
+            p.patterns(parent, me)
+        } else {
+            p.trouble()
+            p.at = std.num.max(p.at, start + 1)
+            continue
+        }
+        p.expect(.Colon)
+        let from = p.file.entities.len()
+        let branch = p.open_flow("branch", "", parent, me)
+        p.file.entities[branch].at = p.tokens[start].start
+        p.statements(parent)
+        p.close_code(branch)
+        if is_else {
+            p.file.entities[branch].words.push("else")
+        }
+        p.file.arms.push(Arm { group, index, from, to: p.file.entities.len(), leaves: p.leaves })
+        index += 1
+    }
+    p.leave_block(outer)
+    p.expect(.CloseBrace)
+    if index == 0 {
+        p.file.entities[me].words.push("empty")
+    }
+    p.close_flow(me)
+}
+
+/// Reads the patterns after `case` or `catch`, each as a condition of `owner`.
+fn SwiftParser.patterns(mut p: SwiftParser, parent: u64, owner: u64) {
+    loop {
+        let me = p.open_flow("condition", "", parent, owner)
+        // `catch where a` has none.
+        let value = if p.kind() == .Where { NONE } else { p.pattern(parent) }
+        if p.kind() == .Where {
+            p.advance()
+            let _ = p.expression(parent)
+            value = NONE
+        }
+        p.evaluates(me, value)
+        p.close_flow(me)
+        if p.kind() != .Comma {
+            break
+        }
+        p.advance()
+    }
+}
+
+/// Reads a pattern: `.a(let b)`, `let c as D`, `(1, _)` or something to compare with. Returns the node of that.
+fn SwiftParser.pattern(mut p: SwiftParser, parent: u64) -> u64 {
+    let binds = p.binds
+    let value = NONE
+    if p.kind() is .Let | .Var {
+        p.advance()
+        p.binds = true
+        value = p.pattern(parent)
+        p.binds = binds
+        return value
+    }
+    if p.kind() == .Is {
+        p.advance()
+        let t = p.type_form()
+        p.catches_type(t)
+        return NONE
+    }
+    if p.kind() == .OpenParen && p.ends_pattern(p.after_group(p.at)) {
+        p.pattern_group(parent)
+    } else {
+        let k = p.at
+        if p.kind_at(k) == .Dot && p.is_word(k + 1) {
+            k += 2
+        } else if p.kind_at(k) is .Name | .This {
+            k += 1
+        }
+        let is_name = k == p.at + 1
+        loop {
+            if k > p.at && p.kind_at(k) == .Less && p.is_glued(k) && p.after_angles(k) > k + 1 {
+                // `Box<A>.full(let a)`
+                k = p.after_angles(k)
+            } else if k > p.at && p.kind_at(k) == .Dot && p.is_word(k + 1) {
+                k += 2
+            } else {
+                break
+            }
+            is_name = false
+        }
+        let is_case = (p.kind() == .Dot || !is_name) && p.kind_at(k) == .OpenParen && !p.tokens[k].newline
+        if k > p.at && is_case && p.ends_pattern(p.after_group(k)) {
+            p.at = k
+            if p.at_compound_name() {
+                p.skip_group()
+            } else {
+                p.pattern_group(parent)
+            }
+        } else if k > p.at && p.ends_pattern(k) && (p.kind() == .Dot || p.says(p.at, "_") || (is_name && p.binds)) {
+            if is_name && p.binds && p.caught_name.is_empty() {
+                p.caught_name = p.text(p.at)
+            }
+            p.at = k
+        } else {
+            let no_assignment = p.no_assignment
+            p.no_assignment = true
+            value = p.pattern_value(parent)
+            p.no_assignment = no_assignment
+        }
+    }
+    loop {
+        if p.kind() == .Question && p.is_glued(p.at) {
+            p.advance()
+        } else if p.kind() == .As {
+            p.advance()
+            let t = p.type_form()
+            p.catches_type(t)
+        } else {
+            break
+        }
+    }
+    value
+}
+
+/// Whether a pattern can end before token `i`.
+fn SwiftParser.ends_pattern(p: SwiftParser, i: u64) -> bool {
+    let k = p.kind_at(i)
+    k is .Colon | .Comma | .CloseParen | .Where | .OpenBrace | .In | .As | .End || (p.is_operator(i) && (p.operator_text(i) == "=" || (k == .Question && p.is_glued(i))))
+}
+
+/// Reads something to compare with. An `as` after it belongs to the pattern.
+fn SwiftParser.pattern_value(mut p: SwiftParser, parent: u64) -> u64 {
+    let binds = p.binds
+    p.binds = false
+    let value = p.expression(parent)
+    p.binds = binds
+    value
+}
+
+fn SwiftParser.catches_type(mut p: SwiftParser, t: TypeForm) {
+    if p.caught_type.is_empty() {
+        p.caught_type.push(t.clone())
+    }
+}
+
+/// Reads the `(a, b: c)` of a pattern.
+fn SwiftParser.pattern_group(mut p: SwiftParser, parent: u64) {
+    let is_header = p.is_header
+    p.is_header = false
+    p.advance()
+    while p.kind() != .CloseParen && !p.is_over() {
+        let start = p.at
+        if p.is_word(p.at) && p.ahead(1) == .Colon {
+            p.skip(2)
+        }
+        let _ = p.pattern(parent)
+        p.separator(start, .CloseParen)
+    }
+    p.expect(.CloseParen)
+    p.is_header = is_header
+}
+
+fn SwiftParser.for_loop(mut p: SwiftParser, parent: u64) {
+    let me = p.open_flow("loop", "for", parent, NONE)
+    p.advance()
+    loop {
+        // `for try await a in b`
+        let word = if p.kind() == .Try { "try" } else if p.says(p.at, "await") && p.ahead(1) != .In { "await" } else { "" }
+        if word.is_empty() {
+            break
+        }
+        let effect = p.open_flow(word, word, parent, NONE)
+        p.advance()
+        p.close_flow(effect)
+    }
+    let outer = p.enter_group()
+    p.binds = p.kind() != .Case
+    if p.kind() == .Case {
+        p.advance()
+    }
+    let _ = p.pattern(parent)
+    p.binds = false
+    if p.kind() == .Colon {
+        p.advance()
+        let _ = p.type_form()
+    }
+    p.expect(.In)
+    p.is_header = true
+    let subject = p.open_flow("subject", "", parent, me)
+    let value = p.expression(parent)
+    p.evaluates(subject, value)
+    p.close_flow(subject)
+    if p.kind() == .Where {
+        p.advance()
+        let condition = p.open_flow("condition", "", parent, me)
+        let value = p.expression(parent)
+        p.evaluates(condition, value)
+        p.close_flow(condition)
+    }
+    p.leave_block(outer)
+    p.loop_body(parent, me)
+    p.close_flow(me)
+}
+
+/// Reads what a loop repeats, and marks the calls directly in it.
+fn SwiftParser.loop_body(mut p: SwiftParser, parent: u64, owner: u64) {
+    let from = p.file.entities.len()
+    let _ = p.code_of("body", parent, owner)
+    for i in from..p.file.entities.len() {
+        if p.file.entities[i].kind == "call" && p.file.entities[i].parent == parent && !p.file.entities[i].words.contains("repeated") {
+            p.file.entities[i].words.push("repeated")
+        }
+    }
+}
+
+/// Reads `do { } catch { }`.
+fn SwiftParser.do_of(mut p: SwiftParser, parent: u64) {
+    let me = p.open(Draft { kind: "do", name: "do", at: p.tokens[p.at].start, node: p.at, parent })
+    p.advance()
+    let ignored: Vec<str> = []
+    p.effects(mut ignored)
+    let _ = p.code_of("body", parent, me)
+    while p.kind() == .Catch {
+        let e = p.entity("catch", parent)
+        e.inside = me
+        // Without a name of its own, it's `error`.
+        e.name = "error"
+        let caught = p.open(move e)
+        p.advance()
+        p.caught_name = ""
+        p.caught_type = []
+        if p.kind() != .OpenBrace {
+            let outer = p.enter_group()
+            p.is_header = true
+            p.patterns(parent, caught)
+            p.leave_block(outer)
+        }
+        if !p.caught_name.is_empty() {
+            p.file.entities[caught].name = p.caught_name.clone()
+        }
+        if !p.caught_type.is_empty() {
+            let t = p.caught_type[0].clone()
+            p.file.entities[caught].set_type(t)
+        }
+        let throws = p.throws
+        let outer = p.enter_group()
+        p.block(parent)
+        p.leave_block(outer)
+        for (word, is_so) in [("empty", p.was_empty), ("rethrows", p.throws > throws), ("leaving", p.was_leaving)] {
+            if is_so {
+                p.file.entities[caught].words.push(word.clone())
+            }
+        }
+        p.close(caught)
+    }
+    p.file.entities[me].from = p.file.entities[me].at
+    p.file.entities[me].to = p.end()
+    p.close(me)
+}

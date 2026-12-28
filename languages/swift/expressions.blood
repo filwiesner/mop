@@ -1,0 +1,731 @@
+namespace mop
+
+// Expressions in Swift.
+
+const SWIFT_ASSIGNMENTS: str = " = += -= *= /= %= &= |= ^= <<= >>= &+= &-= &*= &<<= &>>= "
+
+/// How tightly `as` binds.
+const CAST: u64 = 8
+
+/// How tightly an operator binds. A project's own ones get what Swift gives them by default.
+priv fn swift_rank(name: str) -> u64 {
+    if is_listed(SWIFT_ASSIGNMENTS, name) {
+        return 1
+    }
+    match name {
+        "?" => 2
+        "||" => 4
+        "&&" => 5
+        "??" => 7
+        "is" => CAST
+        "as" => CAST
+        "as?" => CAST
+        "as!" => CAST
+        "..." => 9
+        "..<" => 9
+        _ => if is_listed(" == != === !== < > <= >= ~= ", name) { 6 } else if is_listed(" + - &+ &- | ^ ", name) { 10 } else if is_listed(" * / % & &* ", name) { 11 } else if is_listed(" << >> &<< &>> ", name) { 12 } else { 3 }
+    }
+}
+
+fn SwiftParser.is_operator(p: SwiftParser, i: u64) -> bool {
+    p.kind_at(i) is .Less | .Greater | .Assign | .Question | .Bang | .And | .Sign
+}
+
+/// All of the operator at token `i`.
+fn SwiftParser.operator_text(p: SwiftParser, i: u64) -> str {
+    p.file.src[p.tokens[i].start..p.tokens[p.tokens[i].close - 1].end].clone()
+}
+
+/// Whether the operator at token `i` touches what's before it, and what's after it.
+fn SwiftParser.touches(p: SwiftParser, i: u64) -> (bool, bool) {
+    let left = p.is_glued(i) && !(p.tokens[i - 1].kind is .OpenParen | .OpenBracket | .OpenBrace | .OpenHole | .Comma | .Semicolon | .Colon)
+    let after = p.tokens[i].close
+    let right = p.is_glued(after) && !(p.tokens[after].kind is .CloseParen | .CloseBracket | .CloseBrace | .CloseHole | .Comma | .Semicolon | .Colon | .End)
+    if right && p.tokens[after].kind == .Dot { (left, !left) } else { (left, right) }
+}
+
+/// The operator at token `i`, which has one token or all of them.
+fn SwiftParser.operator(p: SwiftParser, name: str, i: u64, after: u64) -> Operator {
+    let rank = swift_rank(name)
+    let is_assignment = rank == 1
+    Operator {
+        name: name.clone()
+        node: i
+        rank
+        is_from_right: is_assignment || name is "?" | "??"
+        kind: if is_assignment { "assignment" } else if name == "?" { "ternary" } else { "operation" }
+        words: operator_words(name)
+        from: p.tokens[i].start
+        to: p.tokens[after - 1].end
+    }
+}
+
+/// The piece from token `start` to here, with the entities from `first` on.
+fn SwiftParser.piece(p: SwiftParser, start: u64, first: u64, value: u64) -> Piece {
+    let from = p.tokens[start].start
+    Piece { from, to: std.num.max(from, if p.at > start { p.end() } else { from }), first, end: p.file.entities.len(), value }
+}
+
+fn SwiftParser.combine(mut p: SwiftParser, first: u64, arms: u64, move o: Operated) -> u64 {
+    let _ = p.file.combine(first, arms, o)
+    o.operators[last_applied(o.operators, 0, o.operators.len())].node
+}
+
+/// Reads an expression. Returns the node of the call, name or operation that it is, or `NONE`.
+fn SwiftParser.expression(mut p: SwiftParser, parent: u64) -> u64 {
+    p.depth += 1
+    if p.depth > MAX_DEPTH {
+        p.trouble()
+        p.at = p.tokens.len() - 1
+    }
+    let start = p.at
+    let first = p.file.entities.len()
+    let arms = p.file.arms.len()
+    let value = p.element(parent)
+    let operators: Vec<Operator> = []
+    let pieces: Vec<Piece> = []
+    // What's after the type in `a as B * c` goes with all that's before it.
+    let is_cast = false
+    loop {
+        let node = p.at
+        let k = p.kind()
+        if !(k is .Is | .As) && !p.is_operator(p.at) {
+            break
+        }
+        let name = if k is .Is | .As { p.text(p.at) } else { p.operator_text(p.at) }
+        if !(k is .Is | .As) && !(name is "?" | "=") {
+            let (left, right) = p.touches(p.at)
+            if left != right {
+                break
+            }
+        }
+        if p.no_assignment && is_listed(SWIFT_ASSIGNMENTS, name) {
+            break
+        }
+        if operators.is_empty() {
+            pieces.push(p.piece(start, first, value))
+        }
+        if k is .Is | .As {
+            p.advance()
+            if k == .As && p.kind() is .Question | .Bang && p.is_glued(p.at) {
+                name.push(p.text(p.at))
+                p.advance()
+            }
+            let one = p.operator(name, node, p.at)
+            is_cast = true
+            operators.push(move one)
+            let from = p.at
+            let written = p.entity("type", parent)
+            let t = p.type_form()
+            written.name = t.name.clone()
+            written.types = [("type", t)]
+            let one = p.piece(from, p.file.entities.len(), NONE)
+            one.written = .Some(written)
+            pieces.push(move one)
+            continue
+        }
+        p.at = p.tokens[p.at].close
+        let one = p.operator(name, node, p.at)
+        if one.rank < CAST {
+            is_cast = false
+        } else if is_cast {
+            one.rank = CAST
+        }
+        if name == "?" {
+            let from = p.at
+            let inner = p.file.entities.len()
+            let middle = p.expression(parent)
+            one.middle = .Some(p.piece(from, inner, middle))
+            p.expect(.Colon)
+        }
+        operators.push(move one)
+        let from = p.at
+        let entity = p.file.entities.len()
+        let right = p.element(parent)
+        pieces.push(p.piece(from, entity, right))
+    }
+    if !operators.is_empty() {
+        // Very long ones are data, such as text in pieces. Nesting them would only risk the stack.
+        value = if operators.len() <= MAX_OPERATORS { p.combine(first, arms, Operated { pieces, operators, parent }) } else { NONE }
+    }
+    p.depth -= 1
+    value
+}
+
+/// Whether what's after a word such as `await` makes it one, and not a name.
+fn SwiftParser.is_before_value(p: SwiftParser, i: u64) -> bool {
+    let k = p.kind_at(i + 1)
+    if p.is_operator(i + 1) {
+        // `await !a`
+        let (left, right) = p.touches(i + 1)
+        return right && !left
+    }
+    k is .Name | .Literal | .Quote | .This | .Super | .Try | .Hash | .Backslash || (k == .OpenBrace && !p.is_header) || (k is .OpenParen | .OpenBracket | .Dot && !p.is_glued(i + 1))
+}
+
+/// Reads what's between two operators. `try` and `await` go for everything after them.
+fn SwiftParser.element(mut p: SwiftParser, parent: u64) -> u64 {
+    if p.kind() == .Try {
+        let me = p.open_flow("try", "try", parent, NONE)
+        p.advance()
+        if p.kind() is .Question | .Bang && p.is_glued(p.at) {
+            p.file.say(me, if p.kind() == .Bang { "forced" } else { "optional" })
+            p.advance()
+        }
+        let value = p.expression(parent)
+        p.close_flow(me)
+        return value
+    }
+    if p.kind() == .Name && p.is_before_value(p.at) {
+        let word = p.text(p.at)
+        if word == "await" {
+            let me = p.open_flow("await", "await", parent, NONE)
+            p.advance()
+            let value = p.expression(parent)
+            p.close_flow(me)
+            return value
+        }
+        let is_beside = p.ahead(1) is .Name | .This && !p.tokens[p.at + 1].newline
+        if word is "consume" | "copy" | "borrow" | "unsafe" | "each" && is_beside {
+            p.advance()
+            // `unsafe a = b` is about all of it.
+            return if word == "unsafe" { p.expression(parent) } else { p.element(parent) }
+        }
+        if word is "any" | "some" && is_beside {
+            let start = p.at
+            let _ = p.type_form()
+            return p.postfix_of(start, NONE, parent)
+        }
+    }
+    if p.kind() == .Repeat {
+        // `repeat each a`
+        p.advance()
+        return p.expression(parent)
+    }
+    p.operand(parent)
+}
+
+/// Reads signs such as `!` and `-`, then something with calls and members after it.
+fn SwiftParser.operand(mut p: SwiftParser, parent: u64) -> u64 {
+    let first = p.file.entities.len()
+    let arms = p.file.arms.len()
+    let signs: Vec<u64> = []
+    let is_reference = false
+    while p.is_operator(p.at) {
+        let after = p.tokens[p.at].close
+        if p.kind_at(after) is .CloseParen | .CloseBracket | .Comma | .End | .CloseBrace | .Colon {
+            // `reduce(0, +)`
+            p.at = after
+            return NONE
+        }
+        let name = p.operator_text(p.at)
+        if name == "&" {
+            is_reference = true
+        } else if !(name is "-" | "+" && p.kind_at(after) == .Literal && p.kind_at(after + 1) != .Dot) {
+            signs.push(p.at)
+        }
+        p.at = after
+    }
+    let value = p.postfix(parent)
+    if is_reference {
+        value = NONE
+    }
+    while !signs.is_empty() {
+        let sign = signs[signs.len() - 1]
+        signs.truncate(signs.len() - 1)
+        let after = p.tokens[sign].close
+        let one = p.operator(p.operator_text(sign), sign, after)
+        value = p.combine(first, arms, Operated { pieces: [p.piece(after, first, value)], operators: [one], parent })
+    }
+    value
+}
+
+/// The names being read in `a.b.c`.
+struct SwiftChain {
+    /// The first token of the whole expression.
+    start: u64
+    /// All of it, as long as it's only names. `.a.b` is too.
+    path: str = ""
+    /// The last name, when it isn't known yet what's done with it, and the dot before it.
+    last: u64 = NONE
+    dot: u64 = NONE
+    /// The path before that, with its own last name and dot.
+    before: str = ""
+    before_last: u64 = NONE
+    before_dot: u64 = NONE
+    /// What's before the last dot evaluates to, when that's more than names.
+    value: u64 = NONE
+    is_super: bool = false
+    /// The calls it's made of so far.
+    calls: Vec<u64> = []
+}
+
+/// Adds the reference to the last name of a chain, if there is one. Returns its node.
+fn SwiftParser.refer(mut p: SwiftParser, mut c: SwiftChain, parent: u64) -> u64 {
+    let node = c.last
+    if node == NONE {
+        return NONE
+    }
+    let is_cut = c.path.is_empty()
+    let e = Draft {
+        kind: "reference"
+        name: if is_cut { ".${p.text(node)}" } else { c.path.clone() }
+        at: p.tokens[node].start
+        node
+        parent
+        before: if c.dot == NONE { .None } else { .Some(Before { from: p.tokens[c.start].start, to: p.tokens[c.dot - 1].end, value: c.value }) }
+    }
+    if is_cut {
+        e.from = p.tokens[c.start].start
+        e.to = p.tokens[node].end
+    }
+    let me = p.open(move e)
+    p.close(me)
+    c.last = NONE
+    c.path = ""
+    node
+}
+
+/// Reads a value and everything that's done with it: `a.b(c)[d]!`.
+fn SwiftParser.postfix(mut p: SwiftParser, parent: u64) -> u64 {
+    let start = p.at
+    let first = p.file.entities.len()
+    let c = SwiftChain { start }
+    let k = p.kind()
+    let is_literal = k is .Literal | .Quote
+    let value = NONE
+    if k == .Name && p.says(p.at, "_") {
+        // `_ = a()` uses nothing.
+        p.advance()
+    } else if k is .Name | .This {
+        c.path = p.text(p.at)
+        c.last = p.at
+        p.advance()
+        if p.kind() == .OpenParen && p.at_compound_name() {
+            // `foo(a:b:)`
+            p.skip_group()
+        }
+    } else if k == .Super {
+        c.is_super = true
+        p.advance()
+    } else if k == .Dot && p.is_word(p.at + 1) {
+        c.path = ".${p.text(p.at + 1)}"
+        c.last = p.at + 1
+        p.skip(2)
+    } else {
+        value = p.primary(parent)
+    }
+    p.suffixes(mut c, first, value, is_literal, parent)
+}
+
+/// Reads what's done with a value that starts at token `start` and has been read.
+fn SwiftParser.postfix_of(mut p: SwiftParser, start: u64, value: u64, parent: u64) -> u64 {
+    let c = SwiftChain { start }
+    let first = p.file.entities.len()
+    p.suffixes(mut c, first, value, false, parent)
+}
+
+/// Whether the parentheses here only have labels, as in `foo(a:b:)`.
+fn SwiftParser.at_compound_name(p: SwiftParser) -> bool {
+    let k = p.at + 1
+    while p.is_word(k) && p.kind_at(k + 1) == .Colon {
+        k += 2
+    }
+    k > p.at + 1 && p.kind_at(k) == .CloseParen
+}
+
+fn SwiftParser.suffixes(mut p: SwiftParser, mut c: SwiftChain, first: u64, value: u64, is_literal: bool, parent: u64) -> u64 {
+    let value = value
+    let arms = p.file.arms.len()
+    let given: Vec<TypeForm> = []
+    let is_literal = is_literal
+    loop {
+        let k = p.kind()
+        if k == .Dot && p.tokens[p.at].is_apart && p.tokens[c.start].is_apart {
+            // `#if A`, `.a`, `#else`, `.b`
+            break
+        }
+        if k == .Dot && p.is_word(p.at + 1) {
+            if c.path.is_empty() && c.last != NONE {
+                value = p.refer(mut c, parent)
+            }
+            if c.path.is_empty() {
+                c.value = value
+            } else {
+                c.before = c.path.clone()
+                c.before_last = c.last
+                c.before_dot = c.dot
+                c.path.push(".${p.text(p.at + 1)}")
+            }
+            c.dot = p.at
+            c.last = p.at + 1
+            value = NONE
+            is_literal = false
+            p.skip(2)
+            if p.kind() == .OpenParen && !p.at_newline() && p.at_compound_name() {
+                p.skip_group()
+            }
+        } else if k == .Dot && p.ahead(1) is .Literal | .OpenBracket | .Question | .Bang {
+            // `a.0`, and `\.[0]` in key paths.
+            let _ = p.refer(mut c, parent)
+            value = NONE
+            p.skip(if p.ahead(1) == .Literal { 2 } else { 1 })
+        } else if k == .Less && p.at_type_arguments() {
+            given = p.type_arguments()
+        } else if (k == .OpenParen && !p.at_newline()) || (k == .OpenBrace && !is_literal && p.at_closure()) {
+            value = p.call(mut c, given, parent)
+            given = []
+            is_literal = false
+        } else if k == .OpenBracket && !p.at_newline() {
+            let _ = p.refer(mut c, parent)
+            let outer = p.enter_group()
+            p.arguments(parent, false, .CloseBracket)
+            p.leave_block(outer)
+            value = NONE
+        } else if k == .Question && p.is_glued(p.at) && p.tokens[p.at].close == p.at + 1 {
+            p.advance()
+        } else if p.is_operator(p.at) && p.at > c.start && p.is_glued(p.at) {
+            let (left, right) = p.touches(p.at)
+            let name = p.operator_text(p.at)
+            if !(k == .Bang && name == "!") && (!left || right || is_listed(SWIFT_ASSIGNMENTS, name)) {
+                break
+            }
+            if c.last != NONE {
+                value = p.refer(mut c, parent)
+            }
+            let whole = p.piece(c.start, first, value)
+            let one = p.operator(name, p.at, p.tokens[p.at].close)
+            one.kind = "operation"
+            one.words = if name == "!" { ["forced"] } else { [] }
+            p.at = p.tokens[p.at].close
+            value = p.combine(first, arms, Operated { pieces: [whole], operators: [one], parent })
+            c.calls = []
+        } else {
+            break
+        }
+    }
+    if c.last == NONE { value } else { p.refer(mut c, parent) }
+}
+
+/// Whether the brace here starts a closure for the call before it.
+fn SwiftParser.at_closure(p: SwiftParser) -> bool {
+    if p.accessor_at(p.at + 1) != NONE && p.kind_at(p.accessor_at(p.at + 1) + 1) is .OpenBrace | .OpenParen | .Name && p.is_one_of(p.accessor_at(p.at + 1), " get set willSet didSet _read _modify ") {
+        // `var a = b { didSet { } }`
+        return false
+    }
+    if !p.is_header || p.is_guard {
+        return true
+    }
+    if p.ahead(1) is .Case | .Default {
+        // `if let a = switch b { case c: d } { }`
+        return false
+    }
+    let after = p.after_group(p.at)
+    let k = p.kind_at(after)
+    if k is .OpenBrace | .Where | .Comma {
+        return true
+    }
+    !p.tokens[after].newline && (k is .OpenBracket | .OpenParen | .Dot | .Is | .As | .Colon || p.is_operator(after))
+}
+
+/// Reads a call from its arguments on. Returns its node, or `NONE` if it calls no name, as in `a[0]()`.
+fn SwiftParser.call(mut p: SwiftParser, mut c: SwiftChain, given: Vec<TypeForm>, parent: u64) -> u64 {
+    let callee = c.last
+    let me = parent
+    if callee != NONE {
+        let value = c.value
+        if !c.path.is_empty() && c.dot != NONE {
+            // In `a.b.c()`, `a.b` is a reference.
+            let receiver = SwiftChain { start: c.start, path: c.before.clone(), last: c.before_last, dot: c.before_dot }
+            value = p.refer(mut receiver, parent)
+        }
+        let is_whole = !c.path.is_empty() && (c.dot == NONE || !c.path.starts_with("."))
+        let modifies: Vec<u64> = []
+        for i in 0..c.calls.len() {
+            modifies.push(c.calls[c.calls.len() - 1 - i])
+        }
+        me = p.open(Draft {
+            kind: "call"
+            name: if is_whole { c.path.clone() } else { p.text(callee) }
+            at: p.tokens[callee].start
+            node: callee
+            parent
+            receiver: if c.is_super { "super" } else { "" }
+            before: if c.dot == NONE { .None } else { .Some(Before { from: p.tokens[c.start].start, to: p.tokens[c.dot - 1].end, value }) }
+            types: [("type-argument", t.clone()) for t in given]
+            modifies
+        })
+    }
+    let outer = p.enter_group()
+    if p.kind() == .OpenParen {
+        p.arguments(me, callee != NONE, .CloseParen)
+    }
+    p.leave_block(outer)
+    if p.kind() == .OpenBrace && p.at_closure() {
+        p.closure(me)
+        while p.is_word(p.at) && !(p.kind() is .Case | .Default) && p.ahead(1) == .Colon && p.ahead(2) == .OpenBrace {
+            // `a { } message: { }`
+            p.skip(2)
+            p.closure(me)
+        }
+    }
+    if callee != NONE {
+        p.close(me)
+        c.calls.push(callee)
+    }
+    c.is_super = false
+    c.path = ""
+    c.last = NONE
+    callee
+}
+
+/// Reads `(a, b: c)`, `[a]` or what's in `"\(a)"`, and gives back the names in it: here, `b`.
+fn SwiftParser.arguments(mut p: SwiftParser, parent: u64, is_call: bool, end: S) {
+    p.advance()
+    while p.kind() != end && !p.is_over() {
+        let start = p.at
+        let argument = p.entity("argument", parent)
+        if p.is_word(p.at) && p.ahead(1) == .Colon {
+            argument.name = p.text(p.at)
+            p.skip(2)
+        }
+        let me = if is_call { p.open(move argument) } else { NONE }
+        let from = p.tokens[p.at].start
+        let value = p.expression(parent)
+        if is_call {
+            p.evaluates(me, value)
+            let to = std.num.max(from, p.end())
+            p.file.entities[me].end = to
+            p.file.leave_code(me, from, to)
+        }
+        if p.kind() is .CloseParen | .CloseBracket | .CloseBrace && p.kind() != end {
+            p.trouble()
+            break
+        }
+        p.separator(start, end)
+    }
+    p.expect(end)
+}
+
+/// Reads a closure.
+fn SwiftParser.closure(mut p: SwiftParser, parent: u64) {
+    let me = p.open(p.entity("lambda", parent))
+    let outer = p.enter_block()
+    p.expect(.OpenBrace)
+    if p.at_closure_header() {
+        while p.kind() == .At {
+            p.at = std.num.max(p.at + 1, p.after_attribute(p.at))
+        }
+        if p.kind() == .OpenBracket {
+            p.captures(parent)
+        }
+        while !(p.kind() is .In | .End) {
+            if p.kind() is .OpenParen | .OpenBracket { p.skip_group() } else { p.advance() }
+        }
+        p.expect(.In)
+    }
+    p.statements(parent)
+    let is_empty = p.was_empty
+    p.expect(.CloseBrace)
+    p.leave_block(outer)
+    if is_empty {
+        p.file.entities[me].words.push("empty")
+    }
+    p.close(me)
+}
+
+/// Whether the closure that starts here says what it takes, as in `{ [weak self] a, b in }`.
+fn SwiftParser.at_closure_header(mut p: SwiftParser) -> bool {
+    if !(p.kind() is .At | .OpenBracket | .OpenParen | .Name | .In) {
+        return false
+    }
+    let place = p.place()
+    p.file.error_at = .None
+    while p.kind() == .At {
+        p.at = std.num.max(p.at + 1, p.after_attribute(p.at))
+    }
+    if p.kind() == .OpenBracket {
+        p.skip_group()
+    }
+    if p.kind() == .OpenParen {
+        p.skip_group()
+    } else {
+        while p.kind() == .Name && !p.is_one_of(p.at, " async throws ") {
+            p.advance()
+            if p.kind() != .Comma {
+                break
+            }
+            p.advance()
+        }
+    }
+    let ignored: Vec<str> = []
+    p.effects(mut ignored)
+    if p.kind() == .Arrow {
+        p.advance()
+        let _ = p.type_form()
+    }
+    let is_header = p.kind() == .In
+    p.back_to(place)
+    is_header
+}
+
+/// Reads `[weak self, a = b.c]`.
+fn SwiftParser.captures(mut p: SwiftParser, parent: u64) {
+    p.advance()
+    while p.kind() != .CloseBracket && !p.is_over() {
+        let start = p.at
+        while p.is_one_of(p.at, " weak unowned nonisolated ") && p.ahead(1) is .Name | .This | .OpenParen {
+            p.advance()
+            if p.kind() == .OpenParen {
+                p.skip_group()
+            }
+        }
+        if p.is_word(p.at) && p.ahead(1) == .Assign {
+            p.skip(2)
+        }
+        let _ = p.expression(parent)
+        p.separator(start, .CloseBracket)
+    }
+    p.expect(.CloseBracket)
+}
+
+/// Reads a value that isn't a plain name. Returns what `expression` does, if it's in parentheses.
+fn SwiftParser.primary(mut p: SwiftParser, parent: u64) -> u64 {
+    match p.kind() {
+        .Literal => p.advance()
+        .Quote => p.string(parent)
+        .OpenParen => return p.parenthesized(parent)
+        .OpenBracket => p.collection(parent)
+        .OpenBrace => p.closure(parent)
+        .Backslash => {
+            // `\Foo.bar`: the names after it are read by `suffixes`.
+            p.advance()
+            if p.kind() is .OpenBracket | .OpenParen {
+                p.skip_group()
+            } else if p.is_word(p.at) {
+                p.advance()
+                let _ = p.type_arguments()
+            }
+        }
+        .Hash => p.macro_use(parent)
+        .At => {
+            // `@MainActor () -> Void`
+            let _ = p.type_form()
+        }
+        .If => p.value_of_statement(parent)
+        .Switch => p.value_of_statement(parent)
+        .Do => p.value_of_statement(parent)
+        _ => p.trouble()
+    }
+    NONE
+}
+
+/// Reads the `if` in `let a = if b { c } else { d }`.
+fn SwiftParser.value_of_statement(mut p: SwiftParser, parent: u64) {
+    let outer = p.enter_group()
+    p.drops = false
+    let _ = p.statement(parent)
+    p.leave_block(outer)
+}
+
+fn SwiftParser.string(mut p: SwiftParser, parent: u64) {
+    p.advance()
+    while !(p.kind() is .EndQuote | .End) {
+        if p.kind() == .OpenHole {
+            let outer = p.enter_group()
+            p.arguments(parent, false, .CloseHole)
+            p.leave_block(outer)
+        } else {
+            p.trouble()
+            p.advance()
+        }
+    }
+    p.expect(.EndQuote)
+}
+
+/// Reads `(a)`, `(a, b: c)` or a type such as `(A) -> B`.
+fn SwiftParser.parenthesized(mut p: SwiftParser, parent: u64) -> u64 {
+    if p.takes_at(p.at) {
+        let _ = p.type_form()
+        return NONE
+    }
+    let outer = p.enter_group()
+    p.advance()
+    let count: u64 = 0
+    let value = NONE
+    while p.kind() != .CloseParen && !p.is_over() {
+        let start = p.at
+        let has_label = p.is_word(p.at) && p.ahead(1) == .Colon
+        if has_label {
+            p.skip(2)
+        }
+        value = p.expression(parent)
+        count += if has_label { 2 } else { 1 }
+        p.separator(start, .CloseParen)
+    }
+    p.leave_block(outer)
+    p.expect(.CloseParen)
+    if count == 1 { value } else { NONE }
+}
+
+/// Reads `[a, b]`, `[a: b]`, or a type such as `[A]` in `[A]()`.
+fn SwiftParser.collection(mut p: SwiftParser, parent: u64) {
+    let after = p.after_group(p.at)
+    let is_type = p.kind_at(after) == .OpenParen && !p.tokens[after].newline || (p.kind_at(after) == .Dot && (p.says(after + 1, "self") || p.says(after + 1, "init")))
+    if is_type {
+        p.skip_group()
+        return
+    }
+    let outer = p.enter_group()
+    p.advance()
+    if p.kind() == .Colon {
+        p.advance()
+    }
+    while p.kind() != .CloseBracket && !p.is_over() {
+        let start = p.at
+        let _ = p.expression(parent)
+        if p.kind() == .Colon {
+            p.advance()
+            let _ = p.expression(parent)
+        }
+        p.separator(start, .CloseBracket)
+    }
+    p.leave_block(outer)
+    p.expect(.CloseBracket)
+}
+
+/// Reads `#selector(a)`, `#Preview { }` or `#line`.
+fn SwiftParser.macro_use(mut p: SwiftParser, parent: u64) {
+    if !p.is_word(p.at + 1) {
+        p.trouble()
+        p.advance()
+        return
+    }
+    if p.says(p.at + 1, "available") || p.says(p.at + 1, "unavailable") {
+        p.skip(2)
+        if p.kind() == .OpenParen {
+            p.skip_group()
+        }
+        return
+    }
+    let e = p.entity("macro", parent)
+    p.advance()
+    p.name(mut e)
+    if p.at_type_arguments() {
+        e.types = [("type-argument", t.clone()) for t in p.type_arguments()]
+    }
+    let me = p.open(move e)
+    if p.kind() == .OpenParen && !p.at_newline() {
+        let outer = p.enter_group()
+        p.arguments(me, false, .CloseParen)
+        p.leave_block(outer)
+    }
+    if p.kind() == .OpenBrace && p.at_closure() {
+        p.closure(me)
+        while p.is_word(p.at) && !(p.kind() is .Case | .Default) && p.ahead(1) == .Colon && p.ahead(2) == .OpenBrace {
+            p.skip(2)
+            p.closure(me)
+        }
+    }
+    p.close(me)
+}

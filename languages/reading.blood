@@ -25,26 +25,17 @@ pub struct Draft {
     /// Keywords written before it, such as `private`, `var` or Swift's `private(set)`.
     pub modifiers: Vec<str> = []
     pub annotations: Vec<str> = []
-    /// The type it's declared with, or the one a function returns. Empty when the code doesn't say.
-    pub typed: Vec<TypeForm> = []
-    /// The type an extension is on.
-    pub extended: Vec<TypeForm> = []
-    pub supertypes: Vec<TypeForm> = []
-    pub type_parameters: Vec<TypeForm> = []
-    /// The `A` in `load<A>()`.
-    pub type_arguments: Vec<TypeForm> = []
+    /// The types it's written with, and which part of it each becomes in `leave`, such as `type` or `supertype`.
+    /// Files can have a million entities, so nothing is kept twice.
+    pub types: Vec<(str, TypeForm)> = []
     /// The `super` or `this` a call is on. Names before a call are in its name.
     pub receiver: str = ""
     /// Where the value of an argument, a default or a Kotlin property is in the source, or the code of
     /// something `is_flow` knows.
     pub from: u64 = 0
     pub to: u64 = 0
-    /// Source text of a default value; empty when there is none.
-    pub default: str = ""
     /// Nodes this evaluates to: an initializer, an expression body or returned expressions.
     pub values: Vec<u64> = []
-    /// The names a call gives its arguments: `key` in `items(a, key = b)`.
-    pub passes: Vec<str> = []
     /// Nodes of the calls this one is chained onto: `Text(..)` for `padding` in `Text(..).padding()`.
     pub modifies: Vec<u64> = []
     /// What's before the last dot of a call or reference.
@@ -72,15 +63,37 @@ pub struct TypeForm {
 
 /// Declares `e` with this type, unless it couldn't be read.
 pub fn Draft.set_type(mut e: Draft, t: TypeForm) {
-    e.typed = if t.name.is_empty() { [] } else { [t.clone()] }
+    e.only_type("type", t)
     if t.words.contains("nullable") {
         e.words.push("nullable")
     }
 }
 
+/// Makes `t` the only type `e` has as this part.
+pub fn Draft.only_type(mut e: Draft, part: str, t: TypeForm) {
+    e.types = [one.clone() for one in e.types if one.0 != part]
+    if !t.name.is_empty() {
+        e.types.push((part.clone(), t.clone()))
+    }
+}
+
 /// The name of its type, or nothing.
 pub fn Draft.type_name(e: Draft) -> str {
-    if e.typed.is_empty() { "" } else { e.typed[0].name.clone() }
+    for (part, t) in e.types {
+        if part == "type" {
+            return t.name.clone()
+        }
+    }
+    ""
+}
+
+/// Says that type parameter `name` is also a `bound`, as in `where A: B`.
+pub fn Draft.bind(mut e: Draft, name: str, bound: TypeForm) {
+    for i in 0..e.types.len() {
+        if e.types[i].0 == "type-parameter" && e.types[i].1.name == name {
+            e.types[i].1.bounds.push(bound.clone())
+        }
+    }
 }
 
 /// What's before a dot: where it is in the source, and the node of what it evaluates to, or `NONE`.
@@ -121,7 +134,7 @@ priv fn is_flow_part(kind: str) -> bool {
 }
 
 pub fn is_statement(kind: str) -> bool {
-    kind is "if" | "guard" | "when" | "switch" | "loop" | "try" | "do" | "await" | "return" | "throw" | "break" | "continue" | "assignment" | "operation" | "ternary"
+    kind is "if" | "guard" | "when" | "switch" | "loop" | "try" | "do" | "defer" | "await" | "return" | "throw" | "break" | "continue" | "assignment" | "operation" | "ternary"
 }
 
 /// Statements such as branches and loops, and their parts. Code in them still belongs to the call or
@@ -151,7 +164,7 @@ fn marks_of_kinds(flow: bool) -> Marks {
 /// Whether code can be said to be in this: a function, type, macro or property. Local properties and
 /// parameters don't count, only what they're in.
 pub fn Draft.is_owner(e: Draft) -> bool {
-    e.kind is "function" | "macro" | "extension" || TYPES.contains(" ${e.kind} ") || (e.kind == "property" && !e.words.contains("local"))
+    e.kind is "function" | "init" | "deinit" | "macro" | "extension" || TYPES.contains(" ${e.kind} ") || (e.kind == "property" && !e.words.contains("local"))
 }
 
 /// Adds a type and everything in it.
@@ -247,32 +260,6 @@ pub fn Reading.statement(f: Reading, first: u64, from: u64, to: u64, call: u64) 
     NONE
 }
 
-/// One of the operators in an expression.
-pub struct Operator {
-    pub name: str
-    pub node: u64
-    /// The higher, the tighter it binds.
-    pub rank: u64
-    /// `a ?? b ?? c` is `a ?? (b ?? c)`.
-    pub is_from_right: bool = false
-}
-
-/// Which of the operators between `from` and `to` is applied last.
-pub fn last_applied(all: Vec<Operator>, from: u64, to: u64) -> u64 {
-    let last = from
-    for i in from + 1..to {
-        if all[i].rank < all[last].rank || (all[i].rank == all[last].rank && !all[i].is_from_right) {
-            last = i
-        }
-    }
-    last
-}
-
-/// `forced` for `a!!` and `a as! B`, and `optional` for `a as? B`.
-pub fn operator_words(name: str, is_postfix: bool) -> Vec<str> {
-    if name is "!!" | "as!" || (name == "!" && is_postfix) { ["forced"] } else if name == "as?" { ["optional"] } else { [] }
-}
-
 /// Adds a word to an entity, if there is one.
 pub fn Reading.say(mut f: Reading, e: u64, word: str) {
     if e != NONE && !f.entities[e].words.contains(word) {
@@ -285,13 +272,16 @@ priv fn Reading.parts_of(mut f: Reading, e: u64) {
         return
     }
     f.doc_part(e)
-    for a in f.entities[e].annotations.clone() {
+    for a in std.mem.take(mut f.entities[e].annotations) {
         let _ = f.part(e, e, "annotation", a)
     }
-    let result = if f.entities[e].kind == "function" { "result" } else { "type" }
-    for (kind, all) in [("type-parameter", f.entities[e].type_parameters.clone()), ("type-argument", f.entities[e].type_arguments.clone()), ("supertype", f.entities[e].supertypes.clone()), ("receiver", f.entities[e].extended.clone()), (result, f.entities[e].typed.clone())] {
-        for t in all {
-            f.type_part(e, e, kind, t)
+    let types = std.mem.take(mut f.entities[e].types)
+    let of_function = f.entities[e].kind == "function"
+    for part in ["type-parameter", "type-argument", "supertype", "receiver", "type"] {
+        for (one, t) in types {
+            if one == part {
+                f.type_part(e, e, if part == "type" && of_function { "result" } else { part }, t)
+            }
         }
     }
     if f.entities[e].before is .Some(before) {
@@ -309,16 +299,17 @@ priv fn Reading.parts_of(mut f: Reading, e: u64) {
     } else if !f.entities[e].receiver.is_empty() {
         let _ = f.part(e, e, "receiver", f.entities[e].receiver.clone())
     }
-    if !f.entities[e].default.is_empty() {
-        let d = f.part(e, e, "default", f.entities[e].default.clone())
-        f.entities[d].words = literal_words(f.entities[d].name)
-    } else if f.entities[e].kind == "property" && f.entities[e].to > 0 {
-        // What a Kotlin property starts with can be long, so it isn't copied.
+    if f.entities[e].kind is "parameter" | "property" && f.entities[e].to > 0 {
         let (from, to) = (f.entities[e].from, f.entities[e].to)
         let d = f.part(e, e, "default", "")
-        f.entities[d].from = from
-        f.entities[d].to = to
         f.entities[d].words = literal_words(f.src[from..to])
+        if f.entities[e].kind == "parameter" {
+            f.entities[d].name = f.src[from..to].clone()
+        } else {
+            // What a Kotlin property starts with can be long, so it isn't copied.
+            f.entities[d].from = from
+            f.entities[d].to = to
+        }
     }
 }
 
@@ -414,96 +405,6 @@ priv fn has_byte(c: str, i: u64, wanted: u8) -> bool {
     i < c.len() && c.byte(i) == wanted
 }
 
-/// Where a walk over a syntax tree is: the grammar, the tree and the file being filled in.
-pub struct Reader {
-    pub grammar: Grammar
-    pub tree: Tree
-    pub file: Reading
-    /// Nothing uses what the statements being read give, as in a function that returns nothing.
-    pub drops: bool = false
-    /// The node with the last sign that was read before what it's about, or `NONE`.
-    pub peeled: u64 = NONE
-}
-
-pub fn read_swift(grammar: Grammar, path: str, move src: str, snippet: bool) -> Reading needs { TreeSitter } fails { Unparsable } {
-    let tree = Tree.parse(move src)?
-    let error_at = tree.first_error()
-    let r = Reader {
-        grammar: grammar.clone()
-        tree
-        file: Reading { path: path.clone(), lang: .Swift, snippet, error_at }
-    }
-    r.file.src = r.tree.src.clone()
-    for i in 0..r.tree.nodes.len() {
-        if r.kind(i) is "comment" | "multiline_comment" {
-            r.file.add_comment(r.tree.nodes[i].start, r.tree.nodes[i].end)
-        }
-    }
-    swift_visit(mut r, 0, NONE)
-    r.file.mentions = swift_mentions(r)
-    for i in 0..r.file.entities.len() {
-        let node = r.file.entities[i].node
-        r.file.entities[i].end = if node == NONE { 0 } else { r.tree.nodes[node].end }
-    }
-    r.file.end_cases()
-    r.file.place_comments()
-    std.mem.replace(mut r.file, Reading { path: "", lang: .Swift })
-}
-
-pub fn Reader.kind(r: Reader, i: u64) -> view str from { r } {
-    r.grammar.kinds[r.tree.nodes[i].symbol.to_u64()]
-}
-
-pub fn Reader.text(r: Reader, i: u64) -> str {
-    r.tree.text(i)
-}
-
-pub fn Reader.children(r: Reader, i: u64) -> Vec<u64> {
-    let out: Vec<u64> = []
-    let end = r.tree.nodes[i].next
-    let at = i + 1
-    while at < end {
-        out.push(at)
-        at = r.tree.nodes[at].next
-    }
-    out
-}
-
-/// The first direct child of type `kind`, or `NONE`.
-pub fn Reader.child(r: Reader, i: u64, kind: str) -> u64 {
-    let end = r.tree.nodes[i].next
-    let at = i + 1
-    while at < end {
-        if r.kind(at) == kind {
-            return at
-        }
-        at = r.tree.nodes[at].next
-    }
-    NONE
-}
-
-/// The first named child after `from`, among the children of `i`.
-pub fn Reader.named_after(r: Reader, i: u64, from: u64) -> u64 {
-    let end = r.tree.nodes[i].next
-    let at = r.tree.nodes[from].next
-    while at < end {
-        if r.tree.is_named(at) {
-            return at
-        }
-        at = r.tree.nodes[at].next
-    }
-    NONE
-}
-
-/// Adds an entity and returns its index. Call `close` once its contents have been visited.
-pub fn Reader.open(mut r: Reader, move e: Draft) -> u64 {
-    r.file.enter(move e)
-}
-
-pub fn Reader.close(mut r: Reader, e: u64) {
-    r.file.leave(e)
-}
-
 /// The compact form that rules run on. A project can have hundreds of thousands of entities.
 pub fn Reading.finish(move r: Reading) -> SourceFile {
     let calls: Map<u64, u64> = Map.new()
@@ -536,8 +437,8 @@ pub fn Reading.finish(move r: Reading) -> SourceFile {
             // `val` in a constructor.
             of_kind[PROPERTY].push(i.to_u32())
         }
-        // Where a property's starting value is belongs to its `default`.
-        let is_own = kind != PROPERTY
+        // Where a starting value is belongs to the `default`.
+        let is_own = kind != PROPERTY && kind != PARAMETER
         let link = NONE
         let values: Vec<u64> = [calls.lookup(v) ?? NONE for v in e.values if calls.contains(v)]
         let value = if values.len() == 1 { values[0] } else { NONE }
