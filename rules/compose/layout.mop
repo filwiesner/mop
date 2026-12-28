@@ -13,7 +13,7 @@ rule compose.one-layout {
   kotlin {
     bad """
       @Composable
-      fun InnerContent() {
+      fun Header() {
           Text("Title")
           Button(onClick = {}) { Text("Open") }
       }
@@ -29,7 +29,7 @@ rule compose.one-layout {
 
     good """
       @Composable
-      fun InnerContent(modifier: Modifier = Modifier) {
+      fun Header(modifier: Modifier = Modifier) {
           Column(modifier) {
               Text("Title")
               Button(onClick = {}) { Text("Open") }
@@ -39,7 +39,7 @@ rule compose.one-layout {
 
     good """
       @Composable
-      private fun ColumnScope.InnerContent() {
+      private fun ColumnScope.Header() {
           Text("Title")
           Text("Subtitle")
       }

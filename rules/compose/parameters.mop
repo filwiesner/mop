@@ -17,12 +17,12 @@ rule compose.null-state-default {
   kotlin {
     bad """
       @Composable
-      fun Scroller(scrollerState: ScrollerState? = null) {}
+      fun Pager(pagerState: PagerState? = null) {}
     """
 
     good """
       @Composable
-      fun Scroller(scrollerState: ScrollerState = remember { ScrollerState() }) {}
+      fun Pager(pagerState: PagerState = remember { PagerState() }) {}
     """
   }
 }
@@ -45,23 +45,23 @@ rule compose.no-state-parameter {
   kotlin {
     bad """
       @Composable
-      fun Scroller(offset: MutableState<Float>) {}
+      fun Slider(value: MutableState<Float>) {}
     """
 
     bad """
       @Composable
-      fun Badge(position: State<Dp>) {}
+      fun ProgressBar(progress: State<Float>) {}
     """
 
     good """
       @Composable
-      fun Badge(position: () -> Dp, onMove: (Dp) -> Unit) {}
+      fun ProgressBar(progress: () -> Float, onSeek: (Float) -> Unit) {}
     """
 
     good """
       // A state holder of its own, not Compose's `State`
       @Composable
-      fun Scroller(state: ScrollerState) {}
+      fun Slider(state: SliderState) {}
     """
   }
 }
