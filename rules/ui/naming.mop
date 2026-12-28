@@ -23,12 +23,12 @@ rule ui.element-is-a-noun {
   kotlin {
     bad """
       @Composable
-      fun RenderStopRow(text: String) {}
+      fun RenderPrimaryButton(text: String) {}
     """
 
     good """
       @Composable
-      fun StopRow(text: String) {}
+      fun PrimaryButton(text: String) {}
     """
 
     good """
@@ -40,13 +40,13 @@ rule ui.element-is-a-noun {
 
   swift {
     bad """
-      struct RenderStopRow: View {
+      struct RenderPrimaryButton: View {
           var body: some View { Text("Hi") }
       }
     """
 
     good """
-      struct StopRow: View {
+      struct PrimaryButton: View {
           var body: some View { Text("Hi") }
       }
     """

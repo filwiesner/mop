@@ -13,9 +13,9 @@ rule compose.one-layout {
   kotlin {
     bad """
       @Composable
-      fun NextStop() {
-          Text("Main Station")
-          Button(onClick = {}) { Text("Show map") }
+      fun Header() {
+          Text("Title")
+          Button(onClick = {}) { Text("Open") }
       }
     """
 
@@ -29,19 +29,19 @@ rule compose.one-layout {
 
     good """
       @Composable
-      fun NextStop(modifier: Modifier = Modifier) {
+      fun Header(modifier: Modifier = Modifier) {
           Column(modifier) {
-              Text("Main Station")
-              Button(onClick = {}) { Text("Show map") }
+              Text("Title")
+              Button(onClick = {}) { Text("Open") }
           }
       }
     """
 
     good """
       @Composable
-      private fun ColumnScope.NextStop() {
-          Text("Main Station")
-          Text("in 4 minutes")
+      private fun ColumnScope.Header() {
+          Text("Title")
+          Text("Subtitle")
       }
     """
 

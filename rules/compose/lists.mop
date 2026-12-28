@@ -60,15 +60,15 @@ rule compose.no-hashcode-key {
   kotlin {
     bad """
       @Composable
-      fun StopList(stops: List<Stop>) {
-          LazyColumn { items(stops, key = { it.hashCode() }) { Text(it.name) } }
+      fun UserList(users: List<User>) {
+          LazyColumn { items(users, key = { it.hashCode() }) { Text(it.name) } }
       }
     """
 
     good """
       @Composable
-      fun StopList(stops: List<Stop>, modifier: Modifier = Modifier) {
-          LazyColumn(modifier) { items(stops, key = { it.id }) { Text(it.name) } }
+      fun UserList(users: List<User>, modifier: Modifier = Modifier) {
+          LazyColumn(modifier) { items(users, key = { it.id }) { Text(it.name) } }
       }
     """
   }

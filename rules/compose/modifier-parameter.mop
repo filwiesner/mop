@@ -29,8 +29,8 @@ rule compose.element-takes-modifier {
   kotlin {
     bad """
       @Composable
-      fun StopName(name: String) {
-          Text(name)
+      fun PrimaryButton(text: String) {
+          Text(text)
       }
     """
 
@@ -43,8 +43,8 @@ rule compose.element-takes-modifier {
 
     good """
       @Composable
-      fun StopName(name: String, modifier: Modifier = Modifier) {
-          Text(name, modifier)
+      fun PrimaryButton(text: String, modifier: Modifier = Modifier) {
+          Text(text, modifier)
       }
     """
 
@@ -175,7 +175,7 @@ rule compose.single-modifier {
 
     bad """
       @Composable
-      fun StopRow(nameModifier: Modifier = Modifier, timeModifier: Modifier = Modifier) {}
+      fun LabeledIcon(iconModifier: Modifier = Modifier, labelModifier: Modifier = Modifier) {}
     """
 
     good """
