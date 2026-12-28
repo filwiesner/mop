@@ -1,7 +1,7 @@
 namespace mop
 
 /// Matches `package.blood` and the release's tag.
-const VERSION: str = "0.1.4"
+const VERSION: str = "0.1.5"
 
 const USAGE: str = """
     mop: shared code guidelines for Kotlin and Swift
@@ -44,6 +44,9 @@ const USAGE: str = """
 
       rules git@github.com:team/rules.git
       rules .mop/rules
+
+    New rules in a repository arrive within an hour. `rules ADDRESS at COMMIT` stays at one commit instead, and
+    `mop update` says when there are newer ones.
 
     It can say which versions the project uses, for rules that need them: `kotlin 2.3`, `ios 16`, `swift 6`.
     `use NAME` turns on an optional rule, or several by the first part of their names. `mop list` shows which are
@@ -325,6 +328,16 @@ priv fn update(a: Args) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, st
     }
     let version = if commits.is_empty() { "local folders" } else { "commit ${std.text.join(commits, " and ")}" }
     say("${program.authored().len()} definitions, from $version\n")?
+    for l in fetched {
+        let (address, pinned) = pin_of(l.url)
+        if pinned.is_empty() {
+            continue
+        }
+        let newest = newest_commit(address, true)?
+        if newest != pinned {
+            say("There are newer rules than the pinned ${short(pinned)}. To use them, change the line in $CONFIG_FILE to:\n  rules $address at $newest\n")?
+        }
+    }
     0
 }
 

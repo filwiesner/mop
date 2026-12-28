@@ -109,6 +109,56 @@ test "rules come from Git, and ones that don't work are never used" {
     }
 }
 
+test "pinned rules stay the same until the line changes" {
+    provide { std.sys.Host, TreeSitter } {
+        let dir = std.r#test.TempDir.with_prefix("mop")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let repo = std.path.join(portable(dir.path()), "repo")
+        let cache = std.path.join(dir.path(), "cache")
+        let url = if repo.starts_with("/") { "file://$repo" } else { "file:///$repo" }
+        let _ = git(["init", "-q", repo.clone()], 10, false)?
+        commit(repo, definition("one", "is"))?
+        let first = newest_commit(url, false)?
+        commit(repo, definition("two", "is"))?
+
+        let pinned = "$url at $first"
+        assert pin_of(pinned) == (url.clone(), first.clone())
+        for force in [false, true] {
+            let l = fetch_rules(pinned, cache, force)?
+            assert l.commit == first && l.problem == "" && l.program.definitions[0].text.contains("one")
+        }
+        assert fetch_rules(url, cache, false)?.program.definitions[0].text.contains("two")
+
+        // One that isn't on the default branch, such as from someone's fork.
+        let _ = git(["-C", repo.clone(), "checkout", "-q", "-b", "other"], 10, false)?
+        commit(repo, definition("three", "is"))?
+        let elsewhere = newest_commit(url, false)?
+        let _ = git(["-C", repo.clone(), "checkout", "-q", "-"], 10, false)?
+        let why = try {
+            let _ = fetch_rules("$url at $elsewhere", cache, false)?
+            "nothing"
+        } catch {
+            Stop { why, .. } => why
+            e => fail e
+        }
+        assert why.contains("isn't on the repository's default branch")
+
+        // Without the repository, the copy is enough.
+        std.sys.Fs.remove_tree(repo)?
+        assert fetch_rules(pinned, cache, true)?.commit == first
+    }
+}
+
+test "a line can pin rules to a commit" {
+    let commit = "0123456789abcdef0123456789abcdef01234567"
+    assert parse_config("rules git@host:a/b.git  at   $commit\n")?.sources == ["git@host:a/b.git at $commit"]
+    for wrong in ["main", "v1.0", "0123456", "0123456789ABCDEF0123456789abcdef01234567", "--upload-pack=x"] {
+        assert (try parse_config("rules git@host:a/b.git at $wrong\n")).is_err()
+    }
+    assert parse_config("rules rules at home\n")?.sources == ["rules at home"]
+    assert cache_name("git@host:a/b.git at $commit").starts_with("b-")
+}
+
 test "a project's own rules can use shared ones" {
     provide { std.sys.Host, TreeSitter } {
         let dir = std.r#test.TempDir.with_prefix("mop")?

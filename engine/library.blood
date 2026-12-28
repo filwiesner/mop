@@ -124,6 +124,13 @@ pub fn parse_config(text: str) -> Config fails { Problem } {
             out.needs_author = true
             continue
         }
+        let words = std.text.split_whitespace(value)
+        if name == "rules" && words.len() == 3 && words[1] == "at" && words[0].contains(":") {
+            if !is_commit(words[2]) {
+                fail Problem { line, why: "after `at` goes a whole commit, which has 40 characters. Tags and branches can move, and short ones can be imitated" }
+            }
+            value = std.text.join(words, " ")
+        }
         if name != "rules" || value.is_empty() || value.starts_with("-") || out.sources.contains(value) {
             fail Problem { line, why: "expected a line like `rules git@github.com:team/rules.git`, once for each place, or `kotlin 2.3`" }
         }
@@ -446,7 +453,8 @@ priv fn Program.failing_examples(mut p: Program, from: u64) -> Vec<str> needs { 
 /// A folder name for a Git address: the repository's name, and a hash so that no two share one.
 /// It's short because Windows limits how long a path can be.
 pub fn cache_name(url: str) -> str {
-    let end = std.text.strip_suffix(url, ".git") ?? url
+    let address = pin_of(url).0
+    let end = std.text.strip_suffix(address, ".git") ?? address
     let name = ""
     for i in 0..end.len() {
         let c = end.byte(i)
@@ -463,9 +471,36 @@ pub fn cache_name(url: str) -> str {
     "${name[..std.num.min(name.len(), 40)]}-${std.text.to_hex(hash)[..16]}"
 }
 
+priv fn is_commit(text: str) -> bool {
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+            return false
+        }
+    }
+    text.len() == 40 || text.len() == 64
+}
+
+/// The address and commit of a source such as `https://github.com/team/rules.git at 1a2b…`. The commit is
+/// empty when it isn't pinned to one.
+pub fn pin_of(source: str) -> (str, str) {
+    let at = std.text.rfind(source, " at ") ?? return (source.clone(), "")
+    if is_commit(source[at + 4..]) { (source[..at].clone(), source[at + 4..].clone()) } else { (source.clone(), "") }
+}
+
+/// The newest commit on the default branch.
+pub fn newest_commit(address: str, interactive: bool) -> str needs { std.sys.Env, std.sys.Process } fails { Stop } {
+    let found = git(["ls-remote", "--", address.clone(), "HEAD"], 15, interactive)?
+    let commit = found[..found.find("\t") ?? 0].clone()
+    if commit.is_empty() {
+        fail Stop { why: "the repository is empty" }
+    }
+    commit
+}
+
 /// The rules in a Git repository, through a tested copy in `cache`. Looks for newer ones when the
 /// last look was over an hour ago, or always with `force`. If those can't be fetched or don't work,
-/// the copy stays in use.
+/// the copy stays in use. Ones pinned to a commit never change, so they're only fetched once.
 pub fn fetch_rules(url: str, cache: str, force: bool) -> Library needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, TreeSitter } fails { Stop, std.sys.IoError, std.Malformed } {
     let dir = std.path.join(cache, cache_name(url))
     let file = std.path.join(dir, "rules.mop")
@@ -473,7 +508,7 @@ pub fn fetch_rules(url: str, cache: str, force: bool) -> Library needs { std.sys
     let problem = ""
     try {
         std.sys.Fs.make_dir_all(dir)?
-        if force || copy is .None || is_due(dir) {
+        if copy is .None || (pin_of(url).1.is_empty() && (force || is_due(dir))) {
             look_for_newer(url, dir, force)?
             copy = read_copy(file, url)
         }
@@ -543,11 +578,8 @@ priv fn read_copy(file: str, url: str) -> Option<Library> needs { std.sys.Fs } {
 }
 
 priv fn refresh(url: str, dir: str, interactive: bool) needs { std.sys.Fs, std.sys.Env, std.sys.Process, TreeSitter } fails { Stop, std.sys.IoError } {
-    let found = git(["ls-remote", "--", url.clone(), "HEAD"], 15, interactive)?
-    let commit = found[..found.find("\t") ?? 0].clone()
-    if commit.is_empty() {
-        fail Stop { why: "the repository is empty" }
-    }
+    let (address, pinned) = pin_of(url)
+    let commit = if pinned.is_empty() { newest_commit(address, interactive)? } else { pinned.clone() }
     if read_copy(std.path.join(dir, "rules.mop"), url) is .Some(copy) && copy.commit == commit {
         return
     }
@@ -555,7 +587,17 @@ priv fn refresh(url: str, dir: str, interactive: bool) needs { std.sys.Fs, std.s
     if std.sys.Fs.exists(draft)? {
         std.sys.Fs.remove_tree(draft)?
     }
-    let _ = git(["-c", "core.autocrlf=false", "clone", "--quiet", "--depth", "1", "--", url.clone(), draft.clone()], 120, interactive)?
+    if pinned.is_empty() {
+        let _ = git(["-c", "core.autocrlf=false", "clone", "--quiet", "--depth", "1", "--", address.clone(), draft.clone()], 120, interactive)?
+    } else {
+        let _ = git(["clone", "--quiet", "--no-checkout", "--", address.clone(), draft.clone()], 120, interactive)?
+        // GitHub also gives out commits from forks, which anyone can make.
+        let is_on_branch: Option<str> = try git(["-C", draft.clone(), "merge-base", "--is-ancestor", commit.clone(), "HEAD"], 30, false)
+        if is_on_branch is .None {
+            fail Stop { why: "commit $commit isn't on the repository's default branch" }
+        }
+        let _ = git(["-C", draft.clone(), "-c", "core.autocrlf=false", "checkout", "--quiet", "--detach", commit.clone()], 60, false)?
+    }
     let p = try {
         compile(draft, [])?
     } catch {

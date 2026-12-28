@@ -14,7 +14,8 @@ Two things are left for you to decide:
 
 - **People and agents read what rules say.** A rule's message, reason and examples end up in front of a coding agent,
   which may do what they say. A bad rule could tell it to weaken some code or to run a command. Only use rules from
-  repositories where you trust everyone who can merge, and protect their main branch.
+  repositories where you trust everyone who can merge, and protect their main branch. A project can also
+  [pin rules to a commit](docs/projects.md#choosing-rules), so that new ones only arrive through a review.
 - **`mop` fetches the addresses in `.mop/config`** with your own Git access. In a project you don't trust, look at that
   file before running `mop` there, or before letting an agent do it.
 

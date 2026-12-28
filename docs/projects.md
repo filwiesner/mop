@@ -20,7 +20,15 @@ at most once an hour; `mop update` looks right away. When the newest ones can't 
 work, it says so and keeps using the last ones that did. That includes shared rules that no longer fit the
 project's own, because both define the same name or a matcher the project uses is gone.
 
-Agents do what rules say, so only use repositories where you trust everyone who can merge.
+Agents do what rules say, so only use repositories where you trust everyone who can merge. To look at new rules before
+they arrive, pin a repository to a commit. That's a good idea for rules from outside your team:
+
+```
+rules https://github.com/filwiesner/mop.git at fa2acda7449c26c3306e63cc2e4f7e3e96476cd0
+```
+
+The rules then only change when that line does. `mop update` says when there are newer ones and prints the new line.
+The commit has to be a whole one from the default branch, because tags and branches can move.
 [Security](../SECURITY.md#what-rules-can-do) has more about what rules can and can't do.
 
 A project can have rules of its own too. Add a line for a folder in the project:
