@@ -34,7 +34,6 @@ rule swiftui.clip-shape {
   filed 2026-12-28
   reason "`cornerRadius` is deprecated. `clipShape` does the same with any shape."
   source "https://developer.apple.com/documentation/swiftui/view/cornerradius(_:antialiased:)"
-  needs ios "17"
 
   when swift {
     Round is call
@@ -71,7 +70,7 @@ rule swiftui.foreground-style {
   filed 2026-12-28
   reason "`foregroundColor` is deprecated. `foregroundStyle` also takes gradients and styles such as `.secondary`."
   source "https://developer.apple.com/documentation/swiftui/view/foregroundcolor(_:)"
-  needs ios "17"
+  needs ios "15"
 
   when swift {
     Tint is call
@@ -81,6 +80,22 @@ rule swiftui.foreground-style {
     not {
       Tint has argument Color
       Color written /\bnil\b/
+    }
+    # Where a `Text` has to stay one, `foregroundStyle` needs iOS 17
+    not {
+      Join is operation
+      Join named "+"
+      Join contains call Tint
+    }
+    not {
+      Fun has result Kind
+      Kind named "Text"
+      Fun contains call Tint
+    }
+    not {
+      Property has type Kind
+      Kind named "Text"
+      Property contains call Tint
     }
   }
   info at Tint "use `foregroundStyle`"
