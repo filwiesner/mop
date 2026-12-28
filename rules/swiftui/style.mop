@@ -22,6 +22,12 @@ rule swiftui.style.foreground {
       Join named "+"
       Join contains call Tint
     }
+    # `Text("Hello \(Text(name).foregroundColor(.red))")`
+    not {
+      Outer calls "Text"
+      Outer has argument Words
+      Words contains call Tint
+    }
     not {
       Fun has result Kind
       Kind named "Text"

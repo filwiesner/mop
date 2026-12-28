@@ -85,8 +85,14 @@ rule swiftui.no-formatter-in-view {
     # Only runs after a tap or another event
     not {
       Shown contains call Event
-      Event named /^(Button|Task|on[A-Z]\w*|task|refreshable)$/
+      Event named /^(\w*Button|Task|on[A-Z]\w*|task|refreshable)$/
       Event contains call New
+    }
+    # `SaveButton(onSave: { … })`
+    not {
+      Shown contains argument Action
+      Action named /^(on[A-Z]\w*|action)$/
+      Action contains call New
     }
   }
   warning at New "this creates a `{New}` on every update; use `formatted()`, or keep one in a `static let`"
