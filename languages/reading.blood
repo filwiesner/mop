@@ -121,7 +121,7 @@ priv fn is_flow_part(kind: str) -> bool {
 }
 
 pub fn is_statement(kind: str) -> bool {
-    kind is "if" | "guard" | "when" | "switch" | "loop" | "try" | "do" | "await" | "return" | "throw" | "break" | "continue" | "assignment" | "operation" | "ternary"
+    kind is "if" | "guard" | "when" | "switch" | "loop" | "try" | "do" | "defer" | "await" | "return" | "throw" | "break" | "continue" | "assignment" | "operation" | "ternary"
 }
 
 /// Statements such as branches and loops, and their parts. Code in them still belongs to the call or
@@ -151,7 +151,7 @@ fn marks_of_kinds(flow: bool) -> Marks {
 /// Whether code can be said to be in this: a function, type, macro or property. Local properties and
 /// parameters don't count, only what they're in.
 pub fn Draft.is_owner(e: Draft) -> bool {
-    e.kind is "function" | "macro" | "extension" || TYPES.contains(" ${e.kind} ") || (e.kind == "property" && !e.words.contains("local"))
+    e.kind is "function" | "init" | "deinit" | "macro" | "extension" || TYPES.contains(" ${e.kind} ") || (e.kind == "property" && !e.words.contains("local"))
 }
 
 /// Adds a type and everything in it.
@@ -245,32 +245,6 @@ pub fn Reading.statement(f: Reading, first: u64, from: u64, to: u64, call: u64) 
         }
     }
     NONE
-}
-
-/// One of the operators in an expression.
-pub struct Operator {
-    pub name: str
-    pub node: u64
-    /// The higher, the tighter it binds.
-    pub rank: u64
-    /// `a ?? b ?? c` is `a ?? (b ?? c)`.
-    pub is_from_right: bool = false
-}
-
-/// Which of the operators between `from` and `to` is applied last.
-pub fn last_applied(all: Vec<Operator>, from: u64, to: u64) -> u64 {
-    let last = from
-    for i in from + 1..to {
-        if all[i].rank < all[last].rank || (all[i].rank == all[last].rank && !all[i].is_from_right) {
-            last = i
-        }
-    }
-    last
-}
-
-/// `forced` for `a!!` and `a as! B`, and `optional` for `a as? B`.
-pub fn operator_words(name: str, is_postfix: bool) -> Vec<str> {
-    if name is "!!" | "as!" || (name == "!" && is_postfix) { ["forced"] } else if name == "as?" { ["optional"] } else { [] }
 }
 
 /// Adds a word to an entity, if there is one.
@@ -412,96 +386,6 @@ priv fn string_end(c: str, from: u64, depth: u64) -> u64 {
 
 priv fn has_byte(c: str, i: u64, wanted: u8) -> bool {
     i < c.len() && c.byte(i) == wanted
-}
-
-/// Where a walk over a syntax tree is: the grammar, the tree and the file being filled in.
-pub struct Reader {
-    pub grammar: Grammar
-    pub tree: Tree
-    pub file: Reading
-    /// Nothing uses what the statements being read give, as in a function that returns nothing.
-    pub drops: bool = false
-    /// The node with the last sign that was read before what it's about, or `NONE`.
-    pub peeled: u64 = NONE
-}
-
-pub fn read_swift(grammar: Grammar, path: str, move src: str, snippet: bool) -> Reading needs { TreeSitter } fails { Unparsable } {
-    let tree = Tree.parse(move src)?
-    let error_at = tree.first_error()
-    let r = Reader {
-        grammar: grammar.clone()
-        tree
-        file: Reading { path: path.clone(), lang: .Swift, snippet, error_at }
-    }
-    r.file.src = r.tree.src.clone()
-    for i in 0..r.tree.nodes.len() {
-        if r.kind(i) is "comment" | "multiline_comment" {
-            r.file.add_comment(r.tree.nodes[i].start, r.tree.nodes[i].end)
-        }
-    }
-    swift_visit(mut r, 0, NONE)
-    r.file.mentions = swift_mentions(r)
-    for i in 0..r.file.entities.len() {
-        let node = r.file.entities[i].node
-        r.file.entities[i].end = if node == NONE { 0 } else { r.tree.nodes[node].end }
-    }
-    r.file.end_cases()
-    r.file.place_comments()
-    std.mem.replace(mut r.file, Reading { path: "", lang: .Swift })
-}
-
-pub fn Reader.kind(r: Reader, i: u64) -> view str from { r } {
-    r.grammar.kinds[r.tree.nodes[i].symbol.to_u64()]
-}
-
-pub fn Reader.text(r: Reader, i: u64) -> str {
-    r.tree.text(i)
-}
-
-pub fn Reader.children(r: Reader, i: u64) -> Vec<u64> {
-    let out: Vec<u64> = []
-    let end = r.tree.nodes[i].next
-    let at = i + 1
-    while at < end {
-        out.push(at)
-        at = r.tree.nodes[at].next
-    }
-    out
-}
-
-/// The first direct child of type `kind`, or `NONE`.
-pub fn Reader.child(r: Reader, i: u64, kind: str) -> u64 {
-    let end = r.tree.nodes[i].next
-    let at = i + 1
-    while at < end {
-        if r.kind(at) == kind {
-            return at
-        }
-        at = r.tree.nodes[at].next
-    }
-    NONE
-}
-
-/// The first named child after `from`, among the children of `i`.
-pub fn Reader.named_after(r: Reader, i: u64, from: u64) -> u64 {
-    let end = r.tree.nodes[i].next
-    let at = r.tree.nodes[from].next
-    while at < end {
-        if r.tree.is_named(at) {
-            return at
-        }
-        at = r.tree.nodes[at].next
-    }
-    NONE
-}
-
-/// Adds an entity and returns its index. Call `close` once its contents have been visited.
-pub fn Reader.open(mut r: Reader, move e: Draft) -> u64 {
-    r.file.enter(move e)
-}
-
-pub fn Reader.close(mut r: Reader, e: u64) {
-    r.file.leave(e)
 }
 
 /// The compact form that rules run on. A project can have hundreds of thousands of entities.

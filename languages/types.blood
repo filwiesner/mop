@@ -263,8 +263,7 @@ priv fn SourceFile.declaration_of(f: SourceFile, r: u64) -> u64 {
 priv fn SourceFile.is_declared_for(f: SourceFile, d: u64, r: u64) -> bool {
     let e = f.entities[d]
     if e.is(LOCAL) {
-        let block = f.block_of(d)
-        return e.next() <= r && (block == NONE || r < f.entities[block].next())
+        return f.is_known_at(d, r)
     }
     r < d || r >= e.next()
 }

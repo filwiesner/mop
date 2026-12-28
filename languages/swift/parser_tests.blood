@@ -1,0 +1,108 @@
+namespace mop
+
+priv fn swift(code: str) -> Reading {
+    read_swift("a.swift", code.clone(), false)
+}
+
+/// Every declaration, call and statement, with how deep it is, what `is` can say about it and what it's typed.
+priv fn swift_code(code: str) -> str {
+    let f = swift(code)
+    assert f.error_at is .None
+    let out: Vec<str> = []
+    for i in 0..f.entities.len() {
+        let e = f.entities[i]
+        if is_part(e.kind) || e.kind is "reference" | "operation" | "comment" {
+            continue
+        }
+        let words = [w.clone() for w in e.words if w != "local" && w != "top-level" && w != "unused" && w != "alone"]
+        for m in e.modifiers {
+            words.push(m.clone())
+        }
+        let name = if e.name == e.kind || e.name.is_empty() { e.kind.clone() } else { "${e.kind} ${e.name}" }
+        out.push("$name${if words.is_empty() { "" } else { " (${std.text.join(words, " ")})" }}")
+    }
+    std.text.join(out, ", ")
+}
+
+test "Swift's initializers and defer" {
+    assert swift_code("class A { init?(b c: D = e()) throws { f() }; deinit { }; convenience init<G>(g: G) where G: H }") == "class A, init (throws), parameter c, call e, call f, deinit (empty), init (convenience), parameter g"
+    assert swift_code("func a() { defer { b() } }") == "function a, defer, call b"
+}
+
+test "what if let declares is a variable" {
+    let f = swift("func a() { if let b = c, let d { } }")
+    let found = [e for e in 0..f.entities.len() if f.entities[e].kind == "property"]
+    assert found.len() == 2
+    for e in found {
+        assert f.entities[f.entities[e].inside].kind == "condition" && f.entities[e].words.contains("local") && f.entities[e].values.len() == 1
+    }
+    assert swift_code("func a() { while let b: C = d() { }; guard var e else { return } }") == "function a, loop while, property b (let), call d, guard, property e (var), return"
+    assert swift_code("func a() { if case .b(let c) = d { }; for case let e? in f { } }") == "function a, if, loop for"
+}
+
+test "braces after a condition aren't a closure" {
+    assert swift_code("func a() { if b { }; if c { $$0 } { }; if d({ }) { }; switch e { default: f() } }") == "function a, if, if, call c, if, call d, switch, call f"
+    assert swift_code("func a() { guard let b = c.map { d } else { return } }") == "function a, guard, property b (let), call c.map, return"
+    assert swift_code("func a() { if let b = switch c { case .d: e } { } }") == "function a, if, property b (let), switch"
+    assert swift_code("func a() { for b in c.d { } }") == "function a, loop for"
+}
+
+test "properties with and without accessors" {
+    assert swift_code("struct A { var b: C { d() }; var e: F { get { g() } set { h() } }; var i = j() { didSet { k() } } }") == "struct A, property b (var), call d, property e (var), call g, call h, property i (var), call j, call k"
+    assert swift_code("protocol A { var b: C { get async throws }; func d() }") == "protocol A, property b (var), function d"
+    assert swift_code("class A { subscript(b: C) -> D { get { e() } } }") == "class A, call e"
+}
+
+test "names that are also words" {
+    assert swift_code("func a() { set(b); get { }; await(); self.init(c: d); e.default(for: f); `if`() }") == "function a, call set, call get, call await, call self.init, call e.default, call if"
+    assert swift_code("func a() { open.b(); async { c() }; let actor = d(); actor.e() }") == "function a, call open.b, call async, call c, property actor (let), call d, call actor.e"
+}
+
+test "every branch of #if is read" {
+    assert swift_code("#if os(iOS) && DEBUG\nfunc a() { }\n#else\nfunc b() { }\n#endif") == "function a (empty), function b (empty)"
+    let f = swift("var a: B {\n#if C\n  .d\n#else\n  .e\n#endif\n}")
+    assert std.text.join([e.name.clone() for e in f.entities if e.kind == "reference"], " ") == ".d .e"
+    assert swift_code("var a: B {\n  c()\n  #if D\n    .e()\n  #endif\n    .f()\n}") == "property a (var), call c, call e, call f"
+}
+
+test "strings, regexes and comments don't hide or add code" {
+    assert swift_code("let a = \"b \\(c(\"d\")) e()\"") == "property a (let), call c"
+    assert swift_code("let a = #\"b() \\(c()) \\#(d())\"#") == "property a (let), call d"
+    assert swift_code("let a = \"\"\"\n  \"b\" \\(c())\n  \"\"\"") == "property a (let), call c"
+    assert swift_code("let a = /b(c)\\/d()/.e()\nlet f = g / h() / i()") == "property a (let), call e, property f (let), call h, call i"
+    assert swift_code("/* a() /* b() */ c() */ d()") == "call d"
+}
+
+test "what looks like type arguments" {
+    assert swift_code("func a() { b<C>(); d < e; f(g < h, i > (j)); K<L, M>.n() }") == "function a, call b, call f, call K.n"
+    assert swift_code("extension [String] { }; extension A.B: C { }") == "extension Array, extension A.B"
+}
+
+test "assignments are named after the last name" {
+    let names: Vec<str> = []
+    for code in ["a.b = c", "a[0].b = c", "a.b[c.d] = e", "a?.b! += 1", "(a,\n b) = c"] {
+        let f = swift(code)
+        for e in f.entities {
+            if e.kind == "assignment" {
+                names.push(e.name.clone())
+            }
+        }
+    }
+    assert std.text.join(names, "|") == "b|b|b|b|(a, b)"
+}
+
+test "Swift files that end early or start late are still read" {
+    let whole = "@A(1) final class B<T: C>: D where T == E {\n  @F var g: [H: I?] = [:] { didSet { j(oldValue) } }\n  init?(k l: @escaping (M) async throws -> N) rethrows { self.l = { [weak self] in try await l($$0)! } }\n  func o() -> some P { if let q = r?.s, case .t(let u, _) = v { \"\\(w.x { y })\" } else { #z(#\"\"\"\n\\#(a)\n\"\"\"#) } }\n}\n"
+    assert swift(whole).error_at is .None
+    for end in 0..whole.len() {
+        let _ = swift(whole[..end])
+        let _ = swift(whole[end..])
+    }
+    let unnoticed: Vec<str> = []
+    for code in ["func a() {", "a(]", "let = 1", "\"\\(", "if", "case", "@", "#", "`", "<#", "extension", "switch a { b() }", "func a(b: C) { d( }"] {
+        if swift(code).error_at is .None {
+            unnoticed.push(code.clone())
+        }
+    }
+    assert std.text.join(unnoticed, " ") == ""
+}

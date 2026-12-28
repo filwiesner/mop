@@ -1,7 +1,7 @@
 namespace mop
 
 test "every shipped rule gets its own examples right" {
-    provide { std.sys.Host, TreeSitter } {
+    provide { std.sys.Host } {
         let rules: u64 = 0
         for d in compile("rules", [])?.definitions {
             if d.report is .Some(_) {
@@ -14,16 +14,15 @@ test "every shipped rule gets its own examples right" {
 
 /// People and agents copy the good examples, so those have to be fine in every way.
 test "good examples follow all the other rules too" {
-    provide { std.sys.Host, TreeSitter } {
+    provide { std.sys.Host } {
         let p = compile("rules", [])?
-        let g = Grammars.load()
-        assert std.text.join(p.clashes(g, p.definitions), "\n") == ""
+        assert std.text.join(p.clashes(p.definitions), "\n") == ""
     }
 }
 
 /// What one rule reports in some code.
-priv fn reports(mut p: Program, g: Grammars, rule: str, lang: Lang, code: str) -> bool needs { TreeSitter } fails { Unparsable } {
-    let f = g.read(lang, "", code.clone(), true)?
+priv fn reports(mut p: Program, rule: str, lang: Lang, code: str) -> bool {
+    let f = read_code(lang, "", code.clone(), true)
     p.learn([f.clone()])
     !p.run(p.find(rule) ?? NONE, f).is_empty()
 }
@@ -31,9 +30,8 @@ priv fn reports(mut p: Program, g: Grammars, rule: str, lang: Lang, code: str) -
 // Cases that are too special to teach anyone the rule, so they aren't examples of it.
 
 test "Kotlin that rules leave alone" {
-    provide { std.sys.Host, TreeSitter } {
+    provide { std.sys.Host } {
         let p = compile("rules", [])?
-        let g = Grammars.load()
         let cases: Vec<(str, str)> = [
             ("compose.one-layout", """
             @Composable
@@ -325,7 +323,7 @@ test "Kotlin that rules leave alone" {
         ]
         let wrong: Vec<str> = []
         for (rule, code) in cases {
-            if reports(mut p, g, rule, .Kotlin, code)? {
+            if reports(mut p, rule, .Kotlin, code) {
                 wrong.push("$rule: $code")
             }
         }
@@ -334,9 +332,8 @@ test "Kotlin that rules leave alone" {
 }
 
 test "Kotlin that rules report" {
-    provide { std.sys.Host, TreeSitter } {
+    provide { std.sys.Host } {
         let p = compile("rules", [])?
-        let g = Grammars.load()
         let cases: Vec<(str, str)> = [
             ("compose.one-layout", """
             @Composable
@@ -400,7 +397,7 @@ test "Kotlin that rules report" {
         ]
         let wrong: Vec<str> = []
         for (rule, code) in cases {
-            if !reports(mut p, g, rule, .Kotlin, code)? {
+            if !reports(mut p, rule, .Kotlin, code) {
                 wrong.push("$rule: $code")
             }
         }
@@ -409,9 +406,8 @@ test "Kotlin that rules report" {
 }
 
 test "Swift that rules leave alone" {
-    provide { std.sys.Host, TreeSitter } {
+    provide { std.sys.Host } {
         let p = compile("rules", [])?
-        let g = Grammars.load()
         let cases: Vec<(str, str)> = [
             ("swiftui.no-new-id", """
             struct StopRow: View {
@@ -490,7 +486,7 @@ test "Swift that rules leave alone" {
         ]
         let wrong: Vec<str> = []
         for (rule, code) in cases {
-            if reports(mut p, g, rule, .Swift, code)? {
+            if reports(mut p, rule, .Swift, code) {
                 wrong.push("$rule: $code")
             }
         }

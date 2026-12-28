@@ -32,7 +32,7 @@ done
     s/(	words=[^	]*),empty/\1/
     s/(	words=)empty,/\1/
   }' | sort > "$out/mop-all.txt" || true
-(cd "$repo" && git ls-files -co --exclude-standard '*.kt' '*.kts') |
+(cd "$repo" && git -c core.quotepath=off ls-files -co --exclude-standard '*.kt' '*.kts') |
   java -cp "$cp" "$here/Facts.java" "$repo" > "$out/official-all.txt" 2> "$out/errors.txt" ||
   { echo "the official parser stopped; see $out/errors.txt" >&2; exit 1; }
 

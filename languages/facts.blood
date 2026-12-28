@@ -55,6 +55,9 @@ pub const CALLABLE: u64 = term("callable")
 pub const LAST: u64 = term("last")
 pub const LOCAL: u64 = term("local")
 const LAMBDA: u64 = term("lambda")
+const CONDITION: u64 = term("condition")
+const GUARD: u64 = term("guard")
+const CODE_MARKS: Marks = marks(" branch body ")
 pub const RESULT: u64 = term("result")
 const TEXT_MARKS: Marks = marks(" comment doc tag ")
 
@@ -92,7 +95,7 @@ fn marks(list: str) -> Marks {
 /// Kinds that are any class, interface and so on.
 pub const TYPES: str = " class interface object enum struct protocol actor "
 pub const TYPE_MARKS: Marks = marks(TYPES)
-const OWNER_MARKS: Marks = marks(" function macro extension class interface object enum struct protocol actor ")
+const OWNER_MARKS: Marks = marks(" function init deinit macro extension class interface object enum struct protocol actor ")
 const BLOCK_MARKS: Marks = marks(" lambda branch body catch finally ")
 /// Kinds whose names are types.
 pub const TYPE_NAME_MARKS: Marks = marks(" type type-argument annotation supertype receiver input result ")
@@ -264,10 +267,8 @@ pub fn SourceFile.is_hidden(f: SourceFile, d: u64, i: u64) -> bool {
     let name = f.entities[d].name.clone()
     for j in d + 1..i {
         let one = f.entities[j]
-        if one.kind() == PROPERTY && one.name == name && one.is(LOCAL) && one.next() <= i {
-            // It isn't visible in its own starting value.
-            let block = f.block_of(j)
-            if block != NONE && i < f.entities[block].next() {
+        if one.kind() == PROPERTY && one.name == name && one.is(LOCAL) {
+            if f.is_known_at(j, i) {
                 return true
             }
         } else if f.lang == .Kotlin && one.kind() == LAMBDA && i < one.next() && f.lambda_takes(j, name) {
@@ -275,6 +276,33 @@ pub fn SourceFile.is_hidden(f: SourceFile, d: u64, i: u64) -> bool {
         }
     }
     false
+}
+
+/// Whether the local variable `d` can be used at `i`. It isn't visible in its own starting value.
+pub fn SourceFile.is_known_at(f: SourceFile, d: u64, i: u64) -> bool {
+    if f.entities[d].next() > i {
+        return false
+    }
+    let condition = f.entities[d].inside()
+    if condition != NONE && f.entities[condition].kind() == CONDITION {
+        // What `if let a = b` declares is for the first branch, and what `guard let a = b` does for all that follows.
+        let statement = f.entities[condition].inside()
+        if f.entities[statement].kind() != GUARD {
+            for k in condition + 1..f.entities[statement].next() {
+                if k > d && f.entities[k].inside() == statement && CODE_MARKS.has(f.entities[k].kind()) {
+                    return i < f.entities[k].next()
+                }
+            }
+            return false
+        }
+        for k in condition + 1..f.entities[statement].next() {
+            if f.entities[k].inside() == statement && CODE_MARKS.has(f.entities[k].kind()) && i >= k && i < f.entities[k].next() {
+                return false
+            }
+        }
+    }
+    let block = f.block_of(d)
+    block == NONE || i < f.entities[block].next()
 }
 
 /// Whether a Kotlin lambda takes something with this name, as in `{ name -> … }` or `{ (a, name) -> … }`.
@@ -385,7 +413,7 @@ pub fn SourceFile.invokes(f: SourceFile, c: u64, d: u64) -> bool {
     for i in 0..c {
         let e = f.entities[i]
         // A property isn't visible in its own initializer.
-        if e.name == name && (e.kind() == PARAMETER || (e.kind() == PROPERTY && e.next() <= c))
+        if e.name == name && (e.kind() == PARAMETER || (e.kind() == PROPERTY && (if e.is(LOCAL) { f.is_known_at(i, c) } else { e.next() <= c })))
             && (e.parent() == NONE || c < f.entities[e.parent()].next()) {
             closest = i
         }

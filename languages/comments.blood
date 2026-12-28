@@ -42,7 +42,7 @@ priv fn Reading.is_alone_on_line(f: Reading, at: u64) -> bool {
     true
 }
 
-/// The grammar isn't clear about comments at the end of a `case`. They're in it when they're further to the right.
+/// A `case` has no end of its own, so its last comments could also be about the next one. They're in it when they're further to the right.
 pub fn Reading.end_cases(mut f: Reading) {
     for i in 0..f.entities.len() {
         let e = f.entities[i].clone()
@@ -248,7 +248,9 @@ priv fn Reading.kotlin_tag(f: Reading, line: str, at: u64) -> Option<DocTag> {
         let is_link = line.byte(from) == '['
         let to = if is_link { line.find_from("]", from) ?? line.len() } else { letters(line, from) }
         t.about_from = at + from + (if is_link { 1 } else { 0 })
-        t.about_to = at + to
+        // `@param size: How big it is` is a common mistake. Dokka doesn't mind.
+        let name_end = if !is_link && line.byte(to - 1) == ':' { to - 1 } else { to }
+        t.about_to = at + name_end
         t.text = at + after_space(line, std.num.min(to + (if is_link { 1 } else { 0 }), line.len()))
     }
     .Some(t)

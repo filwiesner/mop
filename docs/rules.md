@@ -43,7 +43,8 @@ rule compose.element-takes-modifier {
 
 `mop facts FILE` lists everything rules can see in a file. There are two kinds of things:
 
-- **Declarations and calls**, such as `function`, `class`, `struct`, `property`, `parameter`, `call` or `try`.
+- **Declarations and calls**, such as `function`, `class`, `struct`, `property`, `parameter`, `call` or `try`. Swift's
+  `init` and `deinit` are kinds of their own, not functions.
 - **Parts** of those:
 
 | Part | Of |
@@ -79,7 +80,7 @@ Description is null
 
 ## Statements
 
-`if`, `when`, `switch`, `guard`, `loop`, `return`, `throw`, `break`, `continue` and `assignment` are things too.
+`if`, `when`, `switch`, `guard`, `loop`, `return`, `throw`, `break`, `continue`, `defer` and `assignment` are things too.
 Most have parts of their own:
 
 | Part | Of |
@@ -87,7 +88,7 @@ Most have parts of their own:
 | `condition` | `if`, `guard`, `when`, `switch`, a `while` loop, a Swift `for … where` or `catch` |
 | `branch` | `if`, `when`, `switch`. The last one can be `else`. A `guard` only has an `else` |
 | `subject` | what a `when` or `switch` looks at, or what a `for` loop goes through |
-| `body` | a loop, a Kotlin `try` or a Swift `do` |
+| `body` | a loop, a Kotlin `try`, or a Swift `do` or `defer` |
 | `catch`, `finally` | a Kotlin `try`. A Swift `do` has `catch` |
 | `value` | `return`, `throw` and `assignment` |
 | `target` | what an `assignment` changes. `a++` and `a += 1` are assignments too |
@@ -98,6 +99,17 @@ An `else if` isn't an `if` of its own. It adds a condition and a branch to the f
 
 In Swift, `try` and `await` are the words in front of code. `try!` is `forced` and `try?` is `optional`.
 
+What `if let user = load()`, `guard let` and `while let` declare is a `local` `property` in the `condition`:
+
+```
+Check has condition Bind
+Bind has property User
+User typed "User"
+```
+
+`if let user` declares one too, and what it evaluates to is the outer `user`. The names in patterns, such as `user` in
+`case .loaded(let user)`, aren't properties.
+
 An assignment is named after what it changes: `Change named "text"` finds `view.text = "a"`.
 
 These words help with statements:
@@ -106,7 +118,7 @@ These words help with statements:
 - `leaving`: a branch or body that ends with `return`, `throw`, `break` or `continue`.
 - `alone`: the only statement in its block, such as a call or an `if`.
 - `unused`: a call or `if` whose result nothing uses. In Swift this is only known in functions that return
-  nothing, because a result builder like SwiftUI's uses results that look unused.
+  nothing, including `init` and `didSet`, because a result builder like SwiftUI's uses results that look unused.
 
 This finds loops that only do something under a condition, which could be a `where` instead:
 

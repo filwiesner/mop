@@ -36,30 +36,32 @@ priv fn one_kind(word: str) -> u64 {
 priv fn holders(kind: str) -> u64 {
     match kind {
         "argument" => kinds(" call ")
-        "parameter" => kinds(" function class enum ")
+        "parameter" => kinds(" function init class enum ")
         "context" => kinds(" function property ")
         "enum-entry" => kinds(" enum ")
         "catch" => kinds(" try do ")
         "finally" => kinds(" try ")
-        "body" => kinds(" loop try do ")
+        "body" => kinds(" loop try do defer ")
         "target" => kinds(" assignment ")
         "value" => kinds(" assignment return throw ")
         "branch" => kinds(" if guard when switch ternary ")
         "condition" => kinds(" if guard when switch loop catch ternary ")
         "operand" => kinds(" operation ")
         "subject" => kinds(" when switch loop tag ")
-        "doc" => kinds("$TYPES extension enum-entry function parameter property ")
+        "doc" => kinds("$TYPES extension enum-entry function init deinit parameter property ")
         "tag" => kinds(" doc ")
         "input" => kinds(FORMS)
         "result" => kinds(" function$FORMS")
         "type" => kinds(" parameter property context catch operation type-parameter ")
         "type-argument" => kinds(" call extension$FORMS")
-        "type-parameter" => kinds("$TYPES function property ")
+        "type-parameter" => kinds("$TYPES function init property ")
         "receiver" => kinds(" function property call reference$FORMS")
         "default" => kinds(" parameter property ")
         "supertype" => kinds("$TYPES extension ")
-        "annotation" => kinds("$TYPES extension enum-entry function parameter property context catch type-parameter$FORMS")
+        "annotation" => kinds("$TYPES extension enum-entry function init deinit parameter property context catch type-parameter$FORMS")
         "lambda" => any_code()
+        // `if let a = b`
+        "property" => kinds("$TYPES extension condition ")
         // Members. What's local to a function is code inside it.
         _ => kinds("$TYPES extension ")
     }
@@ -68,7 +70,7 @@ priv fn holders(kind: str) -> u64 {
 /// What code can be in, at any depth.
 priv fn any_code() -> u64 {
     let flow = std.text.join([k.clone() for k in std.text.split_whitespace(KINDS) if is_flow(k)], " ")
-    kinds("$TYPES extension enum-entry function parameter property call macro argument lambda $flow ")
+    kinds("$TYPES extension enum-entry function init deinit parameter property call macro argument lambda $flow ")
 }
 
 /// What a word that isn't a kind can be said of.
@@ -78,10 +80,10 @@ priv fn word_kinds(word: str) -> u64 {
         "string" => kinds(VALUES)
         "number" => kinds(VALUES)
         "boolean" => kinds(VALUES)
-        "empty" => kinds(" tag function lambda catch branch body finally when switch ")
+        "empty" => kinds(" tag function init deinit lambda catch branch body finally when switch ")
         "else" => kinds(" branch ")
         "leaving" => kinds(" branch body catch finally ")
-        "alone" => kinds(" call reference if guard when switch loop do try await return throw break continue assignment operation ternary ")
+        "alone" => kinds(" call reference if guard when switch loop do defer try await return throw break continue assignment operation ternary ")
         "unused" => kinds(" call reference if when switch do try operation ternary ")
         "forced" => kinds(" try operation type ")
         "left" => kinds(" operand ")
@@ -94,7 +96,7 @@ priv fn word_kinds(word: str) -> u64 {
         "repeated" => kinds(" call ")
         "rethrows" => kinds(" catch ")
         "last" => any_kind()
-        _ => kinds("$TYPES extension enum-entry function parameter property ")
+        _ => kinds("$TYPES extension enum-entry function init deinit parameter property ")
     }
 }
 
@@ -136,7 +138,7 @@ priv fn sides(a: Atom) -> (u64, u64) {
                 (word_kinds(a.text), all)
             }
         }
-        .HasModifier => (kinds("$TYPES comment doc extension function parameter property type-parameter$FORMS"), all)
+        .HasModifier => (kinds("$TYPES comment doc extension function init deinit parameter property type-parameter$FORMS"), all)
         .Has => if a.hole != NONE { (any_kind(), all) } else { (holders(a.text), if a.text == "property" { kinds(" property parameter ") } else { one_kind(a.text) }) }
         .Encloses => if a.hole != NONE { (all, all) } else { (kinds("$TYPES extension enum-entry function parameter property call macro "), if a.text == "property" { kinds(" property parameter ") } else { one_kind(a.text) }) }
         .Written => (kinds(" comment doc tag reference operation ternary operand branch condition subject body finally target value try await return throw assignment call argument default receiver type type-argument type-parameter input result annotation supertype import "), all)

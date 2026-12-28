@@ -1,0 +1,622 @@
+namespace mop
+
+/// What a Swift token is. Words that are only sometimes keywords, such as `async`, are `Name`, and so is any word
+/// after a dot.
+@derive(Copy, Eq)
+pub enum S {
+    End
+    Name
+    /// Numbers, regexes, `nil`, `true` and `false`.
+    Literal
+    Quote
+    EndQuote
+    /// The `\(` in a string.
+    OpenHole
+    CloseHole
+    OpenParen
+    CloseParen
+    OpenBrace
+    CloseBrace
+    OpenBracket
+    CloseBracket
+    Comma
+    Semicolon
+    Colon
+    Dot
+    At
+    Hash
+    Backslash
+    Arrow
+    /// The characters of operators each are a token, because `>?` can end a type.
+    Less
+    Greater
+    Assign
+    Question
+    Bang
+    And
+    Sign
+    Import
+    Let
+    Var
+    Func
+    Class
+    Struct
+    Enum
+    Protocol
+    Extension
+    Init
+    Deinit
+    Subscript
+    TypeAlias
+    AssociatedType
+    If
+    Else
+    Guard
+    Switch
+    Case
+    Default
+    For
+    While
+    Repeat
+    Do
+    Catch
+    Defer
+    Return
+    Throw
+    Break
+    Continue
+    Fallthrough
+    Try
+    This
+    Super
+    Is
+    As
+    In
+    Where
+    Unknown
+}
+
+@derive(Copy)
+pub struct SwiftToken {
+    pub kind: S
+    pub start: u64
+    pub end: u64
+    /// Whether a line break comes before it.
+    pub newline: bool
+    /// Whether a line such as `#if DEBUG` comes before it.
+    pub is_apart: bool
+    /// For an opening bracket or quote, the index of the one that closes it. For part of an operator, the
+    /// index after all of it.
+    pub close: u64 = NONE
+}
+
+pub struct SwiftTokens {
+    pub all: Vec<SwiftToken>
+    /// Where a bracket or string is left open, or closed without being opened.
+    pub broken_at: Option<u64>
+    /// Where each comment starts and ends.
+    pub comments: Vec<(u64, u64)>
+}
+
+/// A string being read: whether it has three quotes, how many `#` are around it, and how many parentheses are open
+/// in its current `\()`.
+@derive(Copy)
+priv struct OpenSwiftString {
+    is_long: bool
+    hashes: u64
+    parens: u64
+}
+
+priv struct SwiftLexer {
+    src: str
+    at: u64 = 0
+    newline: bool = true
+    is_apart: bool = false
+    out: Vec<SwiftToken> = []
+    strings: Vec<OpenSwiftString> = []
+    open: Vec<u64> = []
+    broken_at: Option<u64> = .None
+    comments: Vec<(u64, u64)> = []
+}
+
+priv fn swift_keyword(word: str) -> S {
+    match word {
+        "import" => .Import
+        "let" => .Let
+        "var" => .Var
+        "func" => .Func
+        "class" => .Class
+        "struct" => .Struct
+        "enum" => .Enum
+        "protocol" => .Protocol
+        "extension" => .Extension
+        "init" => .Init
+        "deinit" => .Deinit
+        "subscript" => .Subscript
+        "typealias" => .TypeAlias
+        "associatedtype" => .AssociatedType
+        "if" => .If
+        "else" => .Else
+        "guard" => .Guard
+        "switch" => .Switch
+        "case" => .Case
+        "default" => .Default
+        "for" => .For
+        "while" => .While
+        "repeat" => .Repeat
+        "do" => .Do
+        "catch" => .Catch
+        "defer" => .Defer
+        "return" => .Return
+        "throw" => .Throw
+        "break" => .Break
+        "continue" => .Continue
+        "fallthrough" => .Fallthrough
+        "try" => .Try
+        "self" => .This
+        "super" => .Super
+        "is" => .Is
+        "as" => .As
+        "in" => .In
+        "where" => .Where
+        "nil" => .Literal
+        "true" => .Literal
+        "false" => .Literal
+        _ => .Name
+    }
+}
+
+pub fn swift_tokens(src: str) -> SwiftTokens {
+    let l = SwiftLexer { src: src.clone() }
+    l.at = mark_length(src)
+    if l.peek(0) == '#' && l.peek(1) == '!' {
+        l.skip_line()
+    }
+    while l.at < src.len() {
+        l.next_token()
+    }
+    if !l.open.is_empty() {
+        l.break_at(l.out[l.open[0]].start)
+    }
+    l.push(.End, 0)
+    SwiftTokens { all: std.mem.take(mut l.out), broken_at: l.broken_at, comments: std.mem.take(mut l.comments) }
+}
+
+/// The byte `n` places ahead, or 0 past the end.
+priv fn SwiftLexer.peek(l: SwiftLexer, n: u64) -> u8 {
+    if l.at + n < l.src.len() { l.src.byte(l.at + n) } else { 0 }
+}
+
+priv fn SwiftLexer.break_at(mut l: SwiftLexer, at: u64) {
+    if l.broken_at is .None {
+        l.broken_at = .Some(std.num.min(at, l.src.len()))
+    }
+}
+
+priv fn SwiftLexer.last(l: SwiftLexer) -> S {
+    if l.out.is_empty() { .End } else { l.out[l.out.len() - 1].kind }
+}
+
+priv fn closes_swift(kind: S) -> S {
+    match kind {
+        .EndQuote => .Quote
+        .CloseHole => .OpenHole
+        .CloseParen => .OpenParen
+        .CloseBrace => .OpenBrace
+        .CloseBracket => .OpenBracket
+        _ => .Unknown
+    }
+}
+
+/// Adds a token of `len` bytes, pairing it up if it opens or closes something.
+priv fn SwiftLexer.push(mut l: SwiftLexer, kind: S, len: u64) {
+    let i = l.out.len()
+    if closes_swift(kind) != .Unknown {
+        if !l.open.is_empty() && l.out[l.open[l.open.len() - 1]].kind == closes_swift(kind) {
+            l.out[l.open[l.open.len() - 1]].close = i
+            l.open.truncate(l.open.len() - 1)
+        } else {
+            l.break_at(l.at)
+        }
+    }
+    if kind is .Quote | .OpenHole | .OpenParen | .OpenBrace | .OpenBracket {
+        l.open.push(i)
+    }
+    l.out.push(SwiftToken { kind, start: l.at, end: l.at + len, newline: l.newline, is_apart: l.is_apart })
+    l.at += len
+    l.newline = false
+    l.is_apart = false
+}
+
+priv fn SwiftLexer.skip_line(mut l: SwiftLexer) {
+    while l.at < l.src.len() && l.src.byte(l.at) != '\n' {
+        l.at += 1
+    }
+}
+
+/// Block comments nest in Swift.
+priv fn SwiftLexer.skip_comment(mut l: SwiftLexer) {
+    let start = l.at
+    let depth: u64 = 0
+    while l.at < l.src.len() {
+        if l.peek(0) == '/' && l.peek(1) == '*' {
+            depth += 1
+            l.at += 2
+        } else if l.peek(0) == '*' && l.peek(1) == '/' {
+            depth -= 1
+            l.at += 2
+            if depth == 0 {
+                return
+            }
+        } else {
+            if l.peek(0) == '\n' {
+                l.newline = true
+            }
+            l.at += 1
+        }
+    }
+    l.break_at(start)
+}
+
+/// Whether a character that isn't ASCII, `n` bytes ahead, is part of an operator, such as `≠` or `•`.
+priv fn SwiftLexer.is_symbol(l: SwiftLexer, n: u64) -> bool {
+    let (c, second, third) = (l.peek(n), l.peek(n + 1), l.peek(n + 2))
+    if c == 0xC2 {
+        !(second is 0xA8 | 0xAA | 0xAD | 0xAF | 0xB5 | 0xB7 | 0xB8 | 0xB9 | 0xBA | 0xB2 | 0xB3 | 0xBC | 0xBD | 0xBE)
+    } else if c == 0xC3 {
+        second is 0x97 | 0xB7
+    } else if c == 0xE2 {
+        // Letters such as `ℝ`, and what holds emoji together.
+        let is_letter = second == 0x84 || second >= 0xB0 || (second == 0x80 && third >= 0x8B && third <= 0x8F) || (second == 0x81 && third >= 0xA0)
+        !is_letter
+    } else {
+        false
+    }
+}
+
+priv fn SwiftLexer.is_name_part(l: SwiftLexer, n: u64) -> bool {
+    let c = l.peek(n)
+    if c < 128 { std.text.is_ascii_alnum(c) || c == '_' || c == '$' } else { !l.is_symbol(n) }
+}
+
+priv fn SwiftLexer.push_name(mut l: SwiftLexer) {
+    let n: u64 = 0
+    if l.peek(0) == '`' {
+        n = 1
+        while l.peek(n) != '`' && l.peek(n) != '\n' && l.peek(n) != 0 {
+            n += 1
+        }
+        if l.peek(n) != '`' {
+            l.break_at(l.at)
+        }
+        l.push(.Name, std.num.min(n + 1, l.src.len() - l.at))
+        return
+    }
+    while l.is_name_part(n) {
+        n += width(l.peek(n))
+    }
+    n = std.num.min(n, l.src.len() - l.at)
+    let kind = if l.last() is .Dot | .Hash { S.Name } else { swift_keyword(l.src[l.at..l.at + n]) }
+    l.push(kind, n)
+}
+
+priv fn SwiftLexer.next_token(mut l: SwiftLexer) {
+    let c = l.peek(0)
+    let d = l.peek(1)
+    if c == '\n' {
+        l.newline = true
+        l.at += 1
+    } else if std.text.is_ascii_space(c) || c == 0 {
+        l.at += 1
+    } else if c == '/' && d == '/' {
+        let start = l.at
+        l.skip_line()
+        l.comments.push((start, l.at))
+    } else if c == '/' && d == '*' {
+        let start = l.at
+        l.skip_comment()
+        l.comments.push((start, l.at))
+    } else if std.text.is_ascii_digit(c) {
+        l.number()
+    } else if c == '`' || l.is_name_part(0) {
+        l.push_name()
+    } else if c == '"' {
+        l.open_string(0)
+    } else if c == '#' {
+        l.hash()
+    } else if c == '/' && l.regex() {
+        // It has been read.
+    } else if c == '<' && d == '#' {
+        l.placeholder()
+    } else if l.is_operator_start() {
+        l.operator()
+    } else {
+        l.punctuation(c)
+    }
+}
+
+priv fn SwiftLexer.number(mut l: SwiftLexer) {
+    let n: u64 = 0
+    // `a.0.1`
+    let is_index = l.last() == .Dot
+    let is_hex = l.peek(0) == '0' && l.peek(1) is 'x' | 'b' | 'o'
+    let seen_dot = is_index
+    loop {
+        let c = l.peek(n)
+        let is_power = c is '+' | '-' && n > 0 && (if is_hex { l.peek(n - 1) is 'p' | 'P' } else { l.peek(n - 1) is 'e' | 'E' })
+        if c == '.' && !seen_dot && std.text.is_ascii_digit(l.peek(n + 1)) {
+            seen_dot = true
+        } else if !std.text.is_ascii_alnum(c) && c != '_' && !(is_power && std.text.is_ascii_digit(l.peek(n + 1))) {
+            break
+        }
+        n += 1
+    }
+    l.push(.Literal, n)
+}
+
+/// Reads what starts with `#`: a string such as `#"a"#`, a regex, a line such as `#if DEBUG`, or just the `#`.
+priv fn SwiftLexer.hash(mut l: SwiftLexer) {
+    let hashes: u64 = 0
+    while l.peek(hashes) == '#' {
+        hashes += 1
+    }
+    let c = l.peek(hashes)
+    if c == '"' {
+        l.open_string(hashes)
+        return
+    }
+    if c == '/' {
+        l.long_regex(hashes)
+        return
+    }
+    let n: u64 = 1
+    while std.text.is_ascii_alnum(l.peek(n)) || l.peek(n) == '_' {
+        n += 1
+    }
+    let word = l.src[l.at + 1..l.at + n].clone()
+    if word is "if" | "elseif" | "else" | "endif" | "sourceLocation" {
+        // All of the code in these is read. It has to be complete in each of them.
+        l.at += n
+        if word is "if" | "elseif" | "sourceLocation" {
+            l.skip_condition()
+        }
+        l.newline = true
+        l.is_apart = true
+        return
+    }
+    l.push(.Hash, 1)
+}
+
+/// Skips the condition after `#if`, which goes on after `&&` and `||`.
+priv fn SwiftLexer.skip_condition(mut l: SwiftLexer) {
+    loop {
+        let start = l.at
+        while l.at < l.src.len() && l.peek(0) != '\n' && !(l.peek(0) == '/' && l.peek(1) is '/' | '*') {
+            l.at += 1
+        }
+        let line = l.src[start..l.at].trim()
+        let next = l.src[l.at..std.num.min(l.src.len(), l.src.floor_char_boundary(std.num.min(l.src.len(), l.at + 200)))].trim()
+        let goes_on = line.ends_with("&&") || line.ends_with("||") || next.starts_with("&&") || next.starts_with("||")
+        if l.peek(0) != '\n' || !goes_on {
+            return
+        }
+        l.at += 1
+    }
+}
+
+/// `<#Text#>`, which Xcode leaves for code that's still to be written.
+priv fn SwiftLexer.placeholder(mut l: SwiftLexer) {
+    let n: u64 = 2
+    while l.peek(n) != 0 && l.peek(n) != '\n' && !(l.peek(n) == '#' && l.peek(n + 1) == '>') {
+        n += 1
+    }
+    if l.peek(n) == '#' { l.push(.Name, n + 2) } else { l.operator() }
+}
+
+// Strings and regexes
+
+priv fn SwiftLexer.has_hashes(l: SwiftLexer, n: u64, hashes: u64) -> bool {
+    for i in 0..hashes {
+        if l.peek(n + i) != '#' {
+            return false
+        }
+    }
+    true
+}
+
+priv fn SwiftLexer.open_string(mut l: SwiftLexer, hashes: u64) {
+    let is_long = l.peek(hashes + 1) == '"' && l.peek(hashes + 2) == '"'
+    if is_long && hashes > 0 {
+        // `#"""#` is a quote. Long ones start on the next line.
+        let n = hashes + 3
+        while l.peek(n) is ' ' | '\t' | '\r' {
+            n += 1
+        }
+        is_long = l.peek(n) == '\n'
+    }
+    l.push(.Quote, hashes + if is_long { 3u64 } else { 1u64 })
+    l.strings.push(OpenSwiftString { is_long, hashes, parens: 0 })
+    l.string_text()
+}
+
+/// Reads string contents up to the closing quote or the next `\(`.
+priv fn SwiftLexer.string_text(mut l: SwiftLexer) {
+    let s = l.strings[l.strings.len() - 1]
+    let quotes: u64 = if s.is_long { 3 } else { 1 }
+    loop {
+        let c = l.peek(0)
+        if l.at >= l.src.len() || (c == '\n' && !s.is_long) {
+            l.break_at(l.at)
+            l.end_string(0)
+            return
+        }
+        if c == '\\' && l.has_hashes(1, s.hashes) {
+            if l.peek(1 + s.hashes) == '(' {
+                l.push(.OpenHole, 2 + s.hashes)
+                return
+            }
+            // A line can end in one, also when it's `\r\n`.
+            l.at += 2 + s.hashes
+        } else if c == '"' && (!s.is_long || (l.peek(1) == '"' && l.peek(2) == '"')) && l.has_hashes(quotes, s.hashes) {
+            l.end_string(quotes + s.hashes)
+            return
+        } else {
+            l.at += 1
+        }
+    }
+}
+
+priv fn SwiftLexer.end_string(mut l: SwiftLexer, len: u64) {
+    l.at = std.num.min(l.at, l.src.len())
+    l.newline = false
+    l.push(.EndQuote, len)
+    l.strings.truncate(l.strings.len() - 1)
+}
+
+/// Reads `/a+/` if this is one, and not a division or an operator such as `/Action.tapped`.
+priv fn SwiftLexer.regex(mut l: SwiftLexer) -> bool {
+    let is_after_value = !l.out.is_empty() && !l.newline && l.last() is .Name | .Literal | .EndQuote | .CloseParen | .CloseBracket | .CloseBrace | .This | .Super
+    let is_glued = !l.out.is_empty() && l.out[l.out.len() - 1].end == l.at && !(l.last() is .OpenParen | .OpenBracket | .OpenBrace | .OpenHole | .Comma | .Colon | .Semicolon)
+    if is_after_value || is_glued || l.peek(1) is ' ' | '\t' | '\n' | '=' {
+        return false
+    }
+    let n: u64 = 1
+    let parens: u64 = 0
+    let is_set = false
+    loop {
+        let c = l.peek(n)
+        if c is '\n' | 0 {
+            return false
+        }
+        if c == '\\' {
+            n += 2
+            continue
+        }
+        if c == '/' {
+            break
+        }
+        if c == '[' {
+            is_set = true
+        } else if c == ']' {
+            is_set = false
+        } else if c == '(' && !is_set {
+            parens += 1
+        } else if c == ')' && !is_set {
+            if parens == 0 {
+                return false
+            }
+            parens -= 1
+        }
+        n += 1
+    }
+    if l.peek(n - 1) is ' ' | '\t' || parens > 0 {
+        return false
+    }
+    l.push(.Literal, n + 1)
+    true
+}
+
+/// Reads `#/ a+ /#`, which can go over several lines.
+priv fn SwiftLexer.long_regex(mut l: SwiftLexer, hashes: u64) {
+    let n = hashes + 1
+    while l.at + n < l.src.len() && !(l.peek(n) == '/' && l.has_hashes(n + 1, hashes)) {
+        n += if l.peek(n) == '\\' { 2 } else { 1 }
+    }
+    if l.at + n >= l.src.len() {
+        l.break_at(l.at)
+        l.push(.Unknown, hashes)
+        return
+    }
+    l.push(.Literal, n + 1 + hashes)
+}
+
+// Operators and punctuation
+
+priv fn is_operator_character(c: u8) -> bool {
+    c is '/' | '=' | '-' | '+' | '!' | '*' | '%' | '<' | '>' | '&' | '|' | '^' | '~' | '?'
+}
+
+priv fn SwiftLexer.is_operator_start(l: SwiftLexer) -> bool {
+    let c = l.peek(0)
+    is_operator_character(c) || (c == '.' && (l.peek(1) == '.' || (is_operator_character(l.peek(1)) && !(l.peek(1) is '!' | '?')))) || (c >= 128 && l.is_symbol(0))
+}
+
+/// Reads all of an operator, as a token for each character.
+priv fn SwiftLexer.operator(mut l: SwiftLexer) {
+    let c = l.peek(0)
+    let is_glued = !l.out.is_empty() && l.out[l.out.len() - 1].end == l.at && !(l.last() is .OpenParen | .OpenBracket | .OpenBrace | .OpenHole | .Comma | .Colon | .Semicolon)
+    if is_glued && c is '!' | '?' {
+        // `a!` and `a?` go before everything else.
+        l.push(if c == '!' { S.Bang } else { S.Question }, 1)
+        l.out[l.out.len() - 1].close = l.out.len()
+        return
+    }
+    let has_dots = c == '.'
+    let n: u64 = 0
+    loop {
+        let d = l.peek(n)
+        let is_comment = n > 0 && d == '/' && l.peek(n + 1) is '/' | '*'
+        if is_comment || !(is_operator_character(d) || (d == '.' && has_dots) || (d >= 128 && l.is_symbol(n))) {
+            break
+        }
+        n += width(d)
+    }
+    n = std.num.min(n, l.src.len() - l.at)
+    if n == 2 && l.peek(0) == '-' && l.peek(1) == '>' {
+        l.push(.Arrow, 2)
+        return
+    }
+    let first = l.out.len()
+    let end = l.at + n
+    while l.at < end {
+        let d = l.peek(0)
+        let kind: S = match d {
+            '<' => .Less
+            '>' => .Greater
+            '=' => .Assign
+            '?' => .Question
+            '!' => .Bang
+            '&' => .And
+            _ => .Sign
+        }
+        l.push(kind, std.num.min(width(d), end - l.at))
+    }
+    let after = l.out.len()
+    for i in first..after {
+        l.out[i].close = after
+    }
+}
+
+priv fn SwiftLexer.punctuation(mut l: SwiftLexer, c: u8) {
+    if c is '(' | ')' && !l.strings.is_empty() {
+        let last = l.strings.len() - 1
+        if c == '(' {
+            l.strings[last].parens += 1
+        } else if l.strings[last].parens > 0 {
+            l.strings[last].parens -= 1
+        } else {
+            l.push(.CloseHole, 1)
+            l.string_text()
+            return
+        }
+    }
+    let kind: S = match c {
+        '(' => .OpenParen
+        ')' => .CloseParen
+        '{' => .OpenBrace
+        '}' => .CloseBrace
+        '[' => .OpenBracket
+        ']' => .CloseBracket
+        ',' => .Comma
+        ';' => .Semicolon
+        ':' => .Colon
+        '.' => .Dot
+        '@' => .At
+        '\\' => .Backslash
+        _ => .Unknown
+    }
+    if kind == .Unknown {
+        l.break_at(l.at)
+    }
+    l.push(kind, std.num.min(width(c), l.src.len() - l.at))
+}
