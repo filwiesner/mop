@@ -164,7 +164,7 @@ fn marks_of_kinds(flow: bool) -> Marks {
 /// Whether code can be said to be in this: a function, type, macro or property. Local properties and
 /// parameters don't count, only what they're in.
 pub fn Draft.is_owner(e: Draft) -> bool {
-    e.kind is "function" | "init" | "deinit" | "macro" | "extension" || TYPES.contains(" ${e.kind} ") || (e.kind == "property" && !e.words.contains("local"))
+    e.kind is "function" | "init" | "deinit" | "constructor" | "macro" | "extension" || TYPES.contains(" ${e.kind} ") || (e.kind == "property" && !e.words.contains("local"))
 }
 
 /// Adds a type and everything in it.
@@ -322,7 +322,7 @@ pub fn literal_words(code: str) -> Vec<str> {
         ["boolean"]
     } else if is_number(c) {
         ["number"]
-    } else if !c.is_empty() && string_end(c, 0, 50) == c.len() {
+    } else if !c.is_empty() && string_end(c, if c.starts_with("$$$$\"") { 2 } else { 0 }, 50) == c.len() {
         ["string"]
     } else {
         []

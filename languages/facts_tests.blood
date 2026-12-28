@@ -832,9 +832,36 @@ test "comments are in the code around them" {
     }
 }
 
+test "init blocks and constructors in Kotlin" {
+    let f = kotlin("class A(val b: B) {\n  init { c() }\n  @D internal constructor(e: E = F) : this(g()) { val h = e }\n  constructor() : super()\n  init { }\n}")
+    assert outline(f) == "class A top-level\n  parameter b: B property\n  init init\n    call c\n  constructor constructor @D internal\n    parameter e: E = F\n    call g\n    property h local\n  constructor constructor\n  init init empty\n"
+}
+
+test "an annotation on its own line isn't in the statement after it" {
+    let f = kotlin("fun a() {\n  @B(\"c\")\n  d as E\n  @F\n  g()\n}")
+    assert f.error_at is .None
+    for e in f.entities {
+        if e.kind is "operation" | "call" {
+            assert f.src[e.at..].starts_with(if e.kind == "call" { "g()" } else { "d as E" }) && e.words.contains("unused")
+        }
+    }
+    assert kotlin("fun a() { this::b.c = d }").entities.any({ e => e.kind == "assignment" && e.name == "c" })
+    assert literal_words("$$$$\"a $$b\"") == ["string"]
+}
+
+test "indented examples in Kotlin documentation have no tags" {
+    let f = kotlin("/**\n * A\n *\n *     @B\n *\n *     @C fun d()\n * @see e\n *     @param f\n */\nfun g() { }")
+    assert [e.name.clone() for e in f.entities if e.kind == "tag"] == ["see", "param"]
+}
+
+test "a return in an object doesn't leave the branch around it" {
+    let f = kotlin("fun a() = if (b) object : C { fun d() { return } } else object : C { init { return } }")
+    assert !f.arms.any({ a => a.leaves })
+}
+
 test "documentation in Kotlin" {
     let f = kotlin("/** A **/\n@B\nclass C(\n  /** D */ val e: F,\n) {\n  /** G */\n  constructor() : this(1)\n  @H\n  /** I */\n  fun j() { }\n}\n/**\n * K\n * @param l M\n *   n\n * ```\n * @O\n * ```\n * @param[p]\n * @see q\n * @return r\n */\n// s\nfun t() { }")
-    assert notes(f) == "/** [e]: D\n/** [C]: I\n/** [C]: A\n// []: s\n/** [t]: K|@param l M|  n|```|@O|```|@param[p]|@see q|@return r\ntag param [doc]: @param l M|  n|```|@O|```\nsubject l [param]\ntag param empty [doc]: @param[p]\nsubject p [param]\ntag see [doc]: @see q\nsubject q [see]\ntag return [doc]: @return r"
+    assert notes(f) == "/** [e]: D\n/** [constructor]: G\n/** [C]: I\n/** [C]: A\n// []: s\n/** [t]: K|@param l M|  n|```|@O|```|@param[p]|@see q|@return r\ntag param [doc]: @param l M|  n|```|@O|```\nsubject l [param]\ntag param empty [doc]: @param[p]\nsubject p [param]\ntag see [doc]: @see q\nsubject q [see]\ntag return [doc]: @return r"
 }
 
 test "comments between case and its pattern don't end it" {

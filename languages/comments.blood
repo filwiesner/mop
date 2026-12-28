@@ -182,6 +182,9 @@ priv fn Reading.doc_tags(f: Reading, from: u64, to: u64) -> Vec<DocTag> {
     let end = if f.src[from..to].ends_with("*/") { to - 2 } else { to }
     let is_open = false
     let is_code = false
+    // Markdown also has code without quotes: further to the right, after an empty line.
+    let is_indented = false
+    let was_empty = false
     // How far in Swift's `- Parameters:` is, whose items are parameters.
     let list = NONE
     let at = from
@@ -202,8 +205,12 @@ priv fn Reading.doc_tags(f: Reading, from: u64, to: u64) -> Vec<DocTag> {
         if line.starts_with("```") {
             is_code = !is_code
         }
+        if !line.is_empty() {
+            is_indented = f.lang == .Kotlin && indent >= 4 && (is_indented || was_empty)
+        }
+        was_empty = line.is_empty()
         let found: Option<DocTag> = .None
-        if is_code {
+        if is_code || is_indented {
         } else if f.lang == .Kotlin {
             found = f.kotlin_tag(line, start)
         } else if line.starts_with("- ") {
