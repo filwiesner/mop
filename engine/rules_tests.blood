@@ -33,6 +33,9 @@ test "Kotlin that rules leave alone" {
     provide { std.sys.Host } {
         let p = compile("rules", [])?
         let cases: Vec<(str, str)> = [
+            ("kotlin.strict.no-empty-catch", "fun a() { try { save() } catch (_: IOException) { } }")
+            ("kotlin.strict.no-empty-catch", "fun a() { try { close() } catch (alreadyClosed: IOException) { } }")
+            ("kotlin.strict.no-empty-catch", "fun a() { try { save() } catch (e: IOException) { /* only a cache */ } }")
             ("compose.one-layout", """
             @Composable
             fun Stops() {

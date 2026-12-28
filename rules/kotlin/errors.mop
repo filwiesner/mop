@@ -1,0 +1,49 @@
+# Errors.
+
+rule kotlin.strict.no-empty-catch {
+  filed 2026-12-28
+  optional
+  reason "When this fails, nobody finds out. Handle the exception or log it. When it really doesn't matter, say why in a comment."
+  source "https://detekt.dev/docs/rules/empty-blocks#emptycatchblock"
+
+  when kotlin {
+    Catch is catch
+    Catch is empty
+    # Other names say that it's on purpose, such as `_`, `ignored` or `alreadyClosed`
+    Catch named /^(e|ex|exc|exception|t|th|throwable|err|error|cause)$/
+    not Catch contains comment Why
+    not file path /(^|\/)[Tt]ests?|Tests?\b|[Mm]ock/
+  }
+  warning at Catch "this ignores the exception; handle it, or say in a comment why it's fine"
+
+  kotlin {
+    bad """
+      fun save(user: User) {
+          try {
+              store.save(user)
+          } catch (e: IOException) {
+          }
+      }
+    """
+
+    good """
+      fun save(user: User) {
+          try {
+              store.save(user)
+          } catch (e: IOException) {
+              logger.error("Couldn't save the user", e)
+          }
+      }
+    """
+
+    good """
+      fun save(user: User) {
+          try {
+              store.save(user)
+          } catch (e: IOException) {
+              // Saved again with the next change
+          }
+      }
+    """
+  }
+}
