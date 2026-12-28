@@ -18,6 +18,18 @@ This is a prototype, written in [Blood](https://github.com/anomalyco/blood).
 
 ## Install
 
+Paste this to your coding agent, in the root of your project:
+
+```
+Set up mop in this project. Read https://raw.githubusercontent.com/filwiesner/mop/main/docs/install.md
+and follow it.
+```
+
+It asks what you want first. Then it installs `mop` and a [skill](skills/mop-code-guidelines/SKILL.md) for writing rules,
+and sets up `AGENTS.md` and a Git hook. It doesn't touch your code. You can [read what it's told](docs/install.md) first.
+
+### By hand
+
 On a Mac with Apple silicon and macOS 15 or newer:
 
 ```sh

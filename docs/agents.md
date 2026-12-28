@@ -1,13 +1,20 @@
 # Setting up agents
 
-This works for any agent, and for people. Put this in the project's `AGENTS.md`, which Codex, OpenCode
-and most others read:
+An agent can do all of this for you: paste [these lines](install.md) to it. By hand, put this in the project's
+`AGENTS.md`, which Codex, OpenCode and most others read:
 
 ```
+## Code guidelines
+
 Before you finish, run `mop check . --changed` and fix what it reports. If a finding is wrong for this
 code, don't work around it: add it with `mop ignore`, with the reason, and mention it in your summary.
-Never skip the pre-commit hook. If `mop` isn't installed, skip the check and say so in your summary.
+Don't skip the pre-commit hook unless a person agrees. If `mop` isn't installed, skip the check and say
+so in your summary. To add or change one of our code guidelines, use the `mop-code-guidelines` skill, if
+you have it.
 ```
+
+Claude Code only reads `AGENTS.md` when there's no `CLAUDE.md`. If you have both, add a line with `@AGENTS.md` to
+`CLAUDE.md`.
 
 Agents can forget that, so add a Git hook too. Git doesn't share hooks, so everyone runs this once in their copy
 of the project:
@@ -24,3 +31,13 @@ Worktrees share the hook, and it needs nothing from the branch except `.mop/conf
 
 Some agents run in a sandbox where `mop` can't fetch rules or save them. It then uses the copy it already
 has and says so. Run `mop update` once outside the sandbox to get one.
+
+## The skill
+
+[`mop-code-guidelines`](../skills/mop-code-guidelines/SKILL.md) teaches agents to handle findings and to write rules.
+With it, "write a rule for this" is enough. Copy its folder to `~/.agents/skills`, where Codex, OpenCode and many others
+look, or to `~/.claude/skills` for Claude Code. If you have Node.js, this does it for the agents you choose:
+
+```sh
+npx skills add filwiesner/mop -g
+```
