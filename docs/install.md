@@ -49,6 +49,14 @@ Otherwise ask all of this in one message, with what you'd suggest, and wait for 
    - `compose.style`, a matter of taste: composables that only run an effect are called `…Effect`.
    - `kotlin.style`, a matter of taste: `a to b` instead of `Pair(a, b)`, sealed interfaces instead of sealed classes
      without state, and explicit backing fields from Kotlin 2.4 on.
+   - `swift.style`, a matter of taste: `if let user` instead of `if let user = user`.
+   - `swiftui.style`, a matter of taste: `foregroundStyle` instead of the deprecated `foregroundColor`. Older projects
+     can have hundreds of those.
+   - `swift.no-empty-catch`: a `catch` does something with the error, or a comment says why not.
+   - `swiftui.observable`: `@Observable` instead of `ObservableObject`, from iOS 17 on.
+   - `swiftui.no-index-as-id`: lists use the ids of their items, not their positions.
+   - `swiftui.task-over-on-appear`: `.task` instead of a `Task` in `onAppear`, so that it's cancelled with the view.
+   - `swiftui.no-cancel-as-error`: people don't see an error when SwiftUI cancels a task.
 5. **Should `mop` stop commits** that add errors or warnings? It's a Git hook that only looks at changed code.
 
 ## 3. Install the program and the skill
