@@ -1,0 +1,2354 @@
+namespace mop
+
+/// Reads Kotlin straight into entities. It follows the official parser on where declarations,
+/// calls and statements begin and end, and ignores what rules can't see, such as precedence.
+/// `languages/kotlin/compare/run.sh` checks the two against each other.
+pub struct KotlinParser {
+    file: Reading
+    tokens: Vec<KotlinToken>
+    at: u64
+    /// Inside parentheses, line breaks don't end anything.
+    flat: bool = false
+    /// In `class A : B by c { }` the braces belong to the class, not to `c`.
+    no_lambda: bool = false
+    /// The function a plain `return` leaves, or `NONE` when it isn't an entity.
+    returns_from: u64 = NONE
+    /// Brackets don't pair up, so declarations at the start of a line are trusted over braces.
+    unbalanced: bool
+    /// The branch being read has returned or thrown.
+    leaves: bool = false
+    /// How many `throw`s there were so far.
+    throws: u64 = 0
+    /// The `(` of the last declaration's `context(..)`, or `NONE`.
+    context: u64 = NONE
+    /// The block that was read last had nothing in it.
+    was_empty: bool = false
+    /// It ended by returning, throwing, or going on with or out of a loop.
+    was_leaving: bool = false
+    /// The `if` whose `else if` comes next, or `NONE`.
+    chain: u64 = NONE
+    /// The last statement of the block that was read last, or `NONE` when no entity stands for it.
+    tail: u64 = NONE
+    /// The same for every branch, `catch` and body of a `try`.
+    tails: Map<u64, u64> = Map.new()
+    depth: u64 = 0
+    troubles: u64 = 0
+}
+
+/// Deeper nesting than this is reported instead of risking the stack.
+const MAX_DEPTH: u64 = 500
+
+pub fn read_kotlin(path: str, move src: str, snippet: bool) -> Reading {
+    let t = kotlin_tokens(src)
+    let p = KotlinParser {
+        file: Reading { path: path.clone(), lang: .Kotlin, snippet, src, error_at: t.broken_at }
+        tokens: std.mem.take(mut t.all)
+        at: 0
+        unbalanced: t.broken_at is .Some(_)
+    }
+    for (from, to) in t.comments {
+        p.file.add_comment(from, to)
+    }
+    p.header()
+    while p.kind() != .End {
+        p.statements(NONE)
+        p.drop(p.tail)
+        if p.kind() != .End {
+            p.trouble()
+            p.at += 1
+        }
+    }
+    p.file.place_comments()
+    std.mem.replace(mut p.file, Reading { path: "", lang: .Kotlin })
+}
+
+// Tokens
+
+priv fn KotlinParser.kind(p: KotlinParser) -> K {
+    p.tokens[p.at].kind
+}
+
+/// The kind `n` tokens ahead.
+priv fn KotlinParser.ahead(p: KotlinParser, n: u64) -> K {
+    p.tokens[std.num.min(p.at + n, p.tokens.len() - 1)].kind
+}
+
+priv fn KotlinParser.advance(mut p: KotlinParser) {
+    p.skip(1)
+}
+
+/// Moves `n` tokens on, stopping at the end of the file.
+priv fn KotlinParser.skip(mut p: KotlinParser, n: u64) {
+    p.at = std.num.min(p.at + n, p.tokens.len() - 1)
+}
+
+/// A token's text, without the backticks around a quoted name.
+priv fn KotlinParser.text(p: KotlinParser, i: u64) -> str {
+    let t = p.tokens[i]
+    if t.kind == .Name && p.file.src.byte(t.start) == '`' && t.end - t.start >= 2 {
+        return p.file.src[t.start + 1..t.end - 1].clone()
+    }
+    p.file.src[t.start..t.end].clone()
+}
+
+priv fn KotlinParser.is_name(p: KotlinParser, word: str) -> bool {
+    p.kind() == .Name && p.text(p.at) == word
+}
+
+/// Whether token `i` touches the one before it.
+priv fn KotlinParser.is_glued(p: KotlinParser, i: u64) -> bool {
+    i > 0 && i < p.tokens.len() && p.tokens[i].start == p.tokens[i - 1].end
+}
+
+priv fn KotlinParser.at_newline(p: KotlinParser) -> bool {
+    !p.flat && p.tokens[p.at].newline
+}
+
+/// Records the first place that didn't make sense. A file with more trouble than tokens
+/// has the parser going in circles, so it gives up on the rest.
+priv fn KotlinParser.trouble(mut p: KotlinParser) {
+    p.troubles += 1
+    if p.troubles > 100 + 4 * p.tokens.len() {
+        p.at = p.tokens.len() - 1
+    }
+    if p.file.error_at is .None {
+        p.file.error_at = .Some(p.tokens[p.at].start)
+    }
+}
+
+priv fn KotlinParser.expect(mut p: KotlinParser, kind: K) {
+    if p.kind() == kind {
+        p.advance()
+    } else {
+        p.trouble()
+    }
+}
+
+/// Moves past a bracketed group without reading it.
+priv fn KotlinParser.skip_group(mut p: KotlinParser) {
+    let close = p.tokens[p.at].close
+    if close == NONE {
+        p.trouble()
+        p.advance()
+    } else {
+        p.at = close
+        p.advance()
+    }
+}
+
+/// The index after the group opening at `i`, or `NONE` if it never closes.
+priv fn KotlinParser.after_group(p: KotlinParser, i: u64) -> u64 {
+    if p.tokens[i].close == NONE { NONE } else { p.tokens[i].close + 1 }
+}
+
+/// Whether a broken file has run on into the next top-level declaration.
+priv fn KotlinParser.is_lost(p: KotlinParser) -> bool {
+    if !p.unbalanced || !p.tokens[p.at].newline {
+        return false
+    }
+    let start = p.tokens[p.at].start
+    if start > 0 && p.file.src.byte(start - 1) != '\n' {
+        return false
+    }
+    starts_declaration(p.kind()) || p.kind() == .At || (p.kind() == .Name && is_modifier(p.text(p.at)))
+}
+
+priv fn KotlinParser.is_over(p: KotlinParser) -> bool {
+    p.kind() == .End || p.is_lost()
+}
+
+priv fn starts_declaration(k: K) -> bool {
+    k is .Fun | .Val | .Var | .Class | .Interface | .Object | .TypeAlias
+}
+
+const MODIFIERS: str = " public private protected internal enum sealed annotation data inner tailrec operator inline infix external suspend override abstract final open const lateinit vararg noinline crossinline reified expect actual companion value "
+
+priv fn is_modifier(word: str) -> bool {
+    MODIFIERS.contains(" $word ")
+}
+
+/// Whether there are only names between this one and a keyword that declares something, so they have to be
+/// modifiers, even if mop doesn't know them. In `a to object : B { }` they aren't.
+priv fn KotlinParser.leads_to_declaration(p: KotlinParser) -> bool {
+    let k = p.at
+    while p.tokens[k].kind == .Name && (k == p.at || !p.tokens[k].newline) {
+        k += 1
+    }
+    k > p.at && !p.tokens[k].newline && (p.tokens[k].kind is .Val | .Var | .Class | .Interface | .TypeAlias || (p.tokens[k].kind == .Fun && p.tokens[k + 1].kind == .Name))
+}
+
+// Files
+
+priv fn KotlinParser.header(mut p: KotlinParser) {
+    while p.kind() == .At && p.ahead(1) == .Name && p.text(p.at + 1) == "file" && p.ahead(2) == .Colon {
+        let ignored: Vec<str> = []
+        p.annotation(mut ignored)
+    }
+    if p.kind() == .Package {
+        p.advance()
+        p.file.package = p.dotted_name()
+    }
+    loop {
+        while p.kind() == .Semicolon {
+            p.advance()
+        }
+        if !p.is_name("import") {
+            break
+        }
+        p.advance()
+        let e = p.entity("import", NONE)
+        let path = p.dotted_name()
+        let name = last_segment(path)
+        e.name = path.clone()
+        if p.kind() == .Dot && p.ahead(1) == .Star {
+            p.skip(2)
+            name = ""
+            e.name.push(".*")
+        } else if p.kind() == .As {
+            p.advance()
+            name = p.text(p.at)
+            p.expect(.Name)
+        }
+        p.file.imports.push(Import { path, name })
+        let me = p.open(move e)
+        p.close(me)
+    }
+}
+
+priv fn KotlinParser.dotted_name(mut p: KotlinParser) -> str {
+    let out = p.text(p.at)
+    p.expect(.Name)
+    while p.kind() == .Dot && p.ahead(1) == .Name {
+        out.push(".${p.text(p.at + 1)}")
+        p.skip(2)
+    }
+    out
+}
+
+// Entities
+
+priv fn KotlinParser.entity(p: KotlinParser, kind: str, parent: u64) -> Draft {
+    Draft { kind: kind.clone(), name: "", at: p.tokens[p.at].start, node: p.at, parent }
+}
+
+priv fn KotlinParser.open(mut p: KotlinParser, move e: Draft) -> u64 {
+    p.file.enter(move e)
+}
+
+priv fn KotlinParser.close(mut p: KotlinParser, e: u64) {
+    p.file.entities[e].end = if p.at == 0 { 0 } else { p.tokens[p.at - 1].end }
+    p.file.leave(e)
+}
+
+/// Takes the name at the current token.
+priv fn KotlinParser.name(mut p: KotlinParser, mut e: Draft) {
+    e.name = p.text(p.at)
+    e.at = p.tokens[p.at].start
+    p.expect(.Name)
+}
+
+/// Adds the scope every declaration has. Members of `object : A { }` aren't local,
+/// although the entity around them can be a function.
+priv fn KotlinParser.finish_words(p: KotlinParser, parent: u64, is_member: bool, mut e: Draft) {
+    if parent == NONE {
+        e.words.push("top-level")
+    } else if !is_member {
+        e.words.push("local")
+    }
+}
+
+// Annotations, modifiers and types
+
+/// Reads `@Name(args)`, `@get:Name` or `@[A B]`, keeping only the names.
+priv fn KotlinParser.annotation(mut p: KotlinParser, mut out: Vec<str>) {
+    p.expect(.At)
+    if p.kind() == .Name && p.ahead(1) == .Colon {
+        p.skip(2)
+    }
+    if p.kind() == .OpenBracket {
+        p.advance()
+        while p.kind() == .Name {
+            p.annotation_name(mut out)
+        }
+        p.expect(.CloseBracket)
+    } else {
+        p.annotation_name(mut out)
+    }
+}
+
+priv fn KotlinParser.annotation_name(mut p: KotlinParser, mut out: Vec<str>) {
+    out.push(p.dotted_name())
+    if p.kind() == .Less && p.type_arguments_end(p.at) != NONE {
+        p.at = p.type_arguments_end(p.at)
+    }
+    if p.kind() == .OpenParen && p.is_glued(p.at) {
+        p.skip_group()
+    }
+}
+
+/// Reads annotations and modifiers. A caller that finds no declaration after them goes back.
+priv fn KotlinParser.modifiers(mut p: KotlinParser, mut e: Draft) {
+    loop {
+        if p.kind() == .At && p.ahead(1) is .Name | .OpenBracket {
+            p.annotation(mut e.annotations)
+        } else if p.kind() == .Fun && p.ahead(1) == .Interface {
+            e.modifiers.push("fun")
+            p.advance()
+        } else if p.is_name("context") && p.ahead(1) == .OpenParen {
+            p.advance()
+            p.context = p.at
+            p.skip_group()
+        } else if p.kind() == .Name && ((is_modifier(p.text(p.at)) && (p.ahead(1) is .Name | .At || starts_declaration(p.ahead(1)))) || p.leads_to_declaration()) {
+            e.modifiers.push(p.text(p.at))
+            p.advance()
+        } else {
+            break
+        }
+    }
+}
+
+/// The index after the annotation at `i`, with its arguments.
+priv fn KotlinParser.after_annotation(p: KotlinParser, i: u64) -> u64 {
+    let k = i + 1
+    if p.tokens[k].kind == .OpenBracket && p.after_group(k) != NONE {
+        return p.after_group(k)
+    }
+    while p.tokens[k].kind == .Name {
+        k += 1
+        if !(p.tokens[k].kind is .Dot | .Colon) || p.tokens[k + 1].kind != .Name {
+            break
+        }
+        k += 1
+    }
+    if p.tokens[k].kind == .OpenParen && p.is_glued(k) && p.after_group(k) != NONE { p.after_group(k) } else { k }
+}
+
+/// Finds the end of `<...>` at `i`, or `NONE` when this can only be a comparison.
+priv fn KotlinParser.type_arguments_end(p: KotlinParser, i: u64) -> u64 {
+    let depth: u64 = 0
+    let parens: u64 = 0
+    let k = i
+    while k < p.tokens.len() {
+        let kind = p.tokens[k].kind
+        if kind == .Less {
+            depth += 1
+        } else if kind == .Greater {
+            depth -= 1
+            if depth == 0 {
+                return k + 1
+            }
+        } else if kind == .Name {
+            // Two names in a row only happen after `out` or `suspend`.
+            if p.tokens[k + 1].kind == .Name && p.text(k) != "out" && p.text(k) != "suspend" {
+                return NONE
+            }
+        } else if kind == .At {
+            k = p.after_annotation(k)
+            continue
+        } else if kind == .OpenParen {
+            parens += 1
+        } else if kind == .CloseParen && parens > 0 {
+            parens -= 1
+        } else if !(kind is .Dot | .SafeDot | .Comma | .Question | .Arrow | .Star | .In | .Colon | .And) {
+            return NONE
+        }
+        k += 1
+    }
+    NONE
+}
+
+priv fn KotlinParser.skip_type_arguments(mut p: KotlinParser) {
+    if p.kind() != .Less {
+        return
+    }
+    let end = p.type_arguments_end(p.at)
+    if end == NONE {
+        p.trouble()
+        p.advance()
+    } else {
+        p.at = end
+    }
+}
+
+/// Reads the `<A, out B, *>` of a call or type, if there is one.
+priv fn KotlinParser.type_arguments(mut p: KotlinParser) -> Vec<TypeForm> {
+    let out: Vec<TypeForm> = []
+    let start = p.at
+    p.skip_type_arguments()
+    let end = p.at
+    if end <= start + 1 {
+        return out
+    }
+    let error = p.file.error_at
+    p.at = start + 1
+    while p.at + 1 < end {
+        let from = p.at
+        let modifiers = p.variance()
+        let t = TypeForm { name: "*" }
+        if p.kind() == .Star {
+            p.advance()
+        } else {
+            t = p.type_form()
+        }
+        t.modifiers.append_move(modifiers)
+        t.from = p.tokens[from].start
+        t.to = p.tokens[std.num.max(p.at, from + 1) - 1].end
+        out.push(move t)
+        if p.kind() != .Comma {
+            break
+        }
+        p.advance()
+    }
+    p.at = end
+    p.file.error_at = error
+    out
+}
+
+/// Reads `in`, `out` or `reified` before a type argument or parameter.
+priv fn KotlinParser.variance(mut p: KotlinParser) -> Vec<str> {
+    let out: Vec<str> = []
+    while p.kind() == .In || ((p.is_name("out") || p.is_name("reified")) && p.ahead(1) is .Name | .At | .OpenParen) {
+        out.push(p.text(p.at))
+        p.advance()
+    }
+    out
+}
+
+/// Reads `<reified A : B, C>` onto `e`, if there is one.
+priv fn KotlinParser.type_parameters(mut p: KotlinParser, mut e: Draft) {
+    let start = p.at
+    p.skip_type_arguments_or_parameters()
+    let end = p.at
+    if end == start {
+        return
+    }
+    let error = p.file.error_at
+    p.at = start + 1
+    while p.at + 1 < end {
+        let from = p.at
+        let t = TypeForm {}
+        while p.kind() == .At {
+            p.annotation(mut t.annotations)
+        }
+        t.modifiers = p.variance()
+        t.name = p.text(p.at)
+        p.expect(.Name)
+        if p.kind() == .Colon {
+            p.advance()
+            t.bounds.push(p.type_form())
+        }
+        t.from = p.tokens[from].start
+        t.to = p.tokens[std.num.max(p.at, from + 1) - 1].end
+        e.type_parameters.push(move t)
+        if p.kind() != .Comma {
+            break
+        }
+        p.advance()
+    }
+    p.at = end
+    p.file.error_at = error
+}
+
+priv fn KotlinParser.type_form(mut p: KotlinParser) -> TypeForm {
+    let start = p.at
+    // These belong to all of it, also when it's `@A B.() -> C`.
+    let annotations: Vec<str> = []
+    let modifiers: Vec<str> = []
+    loop {
+        if p.kind() == .At {
+            p.annotation(mut annotations)
+        } else if p.is_name("suspend") && (p.ahead(1) is .OpenParen | .Name | .At) {
+            modifiers.push("suspend")
+            p.advance()
+        } else {
+            break
+        }
+    }
+    if p.is_name("context") && p.ahead(1) == .OpenParen {
+        p.advance()
+        p.skip_group()
+    }
+    let from = p.at
+    let t = TypeForm {}
+    let after = if p.kind() == .OpenParen { p.after_group(p.at) } else { NONE }
+    if after != NONE && p.tokens[after].kind == .Arrow {
+        p.function_type(mut t)
+    } else {
+        if p.kind() == .OpenParen {
+            p.advance()
+            t = p.type_form()
+            p.expect(.CloseParen)
+        } else if p.kind() == .Name {
+            t.name = p.text(p.at)
+            p.advance()
+            t.arguments = p.type_arguments()
+            while p.kind() == .Dot && p.ahead(1) == .Name {
+                t.name.push(".${p.text(p.at + 1)}")
+                p.skip(2)
+                t.arguments.append_move(p.type_arguments())
+            }
+        } else {
+            p.trouble()
+            return t
+        }
+        if p.kind() == .Question || (p.kind() is .Dot | .SafeDot && p.ahead(1) == .OpenParen) {
+            p.type_ends(mut t, from)
+        }
+        if p.kind() is .Dot | .SafeDot && p.ahead(1) == .OpenParen {
+            // `Scope.() -> Unit`: what came before is the receiver.
+            t = TypeForm { receiver: [t.clone()] }
+            p.advance()
+            p.function_type(mut t)
+        } else if p.kind() == .And {
+            p.advance()
+            p.skip_type()
+        }
+    }
+    t.annotations.append_move(annotations)
+    t.modifiers.append_move(modifiers)
+    t.from = p.tokens[start].start
+    t.to = p.tokens[p.at - 1].end
+    t
+}
+
+/// Reads `(A, name: B) -> C`.
+priv fn KotlinParser.function_type(mut p: KotlinParser, mut t: TypeForm) {
+    t.name = "function"
+    let after = p.after_group(p.at)
+    if after == NONE {
+        p.skip_group()
+    } else {
+        p.advance()
+        while p.at + 1 < after {
+            if p.kind() == .Name && p.ahead(1) == .Colon {
+                p.skip(2)
+            }
+            t.takes.push(p.type_form())
+            if p.kind() != .Comma {
+                break
+            }
+            p.advance()
+        }
+        p.at = after
+    }
+    p.expect(.Arrow)
+    t.returns.push(p.type_form())
+}
+
+priv fn KotlinParser.skip_type(mut p: KotlinParser) {
+    let _ = p.type_form()
+}
+
+/// Reads `Receiver<T>.name` or just `name`.
+priv fn KotlinParser.receiver_and_name(mut p: KotlinParser, mut e: Draft) {
+    let start = p.at
+    let on = TypeForm {}
+    while p.kind() == .At {
+        p.annotation(mut on.annotations)
+    }
+    if p.kind() == .OpenParen {
+        p.advance()
+        let inner = p.type_form()
+        p.expect(.CloseParen)
+        on.annotations.append_move(inner.annotations.clone())
+        inner.annotations = on.annotations.clone()
+        p.type_ends(mut inner, start)
+        e.extended = [inner]
+        if p.kind() is .Dot | .SafeDot {
+            p.advance()
+        } else {
+            p.trouble()
+        }
+        p.name(mut e)
+        return
+    }
+    loop {
+        p.name(mut e)
+        let given = p.type_arguments()
+        if !(p.kind() is .Dot | .SafeDot | .Question) {
+            break
+        }
+        on.name = if on.name.is_empty() { e.name.clone() } else { "${on.name}.${e.name}" }
+        on.arguments.append_move(given)
+        p.type_ends(mut on, start)
+        e.extended = [on.clone()]
+        if !(p.kind() is .Dot | .SafeDot) {
+            break
+        }
+        p.advance()
+    }
+}
+
+/// Reads the `?` after a type that began at token `start`.
+priv fn KotlinParser.type_ends(mut p: KotlinParser, mut t: TypeForm, start: u64) {
+    t.from = p.tokens[start].start
+    // In `A?.b`, the `?` is in the dot.
+    let is_safe = p.kind() == .SafeDot
+    if (is_safe || p.kind() == .Question) && !t.words.contains("nullable") {
+        t.words.push("nullable")
+    }
+    while p.kind() == .Question {
+        p.advance()
+    }
+    t.to = std.num.max(t.from, if is_safe { p.tokens[p.at].start + 1 } else { p.tokens[p.at - 1].end })
+}
+
+/// Reads `where T : A, U : B` onto the type parameters of `e`.
+priv fn KotlinParser.constraints(mut p: KotlinParser, e: u64) {
+    if !p.is_name("where") {
+        return
+    }
+    loop {
+        p.advance()
+        while p.kind() == .At {
+            let ignored: Vec<str> = []
+            p.annotation(mut ignored)
+        }
+        let name = p.text(p.at)
+        p.expect(.Name)
+        p.expect(.Colon)
+        let bound = p.type_form()
+        for i in 0..p.file.entities[e].type_parameters.len() {
+            if p.file.entities[e].type_parameters[i].name == name {
+                p.file.entities[e].type_parameters[i].bounds.push(bound.clone())
+            }
+        }
+        if p.kind() != .Comma {
+            break
+        }
+    }
+}
+
+// Declarations
+
+/// Reads a declaration if there is one here. Otherwise it leaves everything as it was.
+priv fn KotlinParser.declaration(mut p: KotlinParser, parent: u64, is_member: bool) -> bool {
+    let k = p.kind()
+    if !(k == .At || k == .Name || starts_declaration(k)) {
+        return false
+    }
+    if k == .Name && !is_modifier(p.text(p.at)) && !p.is_name("context") && !p.leads_to_declaration() {
+        return false
+    }
+    let start = p.at
+    let error = p.file.error_at
+    let e = p.entity("", parent)
+    e.doc = p.file.doc_before(p.tokens[p.at].start)
+    p.context = NONE
+    p.modifiers(mut e)
+    let is_companion = e.modifiers.contains("companion")
+    match p.kind() {
+        .Fun => if p.is_named_function() { p.function(move e, parent, is_member) } else { return p.back_to(start, error) }
+        .Val => p.property(move e, parent, is_member)
+        .Var => p.property(move e, parent, is_member)
+        .Class => p.type_declaration(move e, parent, is_member, "class")
+        .Interface => p.type_declaration(move e, parent, is_member, "interface")
+        .Object => if is_companion || p.ahead(1) == .Name { p.type_declaration(move e, parent, is_member, "object") } else { return p.back_to(start, error) }
+        .TypeAlias => {
+            p.file.skip_doc(p.tokens[start].start)
+            p.type_alias()
+        }
+        _ => return p.back_to(start, error)
+    }
+    true
+}
+
+priv fn KotlinParser.back_to(mut p: KotlinParser, start: u64, error: Option<u64>) -> bool {
+    p.at = start
+    p.file.error_at = error
+    false
+}
+
+/// Tells `fun name()` and `fun (A).name()` from the expression `fun (x) = ..`.
+priv fn KotlinParser.is_named_function(p: KotlinParser) -> bool {
+    if p.ahead(1) != .OpenParen {
+        return true
+    }
+    let after = p.after_group(p.at + 1)
+    while after != NONE && p.tokens[after].kind == .Question {
+        after += 1
+    }
+    after != NONE && (p.tokens[after].kind is .Dot | .SafeDot)
+}
+
+priv fn KotlinParser.type_alias(mut p: KotlinParser) {
+    p.advance()
+    p.expect(.Name)
+    p.skip_type_arguments_or_parameters()
+    p.expect(.Assign)
+    p.skip_type()
+}
+
+/// Type parameters can hold annotations with arguments, so this counts instead of checking.
+priv fn KotlinParser.skip_type_arguments_or_parameters(mut p: KotlinParser) {
+    if p.kind() != .Less {
+        return
+    }
+    let depth: u64 = 0
+    loop {
+        if p.kind() == .Less {
+            depth += 1
+        } else if p.kind() == .Greater {
+            depth -= 1
+        } else if p.kind() == .OpenParen {
+            p.skip_group()
+            continue
+        } else if p.kind() is .End | .OpenBrace | .CloseBrace {
+            p.trouble()
+            return
+        }
+        p.advance()
+        if depth == 0 {
+            return
+        }
+    }
+}
+
+priv fn KotlinParser.function(mut p: KotlinParser, move e: Draft, parent: u64, is_member: bool) {
+    let context = p.context
+    e.kind = "function"
+    p.finish_words(parent, is_member, mut e)
+    p.advance()
+    p.type_parameters(mut e)
+    p.receiver_and_name(mut e)
+    let me = p.open(move e)
+    if context != NONE {
+        let after = p.at
+        p.at = context
+        p.context_parameters(me)
+        p.at = after
+    }
+    p.parameters(me, true)
+    if p.kind() == .Colon {
+        p.advance()
+        p.type_of(me)
+    }
+    p.constraints(me)
+    if p.file.entities[me].typed.is_empty() && p.kind() != .Assign {
+        p.file.entities[me].typed = [TypeForm { name: "Unit" }]
+    }
+    let has_block = p.kind() == .OpenBrace
+    p.body(me, me)
+    if has_block && p.was_empty {
+        p.file.entities[me].words.push("empty")
+    }
+    p.close(me)
+}
+
+/// Reads a type onto an entity that is already open.
+priv fn KotlinParser.type_of(mut p: KotlinParser, e: u64) {
+    let t = p.type_form()
+    p.file.entities[e].set_type(t)
+}
+
+/// Reads `{ .. }` or `= ..`. `target` is what `return` leaves, and what an expression body gives a value to.
+priv fn KotlinParser.body(mut p: KotlinParser, inside: u64, target: u64) {
+    let outer = p.returns_from
+    p.returns_from = target
+    if p.kind() == .OpenBrace {
+        p.block(inside)
+        p.drop(p.tail)
+    } else if p.kind() == .Assign {
+        p.advance()
+        p.value_for(target, inside)
+    }
+    p.returns_from = outer
+}
+
+/// Reads an expression, and records it on `target` if it's a call or an operation.
+priv fn KotlinParser.value_for(mut p: KotlinParser, target: u64, parent: u64) {
+    let value = p.expression(parent)
+    p.evaluates(target, value)
+}
+
+priv fn KotlinParser.evaluates(mut p: KotlinParser, e: u64, value: u64) {
+    if value != NONE && e != NONE {
+        p.file.entities[e].values.push(value)
+    }
+}
+
+/// Reads the expression that `part` of `owner` consists of.
+priv fn KotlinParser.value_part(mut p: KotlinParser, owner: u64, part: u64, parent: u64) {
+    let value = p.expression(parent)
+    p.evaluates(owner, value)
+    p.evaluates(part, value)
+}
+
+/// Reads the `(scope: ColumnScope)` or, in older code, `(ColumnScope)` of a `context`.
+priv fn KotlinParser.context_parameters(mut p: KotlinParser, parent: u64) {
+    p.advance()
+    while p.kind() != .CloseParen && !p.is_over() {
+        let start = p.at
+        let e = p.entity("context", parent)
+        if p.ahead(1) == .Colon {
+            p.name(mut e)
+            p.advance()
+        }
+        e.set_type(p.type_form())
+        let me = p.open(move e)
+        p.close(me)
+        p.separator(start, .CloseParen)
+    }
+}
+
+/// Reads `(a: A = 1, ..)`. Only functions and primary constructors have parameter entities.
+priv fn KotlinParser.parameters(mut p: KotlinParser, parent: u64, entities: bool) {
+    if p.kind() != .OpenParen {
+        p.trouble()
+        return
+    }
+    let outer = p.flat
+    p.flat = true
+    p.advance()
+    while p.kind() != .CloseParen && !p.is_over() {
+        let start = p.at
+        let e = p.entity("parameter", parent)
+        e.doc = p.file.doc_before(p.tokens[p.at].start)
+        if !entities {
+            p.file.skip_doc(p.tokens[p.at].start)
+        }
+        p.context = NONE
+    p.modifiers(mut e)
+        if p.kind() is .Val | .Var {
+            e.words.push("property")
+            e.modifiers.push(p.text(p.at))
+            p.advance()
+        }
+        p.name(mut e)
+        if p.kind() == .Colon {
+            p.advance()
+            e.set_type(p.type_form())
+        }
+        let me = if entities { p.open(move e) } else { parent }
+        if p.kind() == .Assign {
+            p.advance()
+            let from = p.tokens[p.at].start
+            let _ = p.expression(me)
+            if entities && p.tokens[p.at - 1].end > from {
+                p.file.entities[me].default = p.file.src[from..p.tokens[p.at - 1].end].clone()
+            }
+        }
+        if entities {
+            p.close(me)
+        }
+        p.separator(start, .CloseParen)
+    }
+    p.flat = outer
+    p.expect(.CloseParen)
+}
+
+/// Moves past the comma between list items, and past anything unreadable before it.
+priv fn KotlinParser.separator(mut p: KotlinParser, start: u64, end: K) {
+    if p.kind() == .Comma {
+        p.advance()
+    } else if p.kind() != end {
+        p.trouble()
+        if p.at == start && !p.is_over() {
+            p.advance()
+        }
+    }
+}
+
+priv fn KotlinParser.property(mut p: KotlinParser, move e: Draft, parent: u64, is_member: bool) {
+    e.kind = "property"
+    p.finish_words(parent, is_member, mut e)
+    e.modifiers.push(p.text(p.at))
+    p.advance()
+    p.type_parameters(mut e)
+    if p.kind() is .OpenParen | .OpenBracket {
+        let after = p.after_group(p.at)
+        if after == NONE || !(p.tokens[after].kind is .Dot | .SafeDot | .Question) {
+            // `val (a, b) = pair` names no single property.
+            if e.doc != NONE {
+                p.file.comments[e.doc].is_doc = true
+            }
+            p.skip_group()
+            if p.kind() == .Assign {
+                p.advance()
+                let _ = p.expression(parent)
+            }
+            return
+        }
+    }
+    p.receiver_and_name(mut e)
+    let me = p.open(move e)
+    if p.kind() == .Colon {
+        p.advance()
+        p.type_of(me)
+    }
+    p.constraints(me)
+    if p.is_name("by") {
+        p.advance()
+        p.file.entities[me].words.push("delegated")
+        p.value_for(me, me)
+    } else if p.kind() == .Assign {
+        p.advance()
+        let from = p.tokens[p.at].start
+        p.value_for(me, me)
+        p.file.entities[me].from = from
+        p.file.entities[me].to = std.num.max(from, p.tokens[p.at - 1].end)
+    }
+    if is_member || parent == NONE {
+        while p.accessor(me) {}
+    }
+    p.close(me)
+}
+
+/// Reads one `get() = ..`, `private set` or `field = ..` if it's next.
+priv fn KotlinParser.accessor(mut p: KotlinParser, property: u64) -> bool {
+    let start = p.at
+    let error = p.file.error_at
+    if p.kind() == .Semicolon {
+        p.advance()
+    }
+    let ignored = p.entity("", property)
+    p.modifiers(mut ignored)
+    if p.is_name("field") && (p.ahead(1) is .Assign | .Colon) {
+        // An explicit backing field: `field = mutableListOf()`.
+        p.advance()
+        if p.kind() == .Colon {
+            p.advance()
+            p.skip_type()
+        }
+        p.body(property, NONE)
+        return true
+    }
+    if !p.is_name("get") && !p.is_name("set") {
+        return p.back_to(start, error)
+    }
+    let word = p.text(p.at)
+    p.file.skip_doc(p.tokens[start].start)
+    p.advance()
+    if p.kind() == .OpenParen {
+        let after = p.after_group(p.at)
+        if after == NONE || !(p.tokens[after].kind is .OpenBrace | .Assign | .Colon) {
+            return p.back_to(start, error)
+        }
+        p.skip_group()
+        if p.kind() == .Colon {
+            p.advance()
+            p.skip_type()
+        }
+        p.body(property, NONE)
+    } else if !(p.tokens[p.at].newline || p.kind() is .Semicolon | .CloseBrace | .End) {
+        return p.back_to(start, error)
+    }
+    for m in ignored.modifiers {
+        // `private set`
+        p.file.entities[property].modifiers.push("$m $word")
+    }
+    true
+}
+
+priv fn KotlinParser.type_declaration(mut p: KotlinParser, move e: Draft, parent: u64, is_member: bool, kind: str) {
+    e.kind = if e.modifiers.contains("enum") { "enum" } else { kind.clone() }
+    e.at = p.tokens[p.at].start
+    p.finish_words(parent, is_member, mut e)
+    p.advance()
+    if p.kind() == .Name || !e.modifiers.contains("companion") {
+        p.name(mut e)
+    } else {
+        e.name = "Companion"
+    }
+    let is_enum = e.kind == "enum"
+    p.type_parameters(mut e)
+    let me = p.open(move e)
+    let outer = p.returns_from
+    p.returns_from = NONE
+    let start = p.at
+    let ignored = p.entity("", me)
+    p.modifiers(mut ignored)
+    if p.is_name("constructor") {
+        p.advance()
+    } else {
+        p.at = start
+    }
+    if p.kind() == .OpenParen {
+        p.parameters(me, true)
+    }
+    p.supertypes(me, true)
+    p.constraints(me)
+    if p.kind() == .OpenBrace {
+        p.members(me, is_enum)
+    }
+    p.returns_from = outer
+    p.close(me)
+}
+
+/// Reads `: A(x), B by c`, naming them on `parent` when `record` is set.
+priv fn KotlinParser.supertypes(mut p: KotlinParser, parent: u64, record: bool) {
+    if p.kind() != .Colon {
+        return
+    }
+    loop {
+        p.advance()
+        let t = p.type_form()
+        if record {
+            p.file.entities[parent].supertypes.push(move t)
+        }
+        if p.kind() == .OpenParen {
+            let _ = p.arguments(parent, false)
+        }
+        if p.is_name("by") {
+            p.advance()
+            p.no_lambda = true
+            let _ = p.expression(parent)
+            p.no_lambda = false
+        }
+        if p.kind() != .Comma {
+            break
+        }
+    }
+}
+
+priv fn KotlinParser.members(mut p: KotlinParser, parent: u64, is_enum: bool) {
+    let flat = p.flat
+    let no_lambda = p.no_lambda
+    p.flat = false
+    p.no_lambda = false
+    p.expect(.OpenBrace)
+    if is_enum {
+        p.enum_entries(parent)
+    }
+    while p.kind() != .CloseBrace && !p.is_over() {
+        if p.kind() == .Semicolon {
+            p.advance()
+        } else if !p.declaration(parent, true) && !p.initializer(parent) {
+            p.trouble()
+            if p.tokens[p.at].close == NONE {
+                p.advance()
+            } else {
+                p.skip_group()
+            }
+        }
+    }
+    p.expect(.CloseBrace)
+    p.flat = flat
+    p.no_lambda = no_lambda
+}
+
+/// Reads a secondary constructor or an `init` block if it's next.
+priv fn KotlinParser.initializer(mut p: KotlinParser, parent: u64) -> bool {
+    let start = p.at
+    let error = p.file.error_at
+    let ignored = p.entity("", parent)
+    p.modifiers(mut ignored)
+    if p.is_name("init") && p.ahead(1) == .OpenBrace {
+        p.advance()
+        p.block(parent)
+        p.drop(p.tail)
+        return true
+    }
+    if !p.is_name("constructor") {
+        return p.back_to(start, error)
+    }
+    p.file.skip_doc(p.tokens[start].start)
+    p.advance()
+    p.parameters(parent, false)
+    if p.kind() == .Colon {
+        p.advance()
+        if p.kind() is .This | .Super {
+            p.advance()
+            let _ = p.arguments(parent, false)
+        } else {
+            p.trouble()
+        }
+    }
+    p.body(parent, NONE)
+    true
+}
+
+priv fn KotlinParser.enum_entries(mut p: KotlinParser, parent: u64) {
+    while !p.is_over() {
+        let start = p.at
+        let e = p.entity("enum-entry", parent)
+        e.doc = p.file.doc_before(p.tokens[p.at].start)
+        while p.kind() == .At {
+            p.annotation(mut e.annotations)
+        }
+        if p.kind() != .Name || !(p.ahead(1) is .Comma | .Semicolon | .OpenParen | .OpenBrace | .CloseBrace) {
+            p.at = start
+            break
+        }
+        p.name(mut e)
+        let me = p.open(move e)
+        if p.kind() == .OpenParen {
+            let _ = p.arguments(me, false)
+        }
+        if p.kind() == .OpenBrace {
+            p.members(me, false)
+        }
+        p.close(me)
+        if p.kind() != .Comma {
+            break
+        }
+        p.advance()
+    }
+}
+
+// Statements
+
+/// Reads statements up to a closing brace or the end of the file.
+priv fn KotlinParser.statements(mut p: KotlinParser, parent: u64) {
+    let count: u64 = 0
+    let is_leaving = false
+    let tail = NONE
+    loop {
+        while p.kind() == .Semicolon {
+            p.advance()
+        }
+        if p.kind() is .End | .CloseBrace | .CloseHole || (parent != NONE && p.is_lost()) {
+            if p.kind() == .CloseHole {
+                tail = NONE
+            } else if count == 1 && p.kind() != .End {
+                p.file.say(tail, "alone")
+            }
+            p.tail = tail
+            p.was_leaving = is_leaving
+            return
+        }
+        let start = p.at
+        p.drop(tail)
+        tail = NONE
+        count += 1
+        is_leaving = p.kind() is .Return | .Throw | .Break | .Continue
+        let leaves = p.leaves || p.kind() is .Return | .Throw
+        if !p.declaration(parent, false) {
+            if parent == NONE && p.file.path.ends_with(".kt") && !p.file.snippet {
+                // Only scripts have statements at the top level.
+                p.trouble()
+            }
+            tail = p.statement(parent)
+        }
+        p.leaves = leaves
+        if p.at == start {
+            p.trouble()
+            p.advance()
+        } else if !(p.tokens[p.at].newline || p.kind() is .Semicolon | .CloseBrace | .CloseHole | .End) {
+            p.trouble()
+        }
+    }
+}
+
+/// Reads a statement that isn't a declaration. Returns the entity that stands for all of it, or `NONE`.
+priv fn KotlinParser.statement(mut p: KotlinParser, parent: u64) -> u64 {
+    let first = p.file.entities.len()
+    let from = p.tokens[p.at].start
+    let (operator, name) = p.assigned_at()
+    let call = NONE
+    if operator == NONE {
+        call = p.expression(parent)
+    } else {
+        while p.kind() == .At {
+            let ignored: Vec<str> = []
+            p.annotation(mut ignored)
+        }
+        let me = p.open_flow("assignment", if name == NONE { "" } else { p.text(name) }, parent, NONE)
+        let target = p.open_flow("target", "", parent, me)
+        let _ = p.operand(parent)
+        p.close_flow(target)
+        if p.at == operator {
+            p.advance()
+            let value = p.open_flow("value", "", parent, me)
+            p.value_part(me, value, parent)
+            p.close_flow(value)
+        }
+        p.close_flow(me)
+    }
+    p.file.statement(first, from, if p.at > 0 { p.tokens[p.at - 1].end } else { 0 }, call)
+}
+
+/// Where the `=` or `+=` of the assignment that starts here is, and the last name before it. Both are
+/// `NONE` when this isn't one.
+priv fn KotlinParser.assigned_at(p: KotlinParser) -> (u64, u64) {
+    let i = p.at
+    let name = NONE
+    if p.at_destructuring() {
+        return (NONE, NONE)
+    }
+    while p.tokens[i].kind == .At {
+        i = p.after_annotation(i)
+    }
+    let start = i
+    while i < p.tokens.len() {
+        let t = p.tokens[i]
+        if t.newline && i > start && !(t.kind is .Dot | .SafeDot) {
+            break
+        }
+        if t.kind == .Assign || (t.kind == .Operator && p.text(i) is "+=" | "-=" | "*=" | "/=" | "%=") {
+            return if i > start { (i, name) } else { (NONE, NONE) }
+        }
+        if t.kind == .Name {
+            name = i
+        } else if t.kind is .OpenParen | .OpenBracket | .OpenBrace && t.close != NONE {
+            i = t.close
+        } else if t.kind == .Less && i > start && name == i - 1 && p.type_arguments_end(i) != NONE {
+            i = p.type_arguments_end(i) - 1
+        } else if !(t.kind is .Dot | .SafeDot | .This | .Super | .BangBang | .At) {
+            break
+        }
+        i += 1
+    }
+    (NONE, NONE)
+}
+
+/// Says that nothing uses what statement `e` gives. For an `if` that goes for the end of each branch too.
+priv fn KotlinParser.drop(mut p: KotlinParser, e: u64) {
+    if e == NONE || !(p.file.entities[e].kind is "call" | "if" | "when" | "try" | "operation" | "reference") {
+        return
+    }
+    p.file.say(e, "unused")
+    if p.file.entities[e].kind is "if" | "when" | "try" {
+        for i in e + 1..p.file.entities[e].next {
+            if p.file.entities[i].inside == e && p.tails.lookup(i) is .Some(tail) {
+                p.drop(tail)
+            }
+        }
+    }
+}
+
+/// Reads `{ .. }`, whether it's a block or a lambda with parameters.
+priv fn KotlinParser.block(mut p: KotlinParser, parent: u64) {
+    let flat = p.flat
+    let no_lambda = p.no_lambda
+    p.flat = false
+    p.no_lambda = false
+    p.expect(.OpenBrace)
+    let leaves = p.leaves
+    let is_lambda = p.lambda_parameters()
+    let is_empty = p.kind() == .CloseBrace
+    p.statements(parent)
+    p.was_empty = is_empty
+    if is_lambda {
+        // `if (a) { b -> .. }` gives a lambda.
+        p.leaves = leaves
+        p.tail = NONE
+    }
+    p.expect(.CloseBrace)
+    p.flat = flat
+    p.no_lambda = no_lambda
+}
+
+/// Reads a lambda, which may have no parameters.
+priv fn KotlinParser.lambda(mut p: KotlinParser, parent: u64) {
+    let leaves = p.leaves
+    let me = p.open(p.entity("lambda", parent))
+    p.block(parent)
+    // It may never run.
+    p.leaves = leaves
+    if p.was_empty {
+        p.file.entities[me].words.push("empty")
+    }
+    p.close(me)
+}
+
+/// Skips `a, (b, c), d: D ->`, if that is what's here. True if it was.
+priv fn KotlinParser.lambda_parameters(mut p: KotlinParser) -> bool {
+    if p.kind() == .Arrow {
+        p.advance()
+        return true
+    }
+    if !(p.kind() is .Name | .OpenParen | .OpenBracket) {
+        return false
+    }
+    let start = p.at
+    let error = p.file.error_at
+    loop {
+        if p.kind() == .Arrow {
+            // After a trailing comma.
+            p.advance()
+            return true
+        } else if p.kind() is .OpenParen | .OpenBracket && p.after_group(p.at) != NONE {
+            p.skip_group()
+        } else if p.kind() == .Name {
+            p.advance()
+        } else {
+            break
+        }
+        if p.kind() == .Colon {
+            p.advance()
+            p.skip_type()
+        }
+        if p.kind() == .Arrow {
+            p.advance()
+            return true
+        }
+        if p.kind() != .Comma {
+            break
+        }
+        p.advance()
+    }
+    p.back_to(start, error)
+}
+
+// Expressions
+
+/// Reads an expression. If all of it is one call or operation, returns its node, otherwise `NONE`.
+priv fn KotlinParser.expression(mut p: KotlinParser, parent: u64) -> u64 {
+    p.depth += 1
+    if p.depth > MAX_DEPTH {
+        p.trouble()
+        p.at = p.tokens.len() - 1
+    }
+    let start = p.at
+    let first = p.file.entities.len()
+    let arms = p.file.arms.len()
+    let value = p.operand(parent)
+    let operators: Vec<Operator> = []
+    let pieces: Vec<Piece> = []
+    loop {
+        let k = p.kind()
+        if p.at_newline() && !(k is .LineOperator | .As) {
+            break
+        }
+        if operators.is_empty() && (k is .Is | .As | .In | .Operator | .LineOperator | .Sign | .Star | .Less | .Greater | .Assign | .Name) {
+            pieces.push(p.piece(start, first, value))
+        }
+        let name = if k == .Name { "" } else { p.text(p.at) }
+        let node = p.at
+        if k is .Is | .As {
+            p.advance()
+            if k == .As && p.kind() == .Question {
+                name = "as?"
+                p.advance()
+            }
+            let from = p.at
+            let written = p.entity("type", parent)
+            let t = p.type_form()
+            written.name = t.name.clone()
+            written.typed = [t]
+            let one = p.piece(from, p.file.entities.len(), NONE)
+            one.written = .Some(written)
+            pieces.push(move one)
+        } else if k is .In | .Operator | .LineOperator | .Sign | .Star | .Less | .Greater | .Assign | .Name {
+            if k == .Name {
+                name = p.text(p.at)
+            }
+            p.advance()
+            let from = p.at
+            let entity = p.file.entities.len()
+            let right = p.operand(parent)
+            pieces.push(p.piece(from, entity, right))
+        } else {
+            break
+        }
+        operators.push(Operator { name: name.clone(), node, rank: kotlin_rank(name, k == .Name) })
+    }
+    if !operators.is_empty() {
+        // Very long ones are data, such as text in pieces. Nesting them would only risk the stack.
+        let is_known = operators.len() <= MAX_OPERATORS && !operators.any({ o => o.rank == 0 })
+        value = if is_known { p.combine(first, arms, pieces, operators, false, parent) } else { NONE }
+    }
+    p.depth -= 1
+    value
+}
+
+const MAX_OPERATORS: u64 = 200
+
+/// How tightly an operator binds, or 0 for assignments, which aren't in expressions.
+priv fn kotlin_rank(name: str, is_infix: bool) -> u64 {
+    if is_infix {
+        return 7
+    }
+    match name {
+        "as" => 11
+        "as?" => 11
+        "*" => 10
+        "/" => 10
+        "%" => 10
+        "+" => 9
+        "-" => 9
+        ".." => 8
+        "..<" => 8
+        "?:" => 6
+        "in" => 5
+        "!in" => 5
+        "is" => 5
+        "!is" => 5
+        "<" => 4
+        ">" => 4
+        "<=" => 4
+        ">=" => 4
+        "==" => 3
+        "!=" => 3
+        "===" => 3
+        "!==" => 3
+        "&&" => 2
+        "||" => 1
+        _ => 0
+    }
+}
+
+/// What's between two operators, which has been read already.
+priv struct Piece {
+    /// Its code, in bytes.
+    from: u64
+    to: u64
+    /// Its entities.
+    first: u64
+    end: u64
+    /// The node of the call or operation it is, or `NONE`.
+    value: u64
+    /// The type after `is` or `as`.
+    written: Option<Draft> = .None
+}
+
+/// The piece from token `start` to here, with the entities from `first` on.
+priv fn KotlinParser.piece(p: KotlinParser, start: u64, first: u64, value: u64) -> Piece {
+    let from = p.tokens[start].start
+    let to = if p.at > start { p.tokens[p.at - 1].end } else { from }
+    Piece { from, to, first, end: p.file.entities.len(), value }
+}
+
+/// What `combine` works with: the entities still to be placed, last first, and where the others went.
+priv struct Placing {
+    left: Vec<Draft>
+    places: Vec<u64> = []
+    parent: u64
+    inside: u64
+}
+
+/// Puts the operations around the entities from `first` on, which are what's between the operators. That's only
+/// possible once all of them are read. Returns the node of the outermost operation.
+priv fn KotlinParser.combine(mut p: KotlinParser, first: u64, arms: u64, pieces: Vec<Piece>, operators: Vec<Operator>, is_unary: bool, parent: u64) -> u64 {
+    let around = p.file.unfinished.len()
+    let placing = Placing { left: [], parent, inside: if around == 0 { NONE } else { p.file.unfinished[around - 1] } }
+    while p.file.entities.len() > first {
+        let e = p.file.entities.pop() catch { std.NotFound { .. } => break }
+        placing.left.push(move e)
+    }
+    p.nest(pieces, operators, 0, operators.len(), is_unary, mut placing)
+    // In broken code, some of them aren't part of any piece.
+    while !placing.left.is_empty() {
+        let e = placing.left.pop() catch { std.NotFound { .. } => break }
+        p.file.entities.push(move e)
+        placing.places.push(p.file.entities.len() - 1)
+    }
+    let places = placing.places.clone()
+    for n in places {
+        let (parent, inside, next) = (p.file.entities[n].parent, p.file.entities[n].inside, p.file.entities[n].next)
+        p.file.entities[n].parent = moved(parent, first, places)
+        p.file.entities[n].inside = moved(inside, first, places)
+        p.file.entities[n].next = moved(next - 1, first, places) + 1
+    }
+    let tails: Vec<(u64, u64)> = []
+    for i in 0..places.len() {
+        if p.tails.lookup(first + i) is .Some(tail) {
+            tails.push((places[i], moved(tail, first, places)))
+            let _ = p.tails.remove(first + i)
+        }
+    }
+    for (e, tail) in tails {
+        p.tails.insert(e, tail)
+    }
+    for i in arms..p.file.arms.len() {
+        let arm = p.file.arms[i]
+        if arm.from < arm.to {
+            p.file.arms[i].from = moved(arm.from, first, places)
+            p.file.arms[i].to = moved(arm.to - 1, first, places) + 1
+        }
+    }
+    p.tail = moved(p.tail, first, places)
+    operators[last_applied(operators, 0, operators.len())].node
+}
+
+/// Where entity `e` is now.
+priv fn moved(e: u64, first: u64, places: Vec<u64>) -> u64 {
+    if e == NONE || e < first || e - first >= places.len() { e } else { places[e - first] }
+}
+
+/// Adds what the operators between `from` and `to` make of the pieces around them.
+priv fn KotlinParser.nest(mut p: KotlinParser, pieces: Vec<Piece>, operators: Vec<Operator>, from: u64, to: u64, is_unary: bool, mut placing: Placing) {
+    if from == to {
+        for _ in pieces[from].first..pieces[from].end {
+            let e = placing.left.pop() catch { std.NotFound { .. } => return }
+            p.file.entities.push(move e)
+            placing.places.push(p.file.entities.len() - 1)
+        }
+        return
+    }
+    let k = last_applied(operators, from, to)
+    let sign = p.tokens[operators[k].node]
+    let last = if is_unary { from } else { to }
+    let start = std.num.min(sign.start, pieces[from].from)
+    let me = p.file.entities.len()
+    let is_step = operators[k].name is "++" | "--"
+    let is_name = p.at > 0 && p.tokens[p.at - 1].kind == .Name
+    p.file.entities.push(Draft {
+        kind: if is_step { "assignment" } else { "operation" }
+        name: if !is_step { operators[k].name.clone() } else if is_name { p.text(p.at - 1) } else { "" }
+        at: start
+        node: operators[k].node
+        parent: placing.parent
+        inside: placing.inside
+        from: start
+        to: std.num.max(sign.end, pieces[last].to)
+        words: operator_words(operators[k].name, false)
+    })
+    if is_unary {
+        p.side(pieces, operators, from, from, me, "", mut placing)
+    } else {
+        p.side(pieces, operators, from, k, me, "left", mut placing)
+        p.side(pieces, operators, k + 1, to, me, "right", mut placing)
+    }
+    p.file.entities[me].next = p.file.entities.len()
+}
+
+/// Adds one side of operation `owner`: the pieces from `from` to `to`, and what's between them.
+priv fn KotlinParser.side(mut p: KotlinParser, pieces: Vec<Piece>, operators: Vec<Operator>, from: u64, to: u64, owner: u64, word: str, mut placing: Placing) {
+    let me = p.file.entities.len()
+    if pieces[from].written is .Some(written) {
+        let e = written.clone()
+        e.inside = owner
+        let t = e.typed[0].clone()
+        e.typed = []
+        p.file.entities.push(move e)
+        p.file.fill_type(me, t)
+        return
+    }
+    let (start, end) = (pieces[from].from, pieces[to].to)
+    let words = literal_words(p.file.src[start..end])
+    if !word.is_empty() {
+        words.push(word.clone())
+    }
+    let value = if from == to { pieces[from].value } else { operators[last_applied(operators, from, to)].node }
+    let is_target = p.file.entities[owner].kind == "assignment"
+    let values: Vec<u64> = if value == NONE || is_target { [] } else { [value] }
+    p.file.entities.push(Draft { kind: if is_target { "target" } else { "operand" }, name: "", at: start, node: NONE, parent: placing.parent, inside: owner, from: start, to: end, words, values })
+    p.nest(pieces, operators, from, to, false, mut placing)
+    p.file.entities[me].next = p.file.entities.len()
+}
+
+/// Whether `name@` starts here.
+priv fn KotlinParser.at_label(p: KotlinParser) -> bool {
+    p.kind() == .Name && p.ahead(1) == .At && p.is_glued(p.at + 1)
+}
+
+/// Reads prefixes, then something with calls and members after it.
+priv fn KotlinParser.operand(mut p: KotlinParser, parent: u64) -> u64 {
+    let prefixed = false
+    let changed = NONE
+    let signs: Vec<u64> = []
+    let first = p.file.entities.len()
+    let arms = p.file.arms.len()
+    loop {
+        if (p.kind() == .At || prefixed) && p.declaration(parent, false) {
+            // `fun f() = @A class B` and `label@ fun f() {}`
+            return NONE
+        }
+        if p.kind() is .Sign | .Bang | .BangBang | .IncDec {
+            if p.kind() == .IncDec {
+                changed = p.at
+            } else if !(p.kind() == .Sign && p.ahead(1) == .Literal && !(p.ahead(2) is .Dot | .SafeDot)) {
+                signs.push(p.at)
+                if p.kind() == .BangBang {
+                    // Here it's two of `!`.
+                    signs.push(p.at)
+                }
+            }
+            p.advance()
+        } else if p.kind() == .At {
+            let ignored: Vec<str> = []
+            p.annotation(mut ignored)
+        } else if p.at_label() {
+            p.skip(2)
+        } else {
+            break
+        }
+        prefixed = true
+    }
+    let value = p.postfix(parent)
+    if changed != NONE {
+        p.step(changed, p.piece(changed + 1, first, value), first, arms, parent)
+    }
+    if changed != NONE || (prefixed && signs.is_empty()) {
+        value = NONE
+    }
+    while !signs.is_empty() {
+        let sign = signs[signs.len() - 1]
+        signs.truncate(signs.len() - 1)
+        let name = if p.tokens[sign].kind == .BangBang { "!" } else { p.text(sign) }
+        value = p.combine(first, arms, [p.piece(sign + 1, first, value)], [Operator { name, node: sign, rank: 1 }], true, parent)
+    }
+    value
+}
+
+/// Adds the assignment in `a++` or `--a`, whose sign is token `sign`, around what it changes.
+priv fn KotlinParser.step(mut p: KotlinParser, sign: u64, changed: Piece, first: u64, arms: u64, parent: u64) {
+    let _ = p.combine(first, arms, [changed.clone()], [Operator { name: p.text(sign), node: sign, rank: 1 }], true, parent)
+}
+
+/// The names being read in `a.b.c`. It starts over after a call, `?.` and the like, which gives `.c`.
+priv struct Chain {
+    /// The first token of the whole expression.
+    start: u64
+    names: str = ""
+    /// The last name, when it isn't known yet what's done with it, and the one before it.
+    last: u64 = NONE
+    previous: u64 = NONE
+    /// The dots before those.
+    dot: u64 = NONE
+    previous_dot: u64 = NONE
+    /// What it started over after evaluates to.
+    before: u64 = NONE
+    is_safe: bool = false
+}
+
+priv fn Chain.start_over(mut c: Chain, value: u64, is_safe: bool) {
+    c.names = ""
+    c.last = NONE
+    c.dot = NONE
+    c.before = value
+    c.is_safe = is_safe
+}
+
+/// Only `.b`, after something that isn't a name.
+priv fn Chain.is_single(c: Chain) -> bool {
+    (std.text.rfind(c.names, ".") ?? NONE) == 0
+}
+
+/// What's before the last dot. `value` is what that evaluates to.
+priv fn KotlinParser.before_dot(p: KotlinParser, start: u64, dot: u64, value: u64) -> Option<Before> {
+    // Broken code can start with a dot.
+    if dot == NONE || dot <= start { .None } else { .Some(Before { from: p.tokens[start].start, to: p.tokens[dot - 1].end, value }) }
+}
+
+/// Adds the reference that a chain turned out to be. Returns its node, or `NONE` when there's no name left.
+priv fn KotlinParser.refer(mut p: KotlinParser, mut c: Chain, parent: u64) -> u64 {
+    let node = c.last
+    if node == NONE || c.names == "super" {
+        c.last = NONE
+        return NONE
+    }
+    let is_cut = c.names.starts_with(".")
+    let me = p.open(Draft {
+        kind: "reference"
+        name: c.names.clone()
+        at: p.tokens[node].start
+        node
+        parent
+        words: if c.is_safe && c.is_single() { ["safe-call"] } else { [] }
+        from: if is_cut { p.tokens[c.start].start } else { 0 }
+        to: if is_cut { p.tokens[node].end } else { 0 }
+        before: p.before_dot(c.start, c.dot, if c.is_single() { c.before } else { NONE })
+    })
+    p.close(me)
+    c.last = NONE
+    node
+}
+
+priv fn KotlinParser.postfix(mut p: KotlinParser, parent: u64) -> u64 {
+    let first = p.file.entities.len()
+    let arms = p.file.arms.len()
+    let c = Chain { start: p.at }
+    let start = p.at
+    let value = NONE
+    // `super` or `this`, if it starts with that.
+    let base = ""
+    if p.kind() is .Super | .This {
+        base = p.text(p.at)
+        let _ = p.primary(parent)
+        c.names = base.clone()
+        c.last = start
+    } else if p.kind() == .Name {
+        c.names = p.text(p.at)
+        c.last = p.at
+        p.advance()
+    } else {
+        value = p.primary(parent)
+    }
+    loop {
+        if p.at_newline() && !(p.kind() is .Dot | .SafeDot) {
+            break
+        }
+        let k = p.kind()
+        if k == .OpenBracket {
+            let _ = p.refer(mut c, parent)
+            let _ = p.arguments(parent, false)
+            c.start_over(NONE, false)
+            value = NONE
+        } else if k == .OpenParen || p.lambda_at() != NONE || (k == .Less && p.type_arguments_end(p.at) != NONE) {
+            let given = p.type_arguments()
+            if !(p.kind() == .OpenParen && !p.at_newline()) && p.lambda_at() == NONE {
+                // `List<String>::size` and `Map<K, V>.Entry` aren't calls.
+                continue
+            }
+            if !base.is_empty() && c.names == base {
+                // `this(..)` calls no name.
+                c.last = NONE
+            }
+            value = p.call(mut c, base, given, parent)
+            c.start_over(value, false)
+        } else if k is .Dot | .SafeDot {
+            if k == .SafeDot || c.last == NONE {
+                if c.last != NONE {
+                    value = p.refer(mut c, parent)
+                }
+                c.start_over(value, k == .SafeDot)
+            }
+            let dot = p.at
+            p.advance()
+            value = NONE
+            if p.kind() == .Name {
+                c.names = "${c.names}.${p.text(p.at)}"
+                c.previous = c.last
+                c.previous_dot = c.dot
+                c.last = p.at
+                c.dot = dot
+                p.advance()
+            } else {
+                let _ = p.refer(mut c, parent)
+                c.start_over(NONE, false)
+                let _ = p.primary(parent)
+            }
+        } else if k is .IncDec | .BangBang {
+            if c.last != NONE {
+                value = p.refer(mut c, parent)
+            }
+            if k == .IncDec {
+                p.step(p.at, p.piece(start, first, value), first, arms, parent)
+                p.advance()
+                value = NONE
+            } else {
+                let whole = p.piece(start, first, value)
+                value = p.combine(first, arms, [whole], [Operator { name: "!!", node: p.at, rank: 1 }], true, parent)
+                p.advance()
+            }
+            c.start_over(value, false)
+        } else if k == .ColonColon {
+            if c.last != NONE {
+                value = p.refer(mut c, parent)
+            }
+            p.callable(start, value, parent)
+            c.start_over(NONE, false)
+            value = NONE
+        } else if k == .Question && (p.ahead(1) is .ColonColon | .Question) {
+            p.advance()
+        } else {
+            break
+        }
+    }
+    if c.last == NONE { value } else { p.refer(mut c, parent) }
+}
+
+/// Reads `::name` or `::class`. What's before it starts at token `start`, and evaluates to `value`.
+priv fn KotlinParser.callable(mut p: KotlinParser, start: u64, value: u64, parent: u64) {
+    let dot = p.at
+    p.advance()
+    if p.kind() == .Name {
+        let e = p.entity("reference", parent)
+        e.words.push("callable")
+        p.name(mut e)
+        if dot > start {
+            e.before = p.before_dot(start, dot, value)
+        }
+        let me = p.open(move e)
+        p.close(me)
+    } else {
+        p.expect(.Class)
+    }
+}
+
+/// The index of the brace that opens a lambda argument here, maybe after a label or
+/// annotations, or `NONE`.
+priv fn KotlinParser.lambda_at(p: KotlinParser) -> u64 {
+    if p.no_lambda {
+        return NONE
+    }
+    let i = p.at
+    while p.tokens[i].kind == .At && p.tokens[i + 1].kind == .Name {
+        i = p.after_annotation(i)
+    }
+    if p.tokens[i].kind == .Name && p.tokens[i + 1].kind == .At && p.is_glued(i + 1) {
+        i += 2
+    }
+    if p.tokens[i].kind == .OpenBrace { i } else { NONE }
+}
+
+/// Reads a call from its arguments on. Returns its node, or `NONE` if it calls no name. `base` is the `this` or
+/// `super` that everything starts with.
+priv fn KotlinParser.call(mut p: KotlinParser, mut c: Chain, base: str, given: Vec<TypeForm>, parent: u64) -> u64 {
+    let me = parent
+    let callee = c.last
+    if callee != NONE {
+        // In `a.b.c()`, `a.b` is a reference.
+        let dot = std.text.rfind(c.names, ".") ?? 0
+        let value = if c.is_single() { c.before } else { NONE }
+        if dot > 0 {
+            let receiver = c.clone()
+            receiver.names = c.names[..dot].clone()
+            receiver.last = c.previous
+            receiver.dot = c.previous_dot
+            value = p.refer(mut receiver, parent)
+        }
+        let is_cut = c.names.starts_with(".") || (!base.is_empty() && c.names.starts_with("$base."))
+        me = p.open(Draft {
+            kind: "call"
+            name: if is_cut { p.text(callee) } else { c.names.clone() }
+            at: p.tokens[callee].start
+            node: callee
+            parent
+            words: if c.is_safe && c.is_single() { ["safe-call"] } else { [] }
+            receiver: if !base.is_empty() && c.names == "$base.${p.text(callee)}" { base.clone() } else { "" }
+            before: p.before_dot(c.start, c.dot, value)
+            type_arguments: given.clone()
+        })
+    }
+    if p.kind() == .OpenParen && !p.at_newline() {
+        let names = p.arguments(me, callee != NONE)
+        if callee != NONE {
+            p.file.entities[me].passes = names
+        }
+    }
+    while p.lambda_at() != NONE {
+        p.at = p.lambda_at()
+        p.lambda(me)
+    }
+    if callee != NONE {
+        p.close(me)
+    }
+    callee
+}
+
+/// Reads `(a, b = c, *d)` or `[a, b]`, and gives back the names in it: here, `b`.
+priv fn KotlinParser.arguments(mut p: KotlinParser, parent: u64, is_call: bool) -> Vec<str> {
+    let names: Vec<str> = []
+    let flat = p.flat
+    let no_lambda = p.no_lambda
+    p.flat = true
+    p.no_lambda = false
+    let end: K = if p.kind() == .OpenBracket { .CloseBracket } else { .CloseParen }
+    p.advance()
+    while p.kind() != end && !p.is_over() {
+        let start = p.at
+        let argument = p.entity("argument", parent)
+        if p.kind() == .Name && p.ahead(1) == .Assign {
+            names.push(p.text(p.at))
+            argument.name = p.text(p.at)
+            p.skip(2)
+        }
+        let me = if is_call { p.open(move argument) } else { NONE }
+        if p.kind() == .Star {
+            p.advance()
+        }
+        let from = p.tokens[p.at].start
+        let value = p.expression(parent)
+        if is_call {
+            p.evaluates(me, value)
+            let to = std.num.max(from, p.tokens[p.at - 1].end)
+            p.file.entities[me].from = from
+            p.file.entities[me].to = to
+            p.file.entities[me].words = literal_words(p.file.src[from..to])
+            p.close(me)
+        }
+        if p.kind() is .CloseParen | .CloseBracket && p.kind() != end {
+            p.trouble()
+            break
+        }
+        p.separator(start, end)
+    }
+    p.flat = flat
+    p.no_lambda = no_lambda
+    p.expect(end)
+    names
+}
+
+/// Whether this is `(val a, val b) = pair`, which names no single property, like `val (a, b)`.
+priv fn KotlinParser.at_destructuring(p: KotlinParser) -> bool {
+    if !(p.kind() is .OpenParen | .OpenBracket) || p.after_group(p.at) == NONE {
+        return false
+    }
+    let i = p.at + 1
+    while p.tokens[i].kind == .At {
+        i = p.after_annotation(i)
+    }
+    p.tokens[i].kind is .Val | .Var
+}
+
+/// Reads an operand that isn't a plain name. Returns what `expression` does, if it's in parentheses.
+priv fn KotlinParser.primary(mut p: KotlinParser, parent: u64) -> u64 {
+    if p.kind() == .OpenParen && !p.at_destructuring() {
+        return p.parenthesized(parent)
+    }
+    p.other_primary(parent)
+    NONE
+}
+
+priv fn KotlinParser.other_primary(mut p: KotlinParser, parent: u64) {
+    if p.at_destructuring() {
+        p.skip_group()
+        if p.kind() == .Assign {
+            p.advance()
+            let _ = p.expression(parent)
+        }
+        return
+    }
+    match p.kind() {
+        .Literal => p.advance()
+        .Quote => p.string(parent)
+        .OpenBracket => {
+            let _ = p.arguments(parent, false)
+        }
+        .OpenBrace => p.lambda(parent)
+        .ColonColon => p.callable(p.at, NONE, parent)
+        .This => {
+            p.advance()
+            let _ = p.jump_label()
+        }
+        .Super => {
+            p.advance()
+            p.skip_type_arguments()
+            let _ = p.jump_label()
+        }
+        .If => p.if_expression(parent)
+        .When => p.when_expression(parent)
+        .Try => p.try_expression(parent)
+        .For => p.for_loop(parent)
+        .While => {
+            let me = p.open_flow("loop", "while", parent, NONE)
+            p.advance()
+            p.checked("condition", parent, me)
+            p.loop_body(parent, me)
+            p.close_flow(me)
+        }
+        .Do => {
+            let me = p.open_flow("loop", "do", parent, NONE)
+            p.advance()
+            if p.kind() != .While {
+                p.loop_body(parent, me)
+            }
+            p.expect(.While)
+            p.checked("condition", parent, me)
+            p.close_flow(me)
+        }
+        .Return => {
+            let me = p.jump("return", parent)
+            if !p.at_newline() && p.at_expression() {
+                let value = p.open_flow("value", "", parent, me)
+                p.value_part(me, value, parent)
+                p.close_flow(value)
+                if p.returns_from != NONE && !p.file.entities[me].words.contains("labelled") {
+                    for v in p.file.entities[me].values.clone() {
+                        p.file.entities[p.returns_from].values.push(v)
+                    }
+                }
+            }
+            p.close_flow(me)
+        }
+        .Throw => {
+            p.throws += 1
+            let me = p.jump("throw", parent)
+            let value = p.open_flow("value", "", parent, me)
+            p.value_part(me, value, parent)
+            p.close_flow(value)
+            p.close_flow(me)
+        }
+        .Break => {
+            let me = p.jump("break", parent)
+            p.close_flow(me)
+        }
+        .Continue => {
+            let me = p.jump("continue", parent)
+            p.close_flow(me)
+        }
+        .Object => {
+            p.advance()
+            p.supertypes(parent, false)
+            let outer = p.returns_from
+            p.returns_from = NONE
+            if p.kind() == .OpenBrace {
+                p.members(parent, false)
+            }
+            p.returns_from = outer
+        }
+        .Fun => p.anonymous_function(parent)
+        _ => p.trouble()
+    }
+}
+
+/// Reads `return`, `break@loop` and the like, up to the value.
+priv fn KotlinParser.jump(mut p: KotlinParser, kind: str, parent: u64) -> u64 {
+    let me = p.open_flow(kind, kind, parent, NONE)
+    p.advance()
+    if p.jump_label() {
+        p.file.say(me, "labelled")
+    }
+    me
+}
+
+/// Skips the `@label` after `return`, `this` and the like. True if there was one.
+priv fn KotlinParser.jump_label(mut p: KotlinParser) -> bool {
+    if p.kind() == .At && p.is_glued(p.at) && p.ahead(1) == .Name {
+        p.skip(2)
+        return true
+    }
+    false
+}
+
+priv fn KotlinParser.at_expression(p: KotlinParser) -> bool {
+    !(p.kind() is .End | .EndQuote | .CloseHole | .CloseParen | .CloseBrace | .CloseBracket | .Comma | .Semicolon | .Colon | .Arrow | .Else | .LineOperator | .Dot | .SafeDot)
+}
+
+priv fn KotlinParser.string(mut p: KotlinParser, parent: u64) {
+    p.advance()
+    while !(p.kind() is .EndQuote | .End) {
+        match p.kind() {
+            .Name | .This => {
+                let e = p.entity("reference", parent)
+                e.name = p.text(p.at)
+                p.advance()
+                let me = p.open(move e)
+                p.close(me)
+            }
+            .OpenHole => {
+                let flat = p.flat
+                let no_lambda = p.no_lambda
+                p.flat = false
+                p.no_lambda = false
+                p.advance()
+                p.statements(parent)
+                p.expect(.CloseHole)
+                p.flat = flat
+                p.no_lambda = no_lambda
+            }
+            _ => p.advance()
+        }
+    }
+    p.expect(.EndQuote)
+}
+
+priv fn KotlinParser.parenthesized(mut p: KotlinParser, parent: u64) -> u64 {
+    if p.kind() != .OpenParen {
+        p.trouble()
+        return NONE
+    }
+    let flat = p.flat
+    let no_lambda = p.no_lambda
+    p.flat = true
+    p.no_lambda = false
+    p.advance()
+    let value = p.expression(parent)
+    p.flat = flat
+    p.no_lambda = no_lambda
+    p.expect(.CloseParen)
+    value
+}
+
+/// Adds a branch, loop or part of one that starts here. `owner` is what it's a part of, or `NONE`.
+priv fn KotlinParser.open_flow(mut p: KotlinParser, kind: str, name: str, parent: u64, owner: u64) -> u64 {
+    let e = p.entity(kind, parent)
+    e.name = name.clone()
+    e.inside = owner
+    p.open(move e)
+}
+
+/// Ends it before the current token.
+priv fn KotlinParser.close_flow(mut p: KotlinParser, e: u64) {
+    let from = p.file.entities[e].at
+    p.file.leave_code(e, from, std.num.max(from, p.tokens[p.at - 1].end))
+}
+
+/// Reads the parentheses after `if`, `when` or `while`.
+priv fn KotlinParser.checked(mut p: KotlinParser, kind: str, parent: u64, owner: u64) {
+    let first = p.at + 1
+    let me = p.open_flow(kind, "", parent, owner)
+    p.evaluates(me, p.parenthesized(parent))
+    p.close_inner(me, first)
+}
+
+/// Ends something in brackets, whose code starts at token `first`.
+priv fn KotlinParser.close_inner(mut p: KotlinParser, e: u64, first: u64) {
+    let from = p.tokens[std.num.min(first, p.tokens.len() - 1)].start
+    if p.file.entities[e].kind is "condition" | "subject" {
+        p.file.entities[e].at = from
+    }
+    let to = if p.at > first + 1 { p.tokens[p.at - 2].end } else { from }
+    p.file.leave_code(e, from, std.num.max(from, to))
+}
+
+/// Reads the body of a control structure: a block or one expression.
+priv fn KotlinParser.branch(mut p: KotlinParser, parent: u64) {
+    if p.kind() == .OpenBrace {
+        p.block(parent)
+    } else if p.kind() != .Semicolon {
+        let is_leaving = p.kind() is .Return | .Throw | .Break | .Continue
+        p.tail = p.statement(parent)
+        p.file.say(p.tail, "alone")
+        p.was_empty = false
+        p.was_leaving = is_leaving
+    } else {
+        p.tail = NONE
+        p.was_empty = true
+        p.was_leaving = false
+    }
+}
+
+/// Reads a body as a part of `owner`.
+priv fn KotlinParser.code_of(mut p: KotlinParser, kind: str, parent: u64, owner: u64) -> u64 {
+    let first = p.at
+    let is_block = p.kind() == .OpenBrace
+    let me = p.open_flow(kind, "", parent, owner)
+    p.branch(parent)
+    p.tails.insert(me, p.tail)
+    if p.was_empty {
+        p.file.entities[me].words.push("empty")
+    }
+    if p.was_leaving {
+        p.file.entities[me].words.push("leaving")
+    }
+    if is_block {
+        p.close_inner(me, first + 1)
+    } else {
+        p.close_flow(me)
+    }
+    p.file.entities[me].end = p.tokens[p.at - 1].end
+    me
+}
+
+/// Reads one branch of the `if` or `when` at byte `group`, as a part of `owner`. An `else if` has no owner,
+/// because its own branches count.
+priv fn KotlinParser.arm(mut p: KotlinParser, parent: u64, group: u64, index: u64, owner: u64, is_else: bool) {
+    let outer = p.leaves
+    p.leaves = p.kind() is .Return | .Throw
+    let from = p.file.entities.len()
+    if owner == NONE {
+        p.branch(parent)
+    } else {
+        let me = p.code_of("branch", parent, owner)
+        if is_else {
+            p.file.entities[me].words.push("else")
+        }
+    }
+    p.file.arms.push(Arm { group, index, from, to: p.file.entities.len(), leaves: p.leaves })
+    p.leaves = outer
+}
+
+priv fn KotlinParser.if_expression(mut p: KotlinParser, parent: u64) {
+    let group = p.tokens[p.at].start
+    let chain = p.chain
+    p.chain = NONE
+    let me = if chain == NONE { p.open_flow("if", "if", parent, NONE) } else { chain }
+    p.advance()
+    p.checked("condition", parent, me)
+    if p.kind() != .Else {
+        p.arm(parent, group, 0, me, false)
+    }
+    if p.kind() == .Semicolon && p.ahead(1) == .Else {
+        p.advance()
+    }
+    // `else ->` belongs to a surrounding `when`.
+    if p.kind() == .Else && p.ahead(1) != .Arrow {
+        p.advance()
+        // `else if` adds its branches to the same `if`.
+        let is_chain = p.kind() == .If
+        if is_chain {
+            p.chain = me
+        }
+        p.arm(parent, group, 1, if is_chain { NONE } else { me }, true)
+    }
+    if chain == NONE {
+        p.close_flow(me)
+    }
+}
+
+priv fn KotlinParser.when_expression(mut p: KotlinParser, parent: u64) {
+    let group = p.tokens[p.at].start
+    let index: u64 = 0
+    let me = p.open_flow("when", "when", parent, NONE)
+    p.advance()
+    let flat = p.flat
+    let no_lambda = p.no_lambda
+    if p.kind() == .OpenParen {
+        let first = p.at + 1
+        let subject = p.open_flow("subject", "", parent, me)
+        p.flat = true
+        p.advance()
+        if !p.declaration(parent, false) {
+            p.value_for(subject, parent)
+        }
+        p.expect(.CloseParen)
+        p.close_inner(subject, first)
+    }
+    p.flat = false
+    p.no_lambda = false
+    p.expect(.OpenBrace)
+    while p.kind() != .CloseBrace && !p.is_over() {
+        let start = p.at
+        let is_else = p.kind() == .Else
+        if is_else {
+            p.advance()
+        } else {
+            p.when_conditions(parent, me)
+        }
+        if p.kind() == .If {
+            // `else if a ->` isn't everything else.
+            is_else = false
+            p.advance()
+            let guard = p.open_flow("condition", "", parent, me)
+            p.value_for(guard, parent)
+            p.close_flow(guard)
+        }
+        p.expect(.Arrow)
+        if p.at != start {
+            p.arm(parent, group, index, me, is_else)
+            index += 1
+        }
+        while p.kind() == .Semicolon {
+            p.advance()
+        }
+        if p.at == start {
+            p.advance()
+        }
+    }
+    p.expect(.CloseBrace)
+    p.flat = flat
+    p.no_lambda = no_lambda
+    if index == 0 {
+        p.file.entities[me].words.push("empty")
+    }
+    p.close_flow(me)
+}
+
+priv fn KotlinParser.when_conditions(mut p: KotlinParser, parent: u64, owner: u64) {
+    loop {
+        let me = p.open_flow("condition", "", parent, owner)
+        if p.kind() == .Is {
+            p.advance()
+            p.skip_type()
+        } else {
+            let is_in = p.kind() == .In
+            if is_in {
+                p.advance()
+            }
+            p.value_for(if is_in { NONE } else { me }, parent)
+        }
+        p.close_flow(me)
+        if p.kind() != .Comma {
+            return
+        }
+        p.advance()
+        if p.kind() == .Arrow {
+            return
+        }
+    }
+}
+
+priv fn KotlinParser.try_expression(mut p: KotlinParser, parent: u64) {
+    let me = p.open(Draft { kind: "try", name: "try", at: p.tokens[p.at].start, node: p.at, parent })
+    p.advance()
+    let _ = p.code_of("body", parent, me)
+    while p.is_name("catch") && p.ahead(1) == .OpenParen {
+        p.skip(2)
+        let e = p.entity("catch", parent)
+        e.inside = me
+        while p.kind() == .At {
+            p.annotation(mut e.annotations)
+        }
+        p.name(mut e)
+        if p.kind() == .Colon {
+            p.advance()
+            e.set_type(p.type_form())
+        }
+        if p.kind() == .Comma {
+            p.advance()
+        }
+        p.expect(.CloseParen)
+        let caught = p.open(move e)
+        let throws = p.throws
+        p.block(parent)
+        p.tails.insert(caught, p.tail)
+        if p.was_empty {
+            p.file.entities[caught].words.push("empty")
+        }
+        if p.was_leaving {
+            p.file.entities[caught].words.push("leaving")
+        }
+        if p.throws > throws {
+            p.file.entities[caught].words.push("rethrows")
+        }
+        p.close(caught)
+    }
+    if p.is_name("finally") && p.ahead(1) == .OpenBrace {
+        p.advance()
+        let ending = p.code_of("finally", parent, me)
+        p.drop(p.tail)
+        let _ = p.tails.remove(ending)
+    }
+    p.file.entities[me].from = p.file.entities[me].at
+    p.file.entities[me].to = p.tokens[p.at - 1].end
+    p.close(me)
+}
+
+priv fn KotlinParser.for_loop(mut p: KotlinParser, parent: u64) {
+    let me = p.open_flow("loop", "for", parent, NONE)
+    p.advance()
+    if p.kind() != .OpenParen {
+        p.trouble()
+        p.close_flow(me)
+        return
+    }
+    let flat = p.flat
+    let no_lambda = p.no_lambda
+    p.flat = true
+    p.no_lambda = false
+    p.advance()
+    let ignored = p.entity("", parent)
+    p.modifiers(mut ignored)
+    if p.kind() is .OpenParen | .OpenBracket {
+        p.skip_group()
+    } else {
+        p.expect(.Name)
+    }
+    if p.kind() == .Colon {
+        p.advance()
+        p.skip_type()
+    }
+    p.expect(.In)
+    let subject = p.open_flow("subject", "", parent, me)
+    p.value_for(subject, parent)
+    p.close_flow(subject)
+    p.flat = flat
+    p.no_lambda = no_lambda
+    p.expect(.CloseParen)
+    p.loop_body(parent, me)
+    p.close_flow(me)
+}
+
+/// Reads what a loop repeats, and marks the calls directly in it.
+priv fn KotlinParser.loop_body(mut p: KotlinParser, parent: u64, owner: u64) {
+    let from = p.file.entities.len()
+    let _ = p.code_of("body", parent, owner)
+    p.drop(p.tail)
+    for i in from..p.file.entities.len() {
+        let is_new = !p.file.entities[i].words.contains("repeated")
+        if p.file.entities[i].kind == "call" && p.file.entities[i].parent == parent && is_new {
+            p.file.entities[i].words.push("repeated")
+        }
+    }
+}
+
+priv fn KotlinParser.anonymous_function(mut p: KotlinParser, parent: u64) {
+    p.advance()
+    if p.kind() != .OpenParen {
+        // `fun Receiver.(x) ..`
+        p.skip_receiver()
+    }
+    p.parameters(parent, false)
+    if p.kind() == .Colon {
+        p.advance()
+        p.skip_type()
+    }
+    p.body(parent, NONE)
+}
+
+priv fn KotlinParser.skip_receiver(mut p: KotlinParser) {
+    p.expect(.Name)
+    p.skip_type_arguments()
+    while p.kind() is .Dot | .SafeDot | .Question {
+        p.advance()
+        if p.kind() == .Name {
+            p.advance()
+            p.skip_type_arguments()
+        }
+    }
+}

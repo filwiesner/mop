@@ -1,0 +1,87 @@
+# Slots: parameters that take a composable.
+
+rule compose.slot-called-once {
+  filed 2026-12-24
+  reason "A slot keeps its own state, such as scroll position or typed text. Called in two places, it is two copies, and switching between them in an `if` starts over. Call it in one place and vary what is around it, or keep it in `remember { movableContentOf { .. } }`."
+  source "https://android.googlesource.com/platform/frameworks/support/+/androidx-main/compose/docs/compose-component-api-guidelines.md#lifecycle-expectations-for-slot-parameters"
+
+  when kotlin {
+    compose.composable(Fun)
+    Fun has parameter Slot
+    compose.slot(Slot)
+    Fun contains call First
+    First calls Slot
+    Fun contains call Second
+    Second calls Slot
+    any {
+      First runs-before Second
+      First instead-of Second
+    }
+  }
+  warning at Second "`{Fun}` calls its slot `{Slot}` in more than one place"
+
+  kotlin {
+    bad """
+      @Composable
+      fun Panel(isWide: Boolean, content: @Composable () -> Unit) {
+          if (isWide) Row { content() } else Column { content() }
+      }
+    """
+
+    bad """
+      @Composable
+      fun Mirror(content: @Composable () -> Unit) {
+          Row {
+              content()
+              content.invoke()
+          }
+      }
+    """
+
+    good """
+      @Composable
+      fun Panel(isWide: Boolean, modifier: Modifier = Modifier, content: @Composable () -> Unit) {
+          // Moves between the two with its state
+          val movable = remember { movableContentOf { content() } }
+          if (isWide) Row(modifier) { movable() } else Column(modifier) { movable() }
+      }
+    """
+
+    good """
+      @Composable
+      fun Panel(title: @Composable () -> Unit, modifier: Modifier = Modifier, content: @Composable () -> Unit) {
+          Column(modifier) {
+              title()
+              content()
+          }
+      }
+    """
+  }
+}
+
+rule compose.content-last {
+  filed 2026-12-24
+  reason "The main content goes last so callers can write it as a trailing lambda, like in Compose's own layouts."
+  source "https://mrmans0n.github.io/compose-rules/rules/#slots-for-main-content-should-be-the-trailing-lambda"
+
+  when kotlin {
+    compose.composable(Fun)
+    Fun has parameter Content
+    Content named "content"
+    compose.slot(Content)
+    not Content is last
+  }
+  warning at Content "`{Content}` should be the last parameter of `{Fun}`"
+
+  kotlin {
+    bad """
+      @Composable
+      fun Panel(content: @Composable () -> Unit, title: String) {}
+    """
+
+    good """
+      @Composable
+      fun Panel(title: String, modifier: Modifier = Modifier, content: @Composable () -> Unit) {}
+    """
+  }
+}

@@ -1,0 +1,97 @@
+namespace mop
+
+/// Everything rules can see in a file, one entity per line. Empty details are left out.
+/// `languages/kotlin/compare/` checks this text against the official Kotlin parser.
+pub fn Reading.describe(f: Reading) -> str {
+    let places = Places.new(f)
+    let out = ""
+    let nodes: Map<u64, u64> = Map.new()
+    for i in 0..f.entities.len() {
+        if f.entities[i].kind is "call" | "operation" | "reference" {
+            nodes.insert(f.entities[i].node, i)
+        }
+    }
+    for i in 0..f.entities.len() {
+        let e = f.entities[i]
+        out.push("${f.path}\t${places.at(e.at)}\t${e.kind}\t${e.name}")
+        let around = if is_part(e.kind) || e.kind == "catch" { e.inside } else { e.parent }
+        if around != NONE {
+            let p = f.entities[around]
+            out.push("\tin=${p.kind} ${p.name}@${places.at(p.at)}")
+        }
+        if e.kind is "comment" | "doc" | "tag" | "argument" | "default" | "condition" | "subject" | "target" | "value" | "operand" || (e.kind is "receiver" | "reference" | "type" | "type-argument" | "type-parameter" | "supertype" | "input" | "result" && e.to > 0) {
+            push_detail(mut out, "written", one_line(f.written(i)))
+        }
+        let arms: Vec<str> = []
+        for a in f.arms {
+            if a.holds(i) {
+                arms.push("${places.at(a.group)}/${a.index}${if a.leaves { "!" } else { "" }}")
+            }
+        }
+        push_details(mut out, "branches", arms)
+        push_detail(mut out, "default", one_line(e.default))
+        push_details(mut out, "words", e.words)
+        push_details(mut out, "modifiers", e.modifiers)
+        push_details(mut out, "annotations", e.annotations)
+        push_details(mut out, "passes", e.passes)
+        let values: Vec<str> = []
+        for v in e.values {
+            if nodes.lookup(v) is .Some(k) {
+                values.push(places.at(f.entities[k].at))
+            }
+        }
+        push_details(mut out, "evaluates-to", values)
+        out.push("\n")
+    }
+    out
+}
+
+priv fn push_detail(mut out: str, label: str, value: str) {
+    if !value.is_empty() {
+        out.push("\t$label=$value")
+    }
+}
+
+priv fn push_details(mut out: str, label: str, values: Vec<str>) {
+    let sorted: Vec<str> = []
+    for v in values {
+        if !sorted.contains(v) {
+            sorted.push(v.clone())
+        }
+    }
+    sorted.sort()
+    push_detail(mut out, label, std.text.join(sorted, ","))
+}
+
+priv fn one_line(s: str) -> str {
+    std.text.join(std.text.split_whitespace(s), " ")
+}
+
+/// Line starts, for turning many offsets into positions.
+priv struct Places {
+    starts: Vec<u64>
+}
+
+priv fn Places.new(f: Reading) -> Places {
+    let starts: Vec<u64> = [0]
+    for i in 0..f.src.len() {
+        if f.src.byte(i) == '\n' {
+            starts.push(i + 1)
+        }
+    }
+    Places { starts }
+}
+
+priv fn Places.at(p: Places, offset: u64) -> str {
+    let low: u64 = 0
+    let high = p.starts.len()
+    while high - low > 1 {
+        let mid = (low + high) / 2
+        if p.starts[mid] <= offset {
+            low = mid
+        } else {
+            high = mid
+        }
+    }
+    "${low + 1}:${offset - p.starts[low] + 1}"
+}

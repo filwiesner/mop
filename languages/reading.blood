@@ -1,0 +1,616 @@
+namespace mop
+
+/// One thing rules can talk about, with all that's known while its file is read. `finish` keeps what rules need.
+pub struct Draft {
+    /// `function`, `parameter`, `property`, `class`, `interface`, `object`, `enum`, `enum-entry`,
+    /// `struct`, `protocol`, `extension`, `call`, `reference` as in `a.b`, `macro` as in `#Preview`, `import`,
+    /// `context` as in `context(a: A)`, or one from `is_part` or `is_flow`.
+    pub kind: str
+    pub name: str
+    /// Byte offset findings point at.
+    pub at: u64
+    /// The syntax node this came from.
+    pub node: u64
+    pub parent: u64
+    /// Like `parent`, but can also be a part of it, such as an argument or a lambda.
+    pub inside: u64 = NONE
+    /// One past the last entity nested in this one.
+    pub next: u64 = 0
+    /// The byte after it, if that's known.
+    pub end: u64 = 0
+    /// Which comment documents it, or `NONE`.
+    pub doc: u64 = NONE
+    /// What mop says of it, such as `nullable` or `local`.
+    pub words: Vec<str> = []
+    /// Keywords written before it, such as `private`, `var` or Swift's `private(set)`.
+    pub modifiers: Vec<str> = []
+    pub annotations: Vec<str> = []
+    /// The type it's declared with, or the one a function returns. Empty when the code doesn't say.
+    pub typed: Vec<TypeForm> = []
+    /// The type an extension is on.
+    pub extended: Vec<TypeForm> = []
+    pub supertypes: Vec<TypeForm> = []
+    pub type_parameters: Vec<TypeForm> = []
+    /// The `A` in `load<A>()`.
+    pub type_arguments: Vec<TypeForm> = []
+    /// The `super` or `this` a call is on. Names before a call are in its name.
+    pub receiver: str = ""
+    /// Where the value of an argument, a default or a Kotlin property is in the source, or the code of
+    /// something `is_flow` knows.
+    pub from: u64 = 0
+    pub to: u64 = 0
+    /// Source text of a default value; empty when there is none.
+    pub default: str = ""
+    /// Nodes this evaluates to: an initializer, an expression body or returned expressions.
+    pub values: Vec<u64> = []
+    /// The names a call gives its arguments: `key` in `items(a, key = b)`.
+    pub passes: Vec<str> = []
+    /// Nodes of the calls this one is chained onto: `Text(..)` for `padding` in `Text(..).padding()`.
+    pub modifies: Vec<u64> = []
+    /// What's before the last dot of a call or reference.
+    pub before: Option<Before> = .None
+}
+
+/// A type as it's written, or a type parameter with what it's bound to.
+pub struct TypeForm {
+    /// Without type arguments. Every function type is a `function`, and Swift's `[A]` is an `Array`.
+    pub name: str = ""
+    /// Where it is in the source, or 0 and 0 when the code leaves it out.
+    pub from: u64 = 0
+    pub to: u64 = 0
+    /// `nullable`, or `forced` for Swift's `A!`.
+    pub words: Vec<str> = []
+    pub modifiers: Vec<str> = []
+    pub annotations: Vec<str> = []
+    pub arguments: Vec<TypeForm> = []
+    /// What a function type is on, takes and returns.
+    pub receiver: Vec<TypeForm> = []
+    pub takes: Vec<TypeForm> = []
+    pub returns: Vec<TypeForm> = []
+    pub bounds: Vec<TypeForm> = []
+}
+
+/// Declares `e` with this type, unless it couldn't be read.
+pub fn Draft.set_type(mut e: Draft, t: TypeForm) {
+    e.typed = if t.name.is_empty() { [] } else { [t.clone()] }
+    if t.words.contains("nullable") {
+        e.words.push("nullable")
+    }
+}
+
+/// The name of its type, or nothing.
+pub fn Draft.type_name(e: Draft) -> str {
+    if e.typed.is_empty() { "" } else { e.typed[0].name.clone() }
+}
+
+/// What's before a dot: where it is in the source, and the node of what it evaluates to, or `NONE`.
+@derive(Copy)
+pub struct Before {
+    pub from: u64
+    pub to: u64
+    pub value: u64
+}
+
+/// Everything that was read from one file.
+pub struct Reading {
+    pub path: str
+    pub lang: Lang
+    pub package: str = ""
+    pub imports: Vec<Import> = []
+    pub entities: Vec<Draft> = []
+    /// Only for Swift. A name is listed once for each declaration that mentions it.
+    pub mentions: Vec<Mention> = []
+    pub arms: Vec<Arm> = []
+    /// Snippets rarely show imports, so there an unresolved name may match by its last part.
+    pub snippet: bool = false
+    /// Where the parser lost track, if it did. Declarations near it may be missing.
+    pub error_at: Option<u64> = .None
+    pub src: str = ""
+    pub comments: Vec<Comment> = []
+    /// Entities being read, outermost first.
+    pub unfinished: Vec<u64> = []
+}
+
+/// Whether this is part of another entity. Parts are only seen by rules that ask for them.
+pub fn is_part(kind: str) -> bool {
+    is_flow_part(kind) || kind is "doc" | "tag" | "type" | "type-argument" | "type-parameter" | "annotation" | "supertype" | "receiver" | "input" | "result" | "argument" | "lambda" | "default"
+}
+
+priv fn is_flow_part(kind: str) -> bool {
+    kind is "branch" | "condition" | "subject" | "body" | "finally" | "target" | "value" | "operand"
+}
+
+pub fn is_statement(kind: str) -> bool {
+    kind is "if" | "guard" | "when" | "switch" | "loop" | "try" | "do" | "await" | "return" | "throw" | "break" | "continue" | "assignment" | "operation" | "ternary"
+}
+
+/// Statements such as branches and loops, and their parts. Code in them still belongs to the call or
+/// declaration around them.
+pub fn is_flow(kind: str) -> bool {
+    is_statement(kind) || kind == "catch" || is_flow_part(kind)
+}
+
+pub const PART_MARKS: Marks = marks_of_kinds(false)
+pub const FLOW_MARKS: Marks = marks_of_kinds(true)
+
+/// The kinds that `is_flow` knows, or those that `is_part` does.
+fn marks_of_kinds(flow: bool) -> Marks {
+    let out = NO_MARKS
+    let from: u64 = 1
+    for i in 1..KINDS.len() {
+        if KINDS.byte(i) == ' ' {
+            if (if flow { is_flow(KINDS[from..i]) } else { is_part(KINDS[from..i]) }) {
+                out = out.with(term(KINDS[from..i]))
+            }
+            from = i + 1
+        }
+    }
+    out
+}
+
+/// Whether code can be said to be in this: a function, type, macro or property. Local properties and
+/// parameters don't count, only what they're in.
+pub fn Draft.is_owner(e: Draft) -> bool {
+    e.kind is "function" | "macro" | "extension" || TYPES.contains(" ${e.kind} ") || (e.kind == "property" && !e.words.contains("local"))
+}
+
+/// Adds a type and everything in it.
+priv fn Reading.type_part(mut f: Reading, e: u64, inside: u64, kind: str, t: TypeForm) {
+    let me = f.part(e, inside, kind, t.name)
+    if t.to > 0 {
+        f.entities[me].at = t.from
+    }
+    f.fill_type(me, t)
+}
+
+/// Says what an entity for a type is.
+pub fn Reading.fill_type(mut f: Reading, me: u64, t: TypeForm) {
+    f.entities[me].from = t.from
+    f.entities[me].to = t.to
+    f.entities[me].words = t.words.clone()
+    f.entities[me].modifiers = t.modifiers.clone()
+    f.type_parts(me, me, t)
+    f.entities[me].next = f.entities.len()
+}
+
+priv fn Reading.type_parts(mut f: Reading, e: u64, me: u64, t: TypeForm) {
+    for a in t.annotations {
+        let _ = f.part(e, me, "annotation", a)
+    }
+    for (kind, all) in [("receiver", t.receiver.clone()), ("input", t.takes.clone()), ("result", t.returns.clone()), ("type-argument", t.arguments.clone()), ("type", t.bounds.clone())] {
+        for one in all {
+            f.type_part(e, me, kind, one)
+        }
+    }
+}
+
+/// Code as it's written: an argument's or default's value, or a name with what's before it.
+pub fn Reading.written(f: Reading, e: u64) -> str {
+    let one = f.entities[e]
+    if one.kind is "comment" | "doc" | "tag" { comment_text(f.src[one.from..one.to].clone()) } else if one.to > 0 { f.src[one.from..one.to].trim() } else { one.name.trim() }
+}
+
+/// Adds an entity whose contents come next, until `leave`.
+pub fn Reading.enter(mut f: Reading, move e: Draft) -> u64 {
+    if e.inside == NONE && !f.unfinished.is_empty() {
+        e.inside = f.unfinished[f.unfinished.len() - 1]
+    }
+    let is_around = !is_flow(e.kind)
+    f.entities.push(move e)
+    if is_around {
+        f.unfinished.push(f.entities.len() - 1)
+    }
+    f.entities.len() - 1
+}
+
+pub fn Reading.leave(mut f: Reading, e: u64) {
+    f.parts_of(e)
+    f.entities[e].next = f.entities.len()
+    while !f.unfinished.is_empty() && f.unfinished[f.unfinished.len() - 1] >= e {
+        f.unfinished.truncate(f.unfinished.len() - 1)
+    }
+}
+
+/// Adds something `e` says about itself, in `e` or in one of its parts, and returns its index.
+pub fn Reading.part(mut f: Reading, e: u64, inside: u64, kind: str, name: str) -> u64 {
+    let at = f.entities[e].at
+    let node = f.entities[e].node
+    f.entities.push(Draft { kind: kind.clone(), name: name.clone(), at, node, parent: inside, inside })
+    let me = f.entities.len() - 1
+    f.entities[me].next = me + 1
+    me
+}
+
+/// Says that the code of `e` is from byte `from` to `to`, and that nothing more is in it.
+pub fn Reading.leave_code(mut f: Reading, e: u64, from: u64, to: u64) {
+    f.entities[e].from = from
+    f.entities[e].to = to
+    for w in literal_words(f.src[from..to]) {
+        f.entities[e].words.push(w.clone())
+    }
+    f.leave(e)
+}
+
+/// The entity for a whole statement from byte `from` to `to`, or `NONE`. Entities in it start at `first`, and
+/// `call` is the node of the call or reference it consists of, if it does.
+pub fn Reading.statement(f: Reading, first: u64, from: u64, to: u64, call: u64) -> u64 {
+    if first < f.entities.len() && f.entities[first].at == from && f.entities[first].to == to && is_statement(f.entities[first].kind) {
+        return first
+    }
+    if call != NONE {
+        for i in first..f.entities.len() {
+            if f.entities[i].kind is "call" | "reference" && f.entities[i].node == call {
+                return i
+            }
+        }
+    }
+    NONE
+}
+
+/// One of the operators in an expression.
+pub struct Operator {
+    pub name: str
+    pub node: u64
+    /// The higher, the tighter it binds.
+    pub rank: u64
+    /// `a ?? b ?? c` is `a ?? (b ?? c)`.
+    pub is_from_right: bool = false
+}
+
+/// Which of the operators between `from` and `to` is applied last.
+pub fn last_applied(all: Vec<Operator>, from: u64, to: u64) -> u64 {
+    let last = from
+    for i in from + 1..to {
+        if all[i].rank < all[last].rank || (all[i].rank == all[last].rank && !all[i].is_from_right) {
+            last = i
+        }
+    }
+    last
+}
+
+/// `forced` for `a!!` and `a as! B`, and `optional` for `a as? B`.
+pub fn operator_words(name: str, is_postfix: bool) -> Vec<str> {
+    if name is "!!" | "as!" || (name == "!" && is_postfix) { ["forced"] } else if name == "as?" { ["optional"] } else { [] }
+}
+
+/// Adds a word to an entity, if there is one.
+pub fn Reading.say(mut f: Reading, e: u64, word: str) {
+    if e != NONE && !f.entities[e].words.contains(word) {
+        f.entities[e].words.push(word.clone())
+    }
+}
+
+priv fn Reading.parts_of(mut f: Reading, e: u64) {
+    if is_part(f.entities[e].kind) {
+        return
+    }
+    f.doc_part(e)
+    for a in f.entities[e].annotations.clone() {
+        let _ = f.part(e, e, "annotation", a)
+    }
+    let result = if f.entities[e].kind == "function" { "result" } else { "type" }
+    for (kind, all) in [("type-parameter", f.entities[e].type_parameters.clone()), ("type-argument", f.entities[e].type_arguments.clone()), ("supertype", f.entities[e].supertypes.clone()), ("receiver", f.entities[e].extended.clone()), (result, f.entities[e].typed.clone())] {
+        for t in all {
+            f.type_part(e, e, kind, t)
+        }
+    }
+    if f.entities[e].before is .Some(before) {
+        // The `a.b` in `a.b.c()`. Anything more than names isn't copied.
+        let name = f.entities[e].name.clone()
+        let dot = std.text.rfind(name, ".") ?? 0
+        let r = f.part(e, e, "receiver", if f.entities[e].receiver.is_empty() { name[..dot].clone() } else { f.entities[e].receiver.clone() })
+        if f.entities[r].name.is_empty() || name.starts_with(".") {
+            f.entities[r].from = before.from
+            f.entities[r].to = before.to
+        }
+        if before.value != NONE {
+            f.entities[r].values.push(before.value)
+        }
+    } else if !f.entities[e].receiver.is_empty() {
+        let _ = f.part(e, e, "receiver", f.entities[e].receiver.clone())
+    }
+    if !f.entities[e].default.is_empty() {
+        let d = f.part(e, e, "default", f.entities[e].default.clone())
+        f.entities[d].words = literal_words(f.entities[d].name)
+    } else if f.entities[e].kind == "property" && f.entities[e].to > 0 {
+        // What a Kotlin property starts with can be long, so it isn't copied.
+        let (from, to) = (f.entities[e].from, f.entities[e].to)
+        let d = f.part(e, e, "default", "")
+        f.entities[d].from = from
+        f.entities[d].to = to
+        f.entities[d].words = literal_words(f.src[from..to])
+    }
+}
+
+/// What kind of literal some code is, if that's all it is.
+pub fn literal_words(code: str) -> Vec<str> {
+    let c = code.trim()
+    if c == "null" || c == "nil" {
+        ["null"]
+    } else if c == "true" || c == "false" {
+        ["boolean"]
+    } else if is_number(c) {
+        ["number"]
+    } else if !c.is_empty() && string_end(c, 0, 50) == c.len() {
+        ["string"]
+    } else {
+        []
+    }
+}
+
+priv fn is_number(c: str) -> bool {
+    let i: u64 = if c.starts_with("-") { 1 } else { 0 }
+    // Kotlin also has `.5f`.
+    let digit = if has_byte(c, i, '.') { i + 1 } else { i }
+    if digit >= c.len() || !std.text.is_ascii_digit(c.byte(digit)) {
+        return false
+    }
+    // Such as `0xFF` and `0b1010`.
+    let is_hex = has_byte(c, i, '0') && (has_byte(c, i + 1, 'x') || has_byte(c, i + 1, 'X') || has_byte(c, i + 1, 'b') || has_byte(c, i + 1, 'B'))
+    if is_hex {
+        i += 2
+    }
+    while i < c.len() {
+        let b = c.byte(i)
+        // A dot has to be followed by a digit, which leaves out `16.dp`.
+        let is_fraction = b == '.' && !is_hex && i + 1 < c.len() && std.text.is_ascii_digit(c.byte(i + 1))
+        let is_power = (b == '-' || b == '+') && !is_hex && (c.byte(i - 1) == 'e' || c.byte(i - 1) == 'E')
+        let is_letter = if is_hex { std.text.is_ascii_alnum(b) } else { b is 'e' | 'E' | 'f' | 'F' | 'l' | 'L' | 'u' | 'U' }
+        if !(std.text.is_ascii_digit(b) || b == '_' || is_fraction || is_power || is_letter) {
+            return false
+        }
+        i += 1
+    }
+    true
+}
+
+/// One past the string that starts at `from`, or 0 when none does or it never ends. Knows
+/// `${a("b")}` and `\\(a("b"))`, nested up to `depth` times.
+priv fn string_end(c: str, from: u64, depth: u64) -> u64 {
+    if depth == 0 || !has_byte(c, from, '"') {
+        return 0
+    }
+    let is_long = has_byte(c, from + 1, '"') && has_byte(c, from + 2, '"')
+    let i = from + (if is_long { 3 } else { 1 })
+    while i < c.len() {
+        let b = c.byte(i)
+        if (b == '$' && has_byte(c, i + 1, '{')) || (b == '\\' && has_byte(c, i + 1, '(')) {
+            let open: u64 = 1
+            i += 2
+            while i < c.len() && open > 0 {
+                let inside = c.byte(i)
+                if inside == '"' {
+                    i = string_end(c, i, depth - 1)
+                    if i == 0 {
+                        return 0
+                    }
+                    continue
+                }
+                if inside == '{' || inside == '(' {
+                    open += 1
+                } else if inside == '}' || inside == ')' {
+                    open -= 1
+                }
+                i += 1
+            }
+        } else if b == '\\' && !is_long {
+            i += 2
+        } else if b == '"' && !is_long {
+            return i + 1
+        } else if b == '"' && has_byte(c, i + 1, '"') && has_byte(c, i + 2, '"') {
+            // The last three quotes end it: `""" a""""`.
+            while has_byte(c, i + 3, '"') {
+                i += 1
+            }
+            return i + 3
+        } else {
+            i += 1
+        }
+    }
+    0
+}
+
+priv fn has_byte(c: str, i: u64, wanted: u8) -> bool {
+    i < c.len() && c.byte(i) == wanted
+}
+
+/// Where a walk over a syntax tree is: the grammar, the tree and the file being filled in.
+pub struct Reader {
+    pub grammar: Grammar
+    pub tree: Tree
+    pub file: Reading
+    /// Nothing uses what the statements being read give, as in a function that returns nothing.
+    pub drops: bool = false
+    /// The node with the last sign that was read before what it's about, or `NONE`.
+    pub peeled: u64 = NONE
+}
+
+pub fn read_swift(grammar: Grammar, path: str, move src: str, snippet: bool) -> Reading needs { TreeSitter } fails { Unparsable } {
+    let tree = Tree.parse(move src)?
+    let error_at = tree.first_error()
+    let r = Reader {
+        grammar: grammar.clone()
+        tree
+        file: Reading { path: path.clone(), lang: .Swift, snippet, error_at }
+    }
+    r.file.src = r.tree.src.clone()
+    for i in 0..r.tree.nodes.len() {
+        if r.kind(i) is "comment" | "multiline_comment" {
+            r.file.add_comment(r.tree.nodes[i].start, r.tree.nodes[i].end)
+        }
+    }
+    swift_visit(mut r, 0, NONE)
+    r.file.mentions = swift_mentions(r)
+    for i in 0..r.file.entities.len() {
+        let node = r.file.entities[i].node
+        r.file.entities[i].end = if node == NONE { 0 } else { r.tree.nodes[node].end }
+    }
+    r.file.end_cases()
+    r.file.place_comments()
+    std.mem.replace(mut r.file, Reading { path: "", lang: .Swift })
+}
+
+pub fn Reader.kind(r: Reader, i: u64) -> view str from { r } {
+    r.grammar.kinds[r.tree.nodes[i].symbol.to_u64()]
+}
+
+pub fn Reader.text(r: Reader, i: u64) -> str {
+    r.tree.text(i)
+}
+
+pub fn Reader.children(r: Reader, i: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let end = r.tree.nodes[i].next
+    let at = i + 1
+    while at < end {
+        out.push(at)
+        at = r.tree.nodes[at].next
+    }
+    out
+}
+
+/// The first direct child of type `kind`, or `NONE`.
+pub fn Reader.child(r: Reader, i: u64, kind: str) -> u64 {
+    let end = r.tree.nodes[i].next
+    let at = i + 1
+    while at < end {
+        if r.kind(at) == kind {
+            return at
+        }
+        at = r.tree.nodes[at].next
+    }
+    NONE
+}
+
+/// The first named child after `from`, among the children of `i`.
+pub fn Reader.named_after(r: Reader, i: u64, from: u64) -> u64 {
+    let end = r.tree.nodes[i].next
+    let at = r.tree.nodes[from].next
+    while at < end {
+        if r.tree.is_named(at) {
+            return at
+        }
+        at = r.tree.nodes[at].next
+    }
+    NONE
+}
+
+/// Adds an entity and returns its index. Call `close` once its contents have been visited.
+pub fn Reader.open(mut r: Reader, move e: Draft) -> u64 {
+    r.file.enter(move e)
+}
+
+pub fn Reader.close(mut r: Reader, e: u64) {
+    r.file.leave(e)
+}
+
+/// The compact form that rules run on. A project can have hundreds of thousands of entities.
+pub fn Reading.finish(move r: Reading) -> SourceFile {
+    let calls: Map<u64, u64> = Map.new()
+    for i in 0..r.entities.len() {
+        if r.entities[i].kind is "call" | "operation" | "reference" {
+            calls.insert(r.entities[i].node, i)
+        }
+    }
+    let terms: Map<str, u64> = Map.new()
+    let entities = Vec.with_capacity<Entity>(r.entities.len())
+    let links: Vec<Links> = []
+    // Most entities have none, and the others share a few.
+    let modifiers: Vec<Vec<str>> = [[]]
+    let of_kind: Vec<Vec<u32>> = [[] for _ in 0..KIND_COUNT]
+    for i in 0..r.entities.len() {
+        let e = r.entities[i]
+        let kind = known_term(mut terms, e.kind)
+        let marks = NO_MARKS.with(kind)
+        if TYPE_MARKS.has(kind) {
+            marks = marks.with(TYPE_DECLARATION)
+        }
+        for w in e.words {
+            let t = known_term(mut terms, w)
+            if t != NONE {
+                marks = marks.with(t)
+            }
+        }
+        of_kind[kind].push(i.to_u32())
+        if kind == PARAMETER && marks.has(PROPERTY) {
+            // `val` in a constructor.
+            of_kind[PROPERTY].push(i.to_u32())
+        }
+        // Where a property's starting value is belongs to its `default`.
+        let is_own = kind != PROPERTY
+        let link = NONE
+        let values: Vec<u64> = [calls.lookup(v) ?? NONE for v in e.values if calls.contains(v)]
+        let value = if values.len() == 1 { values[0] } else { NONE }
+        if value != NONE {
+            values = []
+        }
+        let found = Links {
+            values
+            modifies: [calls.lookup(v) ?? NONE for v in e.modifies if calls.contains(v)]
+        }
+        if !found.values.is_empty() || !found.modifies.is_empty() {
+            link = links.len()
+            links.push(move found)
+        }
+        entities.push(Entity {
+            name: e.name.clone()
+            marks
+            kind: small(kind)
+            at: small(e.at)
+            parent: small(e.parent)
+            inside: small(e.inside)
+            next: small(e.next)
+            from: if is_own { small(e.from) } else { 0 }
+            to: if is_own { small(e.to) } else { 0 }
+            link: small(link)
+            value: small(value)
+            modifiers: set_number(mut modifiers, e.modifiers)
+        })
+    }
+    let by_kind: Vec<u32> = Vec.with_capacity<u32>(r.entities.len())
+    let starts: Vec<u32> = [0]
+    for all in of_kind {
+        for i in all {
+            by_kind.push(i)
+        }
+        starts.push(by_kind.len().to_u32())
+    }
+    SourceFile {
+        path: r.path.clone()
+        lang: r.lang
+        package: r.package.clone()
+        imports: r.imports.clone()
+        aliases: [i.clone() for i in r.imports if !i.name.is_empty() && last_segment(i.path) != i.name]
+        entities
+        links
+        modifiers
+        mentions: r.mentions.clone()
+        arms: r.arms.clone()
+        snippet: r.snippet
+        error_at: r.error_at
+        src: std.mem.take(mut r.src)
+        by_kind
+        starts
+    }
+}
+
+/// Where this set is in `all`. It's added when it isn't there.
+priv fn set_number(mut all: Vec<Vec<str>>, set: Vec<str>) -> u32 {
+    for i in 0..all.len() {
+        if all[i] == set {
+            return i.to_u32()
+        }
+    }
+    all.push(set.clone())
+    (all.len() - 1).to_u32()
+}
+
+/// `term`, remembering the words that were asked before.
+priv fn known_term(mut known: Map<str, u64>, word: str) -> u64 {
+    if known.lookup(word) is .Some(t) {
+        return t
+    }
+    let t = term(word)
+    known.insert(word.clone(), t)
+    t
+}

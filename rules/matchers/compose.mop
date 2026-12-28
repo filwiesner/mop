@@ -1,0 +1,65 @@
+# What Compose code is made of.
+
+matcher compose.composable(Fun) {
+  reason "The guidelines only cover functions the Compose compiler treats as composable."
+
+  when kotlin {
+    Fun is function
+    Fun annotated "androidx.compose.runtime.Composable"
+  }
+}
+
+matcher compose.unit-composable(Fun) {
+  reason "A composable that returns nothing. Most of them put something on screen, but effects such as `LaunchedEffect` match too."
+
+  when kotlin {
+    compose.composable(Fun)
+    Fun returns "Unit"
+  }
+}
+
+matcher compose.not-for-layouts(Fun) {
+  reason "A composable that doesn't draw into a layout, such as what goes on a map or in a vector image. Compose has an annotation for each kind of those, whose name ends in `Composable`. They have no `Modifier` and aren't lined up."
+  source "https://developer.android.com/reference/kotlin/androidx/compose/runtime/ComposableTargetMarker"
+
+  when kotlin {
+    compose.composable(Fun)
+    Fun has annotation Target
+    Target named /[a-z]Composable$/
+    not Target named /^(Ui|ReadOnly|Explicit\w+|NonRestartable|NonSkippable)Composable$/
+  }
+}
+
+matcher compose.modifier-parameter(Fun, Modifier) {
+  reason "Callers style an element through its Modifier parameter."
+
+  when kotlin {
+    Fun has parameter Modifier
+    Modifier typed "androidx.compose.ui.Modifier"
+  }
+}
+
+matcher compose.slot(Slot) {
+  reason "A parameter that takes a composable, such as `content: @Composable () -> Unit`."
+
+  when kotlin {
+    Slot is parameter
+    Slot has type Type
+    Type annotated "androidx.compose.runtime.Composable"
+  }
+}
+
+matcher compose.reachable(Fun) {
+  reason "A composable the app can show or run. Everything that isn't a composable counts as a start, such as an activity, a navigation graph or a test, and calls are followed from there. Only names are compared, so composables that share one are all reachable when one of them is."
+
+  when kotlin {
+    compose.composable(Fun)
+    any {
+      # Called through what it overrides, or without its name
+      Fun is "override"
+      Fun is "operator"
+      Fun used-outside compose.composable
+      Fun used-in compose.reachable
+    }
+  }
+}

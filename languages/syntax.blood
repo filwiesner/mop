@@ -1,0 +1,127 @@
+namespace mop
+
+/// A source language the tool can read.
+@derive(Copy, Eq)
+pub enum Lang {
+    Kotlin
+    Swift
+}
+
+pub fn Lang.name(l: Lang) -> str {
+    match l {
+        .Kotlin => "kotlin"
+        .Swift => "swift"
+    }
+}
+
+/// Its name in a sentence.
+pub fn Lang.title(l: Lang) -> str {
+    match l {
+        .Kotlin => "Kotlin"
+        .Swift => "Swift"
+    }
+}
+
+pub fn Lang.from_name(name: str) -> Option<Lang> {
+    if name == "kotlin" {
+        .Some(.Kotlin)
+    } else if name == "swift" {
+        .Some(.Swift)
+    } else {
+        .None
+    }
+}
+
+pub fn Lang.from_path(path: str) -> Option<Lang> {
+    if path.ends_with(".kt") || path.ends_with(".kts") {
+        .Some(.Kotlin)
+    } else if path.ends_with(".swift") {
+        .Some(.Swift)
+    } else {
+        .None
+    }
+}
+
+/// One syntax node. Nodes are in preorder: children start at `i + 1`, and `next` skips the subtree.
+@repr(C) @derive(Copy)
+pub struct Node {
+    pub start: u64
+    pub end: u64
+    pub next: u64
+    pub symbol: u32
+    pub flags: u32
+}
+
+const NAMED: u32 = 1
+const BROKEN: u32 = 6
+
+pub shareable extern service TreeSitter {
+    fn parse(src: [u8], mut out: [Node]) -> i64 = "mop_parse";
+    fn symbol_name(symbol: u32, mut out: [u8]) -> i64 = "mop_symbol_name";
+}
+
+/// The Swift grammar's node type names, indexed by symbol.
+pub struct Grammar {
+    pub kinds: Vec<str>
+}
+
+pub fn Grammar.load() -> Grammar needs { TreeSitter } {
+    let kinds: Vec<str> = []
+    let buf: [u8; 128] = [0; 128]
+    loop (symbol: u32 = 0) {
+        let n = TreeSitter.symbol_name(symbol, mut buf)
+        if n < 0 {
+            break
+        }
+        kinds.push(std.text.from_utf8_lossy(buf[0..n.to_u64()]))
+        continue(symbol + 1)
+    }
+    Grammar { kinds }
+}
+
+/// A parsed file: its text and its nodes.
+pub struct Tree {
+    pub src: str
+    pub nodes: Vec<Node>
+}
+
+/// The parser gave up on the file.
+@derive(Copy)
+pub struct Unparsable {}
+
+pub fn Tree.parse(move src: str) -> Tree needs { TreeSitter } fails { Unparsable } {
+    let cap = src.len() / 2 + 64
+    loop (cap: u64 = cap) {
+        let nodes = Vec.with_capacity<Node>(cap)
+        for _ in 0..cap {
+            nodes.push(Node { start: 0, end: 0, next: 0, symbol: 0, flags: 0 })
+        }
+        let n = TreeSitter.parse(src, mut nodes.items.slice_mut(0, cap))
+        if n < 0 {
+            fail Unparsable {}
+        }
+        if n.to_u64() <= cap {
+            nodes.truncate(n.to_u64())
+            return Tree { src, nodes }
+        }
+        continue(n.to_u64())
+    }
+}
+
+pub fn Tree.text(t: Tree, i: u64) -> str {
+    t.src[t.nodes[i].start..t.nodes[i].end].clone()
+}
+
+pub fn Tree.is_named(t: Tree, i: u64) -> bool {
+    t.nodes[i].flags & NAMED != 0
+}
+
+/// The first syntax error's byte offset. Code around it may not have been understood.
+pub fn Tree.first_error(t: Tree) -> Option<u64> {
+    for n in t.nodes {
+        if n.flags & BROKEN != 0 {
+            return .Some(n.start)
+        }
+    }
+    .None
+}

@@ -1,0 +1,72 @@
+# Things people tap.
+
+rule swiftui.button-for-taps {
+  filed 2026-12-24
+  reason "VoiceOver, keyboards and Switch Control only know that something can be tapped when it is a `Button`, which also shows when it is pressed. Only taps on something that shows text are reported, because taps on images, backgrounds and text fields usually do something else."
+  source "https://developer.apple.com/documentation/swiftui/view/ontapgesture(count:perform:)"
+
+  when swift {
+    Tap named "onTapGesture"
+    not {
+      Tap has argument Label
+      Label named /./
+    }
+    Tap modifies Shown
+    swiftui.has-text(Shown)
+    # It already has its own controls
+    not {
+      Tap modifies Whole
+      swiftui.has-control(Whole)
+    }
+    # The tap probably moves the focus, or only closes something
+    not {
+      Focus is property
+      Focus annotated /^FocusState/
+    }
+    not {
+      Tap contains call Closing
+      Closing named /(dismiss|hide|close|resign|endEditing|sendAction)/
+    }
+    # VoiceOver already knows
+    not {
+      Trait modifies Tap
+      Trait named /^accessibility(AddTraits|Action)$/
+    }
+  }
+  warning at Tap "use a `Button`, so VoiceOver knows this can be tapped"
+
+  swift {
+    bad """
+      struct StopRow: View {
+          var body: some View {
+              HStack {
+                  Text(stop.name)
+                  Spacer()
+              }
+              .padding()
+              .onTapGesture { open(stop) }
+          }
+      }
+    """
+
+    good """
+      struct StopRow: View {
+          var body: some View {
+              Button { open(stop) } label: {
+                  Text(stop.name)
+              }
+          }
+      }
+    """
+
+    good """
+      struct StopRow: View {
+          var body: some View {
+              Text(stop.name)
+                  .onTapGesture { open(stop) }
+                  .accessibilityAddTraits(.isButton)
+          }
+      }
+    """
+  }
+}

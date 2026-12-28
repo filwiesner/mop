@@ -1,0 +1,70 @@
+namespace mop
+
+const HOOK_START: str = "#!/bin/sh\n# From `mop install-hook`."
+
+/// A Git hook that checks what is being committed in the project at `folder` in the repository. It's a
+/// real file that needs nothing from the branch, so it works in every worktree.
+priv fn hook_text(folder: str) -> str {
+    """
+    #!/bin/sh
+    # From `mop install-hook`. Stops commits when mop finds something in the changed code.
+    # When mop or the shared rules aren't there, it lets them through.
+    command -v mop >/dev/null || exit 0
+    cd "$folder" 2>/dev/null && [ -f .mop/config ] || exit 0
+    mop check . --changed --strict
+    code=$?
+    if [ $$code -eq 0 ] || [ $$code -eq 2 ]; then exit 0; fi
+    if [ $$code -eq 1 ]; then
+        echo "Fix these, or accept one with 'mop ignore' and a reason. Don't skip this with --no-verify." >&2
+    else
+        echo "mop crashed, so nothing was checked. Please report it: https://github.com/filwiesner/mop/issues" >&2
+        echo "Only skip this with --no-verify when a person agrees." >&2
+    fi
+    exit 1
+
+    """
+}
+
+/// Installs the hook for the project at `root`, and returns where. It never replaces another hook.
+pub fn install_hook(root: str) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { Stop, std.sys.IoError } {
+    let found = git(["-C", root.clone(), "rev-parse", "--path-format=absolute", "--show-prefix", "--git-path", "hooks"], 10, false)?
+    let lines: Vec<str> = []
+    for l in found.lines() {
+        lines.push(l.clone())
+    }
+    let prefix = lines[0].clone()
+    let text = hook_text(if prefix.is_empty() { "." } else { prefix })
+    let path = std.path.join(portable(lines[1]), "pre-commit")
+    let is_link = (try std.sys.Fs.read_link(path)).is_ok()
+    if is_link || std.sys.Fs.exists(path)? {
+        let old = std.sys.Fs.read_text(path) ?? ""
+        if old == text {
+            return path
+        }
+        if !is_link && old.starts_with(HOOK_START) && old.trim().ends_with("exit 1") {
+            // One from an older mop.
+            std.sys.Fs.write_atomic(path, std.bytes.of_str(text))?
+            make_executable(path)?
+            return path
+        }
+        let what = if is_link { "a link" } else { "another hook" }
+        fail Stop { why: "there's already $what at $path. Remove it and run this again, or add this to its end:\n\n$text" }
+    }
+    std.sys.Fs.make_dir_all(portable(lines[1]))?
+    std.sys.Fs.write_atomic(path, std.bytes.of_str(text))?
+    make_executable(path)?
+    path
+}
+
+priv fn make_executable(path: str) needs { std.sys.Process } fails { Stop } {
+    if std.os.windows() {
+        return
+    }
+    let chmod = std.sys.command("chmod")
+    chmod.args = ["+x", path.clone()]
+    try {
+        let _ = std.sys.run_bytes(chmod, 0)?
+    } catch {
+        e => fail Stop { why: "can't make $path executable (${std.text.show(e)})" }
+    }
+}

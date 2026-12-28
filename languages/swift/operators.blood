@@ -1,0 +1,244 @@
+namespace mop
+
+// Operators in Swift. The grammar doesn't know how tightly each of them binds: it reads `a == b && c` as
+// `a == (b && c)`, and `!a.b` as `(!a).b`. So they're put together here.
+
+/// What's between two operators.
+priv struct Side {
+    node: u64
+    is_type: bool = false
+}
+
+/// Reads the operators in node `i`, if there are any. True if there were.
+pub fn swift_operators(mut r: Reader, i: u64, parent: u64) -> bool {
+    let kind = r.kind(i).to_owned()
+    if is_binary(kind) {
+        let operators: Vec<Operator> = []
+        let sides: Vec<Side> = []
+        r.flatten(i, mut operators, mut sides)
+        if operators.is_empty() || operators.len() > 200 {
+            return false
+        }
+        swift_nest(mut r, operators, sides, 0, operators.len(), i, parent)
+        return true
+    }
+    if !(kind is "navigation_expression" | "call_expression" | "constructor_expression" | "postfix_expression" | "prefix_expression") {
+        return false
+    }
+    let prefix = r.prefix_of(i)
+    if prefix != NONE && prefix != r.peeled {
+        r.peeled = prefix
+        let sign = prefix + 1
+        let name = r.text(sign)
+        let me = r.open(Draft { kind: "operation", name, at: r.tree.nodes[sign].start, node: sign, parent })
+        let from = r.tree.nodes[sign].end
+        let end = r.tree.nodes[i].end
+        let operand = r.open(Draft { kind: "operand", name: "", at: from, node: NONE, parent, inside: me })
+        r.evaluates(operand, if i == prefix { r.value_of(r.prefixed(prefix)) } else { i })
+        swift_visit(mut r, i, parent)
+        r.file.leave_code(operand, from, end)
+        r.file.leave_code(me, r.tree.nodes[sign].start, end)
+        return true
+    }
+    if prefix == i {
+        // Its sign has been read.
+        swift_visit(mut r, r.prefixed(i), parent)
+        return true
+    }
+    if kind == "postfix_expression" && r.unwrap_of(i) != NONE {
+        let sign = r.unwrap_of(i)
+        let at = r.tree.nodes[i].start
+        let me = r.open(Draft { kind: "operation", name: "!", at, node: sign, parent, words: operator_words("!", true) })
+        let operand = r.open(Draft { kind: "operand", name: "", at, node: NONE, parent, inside: me })
+        r.evaluates(operand, r.value_of(i + 1))
+        swift_visit(mut r, i + 1, parent)
+        r.file.leave_code(operand, at, r.tree.nodes[i + 1].end)
+        r.file.leave_code(me, at, r.tree.nodes[i].end)
+        return true
+    }
+    false
+}
+
+priv fn is_binary(kind: str) -> bool {
+    kind is "equality_expression" | "comparison_expression" | "conjunction_expression" | "disjunction_expression" | "additive_expression" | "multiplicative_expression" | "nil_coalescing_expression" | "range_expression" | "infix_expression" | "bitwise_operation" | "as_expression" | "check_expression" | "ternary_expression"
+}
+
+/// Finds the operators in node `i` and what's between them, in the order they're written.
+priv fn Reader.flatten(r: Reader, i: u64, mut operators: Vec<Operator>, mut sides: Vec<Side>) {
+    let kind = r.kind(i).to_owned()
+    let parts = if is_binary(kind) { r.children(i).filter({ c => !(r.kind(c) is "comment" | "multiline_comment") }) } else { [] }
+    if parts.len() != (if kind == "ternary_expression" { 5 } else { 3 }) {
+        sides.push(Side { node: i })
+        return
+    }
+    r.flatten(parts[0], mut operators, mut sides)
+    if kind == "ternary_expression" {
+        // `node` is what's between `?` and `:`.
+        operators.push(Operator { name: "?", node: parts[2], rank: 1, is_from_right: true })
+        r.flatten(parts[4], mut operators, mut sides)
+        return
+    }
+    let name = r.text(parts[1])
+    operators.push(Operator { name: name.clone(), node: parts[1], rank: swift_rank(name), is_from_right: name == "??" })
+    if kind is "as_expression" | "check_expression" {
+        sides.push(Side { node: parts[2], is_type: true })
+    } else {
+        r.flatten(parts[2], mut operators, mut sides)
+    }
+}
+
+/// How tightly an operator binds. A project's own ones get what Swift gives them by default.
+priv fn swift_rank(name: str) -> u64 {
+    match name {
+        "<<" => 11
+        ">>" => 11
+        "*" => 10
+        "/" => 10
+        "%" => 10
+        "&" => 10
+        "&*" => 10
+        "+" => 9
+        "-" => 9
+        "&+" => 9
+        "&-" => 9
+        "|" => 9
+        "^" => 9
+        "..." => 8
+        "..<" => 8
+        "is" => 7
+        "as" => 7
+        "as?" => 7
+        "as!" => 7
+        "??" => 6
+        "&&" => 4
+        "||" => 3
+        _ => if is_listed(" == != === !== < > <= >= ~= ", name) { 5 } else { 2 }
+    }
+}
+
+/// Adds what the operators between `from` and `to` make of what's around them. `node` stands for all of it.
+priv fn swift_nest(mut r: Reader, operators: Vec<Operator>, sides: Vec<Side>, from: u64, to: u64, node: u64, parent: u64) {
+    if from == to {
+        swift_visit(mut r, sides[from].node, parent)
+        return
+    }
+    let k = last_applied(operators, from, to)
+    let start = r.tree.nodes[sides[from].node].start
+    let end = r.tree.nodes[sides[to].node].end
+    if operators[k].name == "?" {
+        let me = r.open(Draft { kind: "ternary", name: "ternary", at: start, node, parent })
+        let _ = swift_side(mut r, "condition", operators, sides, from, k, me, parent)
+        let middle = operators[k].node
+        let first = r.file.entities.len()
+        let branch = r.open(Draft { kind: "branch", name: "", at: r.tree.nodes[middle].start, node: middle, parent, inside: me })
+        r.evaluates(branch, r.value_of(middle))
+        swift_visit(mut r, middle, parent)
+        r.file.leave_code(branch, r.tree.nodes[middle].start, r.tree.nodes[middle].end)
+        r.file.arms.push(Arm { group: start, index: 0, from: first, to: r.file.entities.len(), leaves: false })
+        let second = swift_side(mut r, "branch", operators, sides, k + 1, to, me, parent)
+        r.file.say(second, "else")
+        r.file.arms.push(Arm { group: start, index: 1, from: second, to: r.file.entities.len(), leaves: false })
+        r.file.leave_code(me, start, end)
+        return
+    }
+    let name = operators[k].name.clone()
+    let me = r.open(Draft { kind: "operation", name: name.clone(), at: start, node, parent, words: operator_words(name, false) })
+    let left = swift_side(mut r, "operand", operators, sides, from, k, me, parent)
+    r.file.say(left, "left")
+    if sides[k + 1].is_type {
+        let e = Draft { kind: "type", name: "", at: r.tree.nodes[sides[k + 1].node].start, node: NONE, parent, inside: me }
+        let t = swift_type(r, sides[k + 1].node)
+        e.name = t.name.clone()
+        let written = r.open(move e)
+        r.file.fill_type(written, t)
+        r.close(written)
+    } else {
+        let right = swift_side(mut r, "operand", operators, sides, k + 1, to, me, parent)
+        r.file.say(right, "right")
+    }
+    r.file.leave_code(me, start, end)
+}
+
+/// Adds the part of `owner` that's between two operators, or that has some of its own.
+priv fn swift_side(mut r: Reader, kind: str, operators: Vec<Operator>, sides: Vec<Side>, from: u64, to: u64, owner: u64, parent: u64) -> u64 {
+    let start = r.tree.nodes[sides[from].node].start
+    let me = r.open(Draft { kind: kind.clone(), name: "", at: start, node: NONE, parent, inside: owner })
+    let node = if from == to { r.value_of(sides[from].node) } else { operators[last_applied(operators, from, to)].node }
+    r.evaluates(me, node)
+    swift_nest(mut r, operators, sides, from, to, node, parent)
+    r.file.leave_code(me, start, r.tree.nodes[sides[to].node].end)
+    me
+}
+
+/// Says that `e` evaluates to node `value`.
+pub fn Reader.evaluates(mut r: Reader, e: u64, value: u64) {
+    r.file.entities[e].values.push(value)
+}
+
+/// What stands for the value of node `i`: what's in parentheses or after `try` and `await`, or its sign.
+pub fn Reader.value_of(r: Reader, i: u64) -> u64 {
+    let i = i
+    loop {
+        let kind = r.kind(i).to_owned()
+        if kind is "try_expression" | "await_expression" {
+            i = r.last_child(i)
+        } else if kind == "tuple_expression" && r.children(i).len() == 3 {
+            i = r.children(i)[1]
+        } else {
+            break
+        }
+    }
+    if r.prefix_of(i) != NONE {
+        return r.prefix_of(i) + 1
+    }
+    if r.unwrap_of(i) != NONE { r.unwrap_of(i) } else { i }
+}
+
+/// The node with the `!` or `-` that some code starts with, or `NONE`. The grammar has it deep inside, but it's
+/// about all of `!a.b()`.
+priv fn Reader.prefix_of(r: Reader, i: u64) -> u64 {
+    let i = i
+    loop {
+        if i + 1 >= r.tree.nodes[i].next {
+            return NONE
+        }
+        let kind = r.kind(i)
+        if kind == "prefix_expression" {
+            let is_sign = !(r.text(i + 1) is "." | "&" | "\\")
+            return if is_sign && !(r.kind(r.last_child(i)) is "integer_literal" | "real_literal") { i } else { NONE }
+        }
+        if kind == "call_expression" && (r.kind(i + 1) is "bang" | "-" | "+" | "~") {
+            // `!(a && b)` is a call of `!`.
+            return i
+        }
+        if !(kind is "navigation_expression" | "call_expression" | "constructor_expression" | "postfix_expression") {
+            return NONE
+        }
+        i += 1
+    }
+}
+
+/// What comes after the sign in a node from `prefix_of`.
+priv fn Reader.prefixed(r: Reader, i: u64) -> u64 {
+    if r.kind(i) == "prefix_expression" {
+        return r.last_child(i)
+    }
+    let suffix = r.child(i, "call_suffix")
+    let arguments = if suffix == NONE { NONE } else { r.child(suffix, "value_arguments") }
+    let argument = if arguments == NONE { NONE } else { r.child(arguments, "value_argument") }
+    if argument == NONE { r.last_child(i) } else { r.last_child(argument) }
+}
+
+/// The `!` at the end of `a!`, or `NONE`.
+priv fn Reader.unwrap_of(r: Reader, i: u64) -> u64 {
+    if r.kind(i) != "postfix_expression" {
+        return NONE
+    }
+    let last = r.last_child(i)
+    if r.kind(last) == "bang" { last } else { NONE }
+}
+
+/// `a.b` for the `!a.b` that the grammar has inside `!a.b.c`.
+pub fn Reader.without_sign(r: Reader, i: u64) -> u64 {
+    if r.kind(i) == "prefix_expression" && r.prefix_of(i) == i { r.prefixed(i) } else { i }
+}

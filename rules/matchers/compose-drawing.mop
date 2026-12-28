@@ -1,0 +1,138 @@
+# Which composables put a layout on screen, followed through the project's own composables.
+
+private matcher library-drawing(Call) {
+  reason "Libraries' code isn't in the project, so their composables are assumed to put something on screen. They start with a capital letter, but so do those that show nothing, such as LaunchedEffect, so these are told apart by how their names end."
+  source "https://android.googlesource.com/platform/frameworks/support/+/androidx-main/compose/docs/compose-api-guidelines.md#naming-unit-composable-functions-as-entities"
+
+  when kotlin {
+    Call is call
+    Call written /^([a-z]\w*\.)*[A-Z]\w*$/
+    not Call named /(Effect|Handler|Provider|Theme|When|Exception|Error)$/
+    not Call calls kotlin.declaration
+  }
+}
+
+private matcher wrapper(Wrapper) {
+  reason "A call that shows nothing itself, only what's inside it: a theme, a provider or a loop."
+
+  when kotlin {
+    any {
+      Wrapper named /(Theme|Provider)$|^key$/
+      kotlin.loop-function(Wrapper)
+    }
+  }
+}
+
+matcher compose.drawing(Fun) {
+  reason "A composable of ours puts something on screen if it calls one that does, however many calls down that is. A name like TrackScrollJank doesn't say, so this follows the calls. Themes, providers and loops show whatever is inside them."
+
+  when kotlin {
+    compose.composable(Fun)
+    Fun named /^[A-Z]/
+    not compose.not-for-layouts(Fun)
+    any {
+      Fun encloses call Shown
+      all {
+        Fun encloses call Wrapper
+        wrapper(Wrapper)
+        Wrapper encloses call Shown
+      }
+    }
+    compose.layout(Shown)
+  }
+}
+
+matcher compose.layout(Call) {
+  reason "A call that puts something on screen: one of our composables that draws, or one from a library. Dialogs, popups, sheets and menus are left out because they show up on top, not next to their siblings."
+
+  when kotlin {
+    not Call named /(Dialog|Popup|Sheet|Menu|Tooltip)$/
+    any {
+      Call calls compose.drawing
+      library-drawing(Call)
+    }
+  }
+}
+
+matcher compose.only-effect(Fun) {
+  reason "A composable that runs an effect and shows nothing. If it calls anything else with a capital letter, or has a slot, it may well show something."
+
+  when kotlin {
+    compose.unit-composable(Fun)
+    Fun encloses call Effect
+    # Such as LaunchedEffect, RetainedEffect or one of our own
+    Effect named /^[A-Z]\w*Effect$/
+    not {
+      Fun encloses call Other
+      Other written /^([a-z]\w*\.)*[A-Z]\w*$/
+      not Other named /(Effect|Handler)$/
+    }
+    not {
+      Fun has parameter Slot
+      compose.slot(Slot)
+    }
+    not compose.drawing(Fun)
+  }
+}
+
+matcher compose.scope(Scope) {
+  reason "The scope of a layout, as a receiver or `context` parameter. It ties a composable to that layout, so it can rely on how things are placed there."
+
+  when kotlin {
+    any {
+      all {
+        Scope is function
+        Scope has receiver Receiver
+        Receiver named /^(Box|BoxWithConstraints|Column|Row|FlowColumn|FlowRow|FlexBox|Grid)Scope$/
+      }
+      Scope typed /^(Box|BoxWithConstraints|Column|Row|FlowColumn|FlowRow|FlexBox|Grid)Scope$/
+    }
+  }
+}
+
+matcher compose.uses-context-scope(Fun, Call) {
+  reason "A `context` parameter only ties a composable to a layout if the calls in it use that scope: by passing it on, or by calling something that needs it too."
+
+  when kotlin {
+    Fun has context Scope
+    compose.scope(Scope)
+    any {
+      Call mentions Scope
+      Call calls scoped
+    }
+  }
+}
+
+private matcher scoped(Fun) {
+  reason "A function that needs a layout's scope as a `context` parameter."
+
+  when kotlin {
+    Fun is function
+    Fun has context Scope
+    compose.scope(Scope)
+  }
+}
+
+matcher compose.side-by-side(Fun, First, Second) {
+  reason "Two things a composable puts on screen without a layout around them, so how they line up depends on where it is called."
+
+  when kotlin {
+    compose.unit-composable(Fun)
+    not compose.scope(Fun)
+    not compose.not-for-layouts(Fun)
+    Fun encloses call First
+    compose.layout(First)
+    Fun encloses call Second
+    compose.layout(Second)
+    First runs-before Second
+    # In a loop, the loop is what needs a layout
+    not {
+      First is repeated
+      Second is repeated
+    }
+    not {
+      compose.uses-context-scope(Fun, First)
+      compose.uses-context-scope(Fun, Second)
+    }
+  }
+}

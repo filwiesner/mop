@@ -1,0 +1,202 @@
+# Coroutines and cancellation.
+
+rule kotlin.no-swallowed-cancellation {
+  filed 2026-12-24
+  reason "Cancelling a coroutine throws a CancellationException inside it. A broad `catch` that doesn't throw it again keeps the coroutine running after it was cancelled. Catch the exceptions you expect, or put `catch (e: CancellationException) { throw e }` first. If a function called in the `catch` rethrows it, ignore this."
+  source "https://github.com/JetBrains/intellij-community/blob/master/plugins/kotlin/code-insight/descriptions/resources-en/inspectionDescriptions/SuppressedCancellationException.html"
+
+  when kotlin {
+    Catch is catch
+    Catch typed /^(Exception|Throwable|RuntimeException|IllegalStateException)$/
+    not Catch is rethrows
+    not {
+      Catch contains call Check
+      Check calls "ensureActive"
+    }
+    Try is try
+    Try has catch Catch
+    not {
+      Try has catch Cancellation
+      Cancellation typed /^CancellationException$/
+      Cancellation before Catch
+    }
+    kotlin.in-coroutine(Try)
+  }
+  warning at Catch "this also catches cancellation; rethrow CancellationException, or catch something more specific"
+
+  kotlin {
+    bad """
+      suspend fun load(): Stops? = try {
+          api.stops()
+      } catch (e: Exception) {
+          null
+      }
+    """
+
+    good """
+      suspend fun load(): Stops? = try {
+          api.stops()
+      } catch (e: CancellationException) {
+          throw e
+      } catch (e: Exception) {
+          null
+      }
+    """
+
+    good """
+      suspend fun load(): Stops? = try {
+          api.stops()
+      } catch (e: IOException) {
+          null
+      }
+    """
+  }
+}
+
+rule kotlin.no-run-catching-in-coroutine {
+  filed 2026-12-24
+  reason "Cancelling a coroutine throws a CancellationException inside it. `runCatching` catches that too, so the coroutine carries on after it was cancelled. Catch the exceptions you expect instead."
+  source "https://github.com/JetBrains/intellij-community/blob/master/plugins/kotlin/code-insight/descriptions/resources-en/inspectionDescriptions/SuppressedCancellationException.html"
+
+  when kotlin {
+    Catching calls "runCatching"
+    kotlin.in-coroutine(Catching)
+  }
+  warning at Catching "`runCatching` here also catches cancellation; catch specific exceptions"
+
+  kotlin {
+    bad """
+      suspend fun load(): Result<Stops> = runCatching { api.stops() }
+    """
+
+    bad """
+      fun refresh() {
+          scope.launch { runCatching { api.stops() } }
+      }
+    """
+
+    good """
+      // No coroutine runs here, so nothing can be cancelled
+      fun parse(text: String) = runCatching { text.toInt() }.getOrNull()
+    """
+  }
+}
+
+rule kotlin.no-run-blocking-in-suspend {
+  filed 2026-12-24
+  reason "`runBlocking` holds the thread until it is done, which other coroutines may be waiting for. A suspend function can call the code directly."
+  source "https://github.com/JetBrains/intellij-community/blob/master/plugins/kotlin/code-insight/descriptions/resources-en/inspectionDescriptions/RunBlockingInSuspendFunction.html"
+
+  when kotlin {
+    Fun is function
+    Fun is "suspend"
+    Fun contains call Blocking
+    Blocking calls "runBlocking"
+  }
+  warning at Blocking "`{Fun}` is a suspend function, so it doesn't need `runBlocking`"
+
+  kotlin {
+    bad """
+      suspend fun load() {
+          runBlocking { api.stops() }
+      }
+    """
+
+    good """
+      suspend fun load() {
+          api.stops()
+      }
+    """
+
+    good """
+      fun main() = runBlocking { api.stops() }
+    """
+  }
+}
+
+rule kotlin.no-job-in-builder {
+  filed 2026-12-24
+  reason "A new Job replaces the parent, so the coroutine isn't cancelled with its scope, and its failure goes unnoticed. For work that has to outlive the screen, launch it in a longer-lived scope."
+  source "https://github.com/JetBrains/intellij-community/blob/master/plugins/kotlin/code-insight/descriptions/resources-en/inspectionDescriptions/CoroutineContextWithJob.html"
+
+  when kotlin {
+    Builder calls /^(launch|async|withContext|produce)$/
+    Builder takes call Job
+    Job named /^(Job|SupervisorJob)$/
+  }
+  warning at Builder "`{Job}()` detaches this coroutine from its scope"
+
+  kotlin {
+    bad """
+      fun save() {
+          scope.launch(Job()) { store.save() }
+      }
+    """
+
+    good """
+      fun save() {
+          appScope.launch { store.save() }
+      }
+    """
+  }
+}
+
+rule kotlin.cancellable-suspend-coroutine {
+  filed 2026-12-24
+  reason "A coroutine waiting in `suspendCoroutine` can't be cancelled. The cancellable version can, and lets you stop the work underneath with `invokeOnCancellation`."
+  source "https://github.com/JetBrains/intellij-community/blob/master/plugins/kotlin/code-insight/descriptions/resources-en/inspectionDescriptions/SuspendCoroutineLacksCancellationGuarantees.html"
+
+  when kotlin {
+    Suspending calls "kotlin.coroutines.suspendCoroutine"
+  }
+  warning at Suspending "use `suspendCancellableCoroutine`"
+
+  kotlin {
+    bad """
+      suspend fun read(): String = suspendCoroutine { c -> reader.read { c.resume(it) } }
+    """
+
+    good """
+      suspend fun read(): String = suspendCancellableCoroutine { c -> reader.read { c.resume(it) } }
+    """
+  }
+}
+
+rule kotlin.await-all {
+  filed 2026-12-24
+  reason "`awaitAll()` and `joinAll()` say what is meant. `awaitAll()` also fails as soon as one of them does, instead of when its turn comes."
+  source "https://github.com/JetBrains/intellij-community/blob/master/plugins/kotlin/code-insight/descriptions/resources-en/inspectionDescriptions/MapAwaitOnCollectionOfDeferred.html"
+
+  when kotlin {
+    Loop is call
+    any {
+      all {
+        Loop calls "map"
+        Loop encloses call Wait
+        Wait written "it.await"
+      }
+      all {
+        Loop calls "forEach"
+        Loop encloses call Wait
+        Wait written "it.join"
+      }
+    }
+  }
+  info at Loop "use `awaitAll()` or `joinAll()`"
+
+  kotlin {
+    bad """
+      suspend fun all(jobs: List<Deferred<Int>>) = jobs.map { it.await() }
+    """
+
+    bad """
+      suspend fun finish(jobs: List<Job>) {
+          jobs.forEach { it.join() }
+      }
+    """
+
+    good """
+      suspend fun all(jobs: List<Deferred<Int>>) = jobs.awaitAll()
+    """
+  }
+}

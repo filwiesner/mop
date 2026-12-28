@@ -1,0 +1,29 @@
+# Swift itself.
+
+rule swift.sleep-for {
+  filed 2026-12-24
+  reason "`Task.sleep(for: .seconds(1))` says how long it waits. Counting the zeros in nanoseconds is easy to get wrong."
+  source "https://github.com/twostraws/SwiftUI-Agent-Skill/blob/main/swiftui-pro/references/swift.md"
+  needs ios "16"
+
+  when swift {
+    Sleep written "Task.sleep"
+    Sleep has argument Time
+    Time named "nanoseconds"
+  }
+  info at Sleep "use `Task.sleep(for:)`, as in `.milliseconds(300)`"
+
+  swift {
+    bad """
+      func wait() async throws {
+          try await Task.sleep(nanoseconds: 300_000_000)
+      }
+    """
+
+    good """
+      func wait() async throws {
+          try await Task.sleep(for: .milliseconds(300))
+      }
+    """
+  }
+}

@@ -1,0 +1,973 @@
+namespace mop
+
+/// A mistake in rule text, with the line it's on.
+@derive(Eq, Show)
+pub struct Problem {
+    pub line: u64
+    pub why: str
+}
+
+/// What a condition asks. `VERBS` gives the spelling and operand of each.
+@derive(Copy, Eq)
+pub enum Verb {
+    Is
+    HasModifier
+    Named
+    Written
+    Calls
+    CallsMatching
+    UsedIn
+    UsedOutside
+    Has
+    Encloses
+    Contains
+    ContainsDirectly
+    EvaluatesTo
+    Modifies
+    Uses
+    Before
+    RunsBefore
+    InsteadOf
+    Invokes
+    FileImports
+    FilePath
+}
+
+/// What follows a verb.
+@derive(Copy, Eq)
+pub enum Operand {
+    Word
+    Name
+    Pattern
+    Variable
+    Matcher
+    VariableOrPattern
+    KindAndVariable
+}
+
+pub struct VerbSpec {
+    pub word: str
+    pub verb: Verb
+    pub operand: Operand
+    pub help: str
+}
+
+/// What a variable can be. `type` is any of class, interface, object, enum, struct, protocol and actor.
+pub const KINDS: str = " function parameter property context class interface object enum enum-entry struct protocol actor extension type-declaration import comment call reference macro if guard when switch loop do try catch await return throw break continue assignment operation ternary branch condition subject body finally target value operand doc tag type type-argument type-parameter annotation supertype receiver input result argument lambda default "
+
+/// What `is` can ask about besides kinds. The languages' own modifiers are in quotes: `Fun is "suspend"`.
+pub const WORDS: str = " top-level local last nullable delegated safe-call callable repeated rethrows null string number boolean empty else alone leaving unused left right forced optional labelled "
+
+/// Modifiers that mop knows of. Others work too, so these are only for finding mistakes.
+pub const KOTLIN_MODIFIERS: str = " public private protected internal open final abstract sealed enum annotation data inner value companion fun override suspend inline noinline crossinline infix operator tailrec external const lateinit vararg reified expect actual val var in out // /* /** "
+pub const SWIFT_MODIFIERS: str = " public private fileprivate internal package open final override let var static class lazy weak unowned mutating nonmutating nonisolated isolated convenience required optional dynamic indirect prefix postfix infix async throws rethrows some any inout borrowing consuming sending // /// /* /** "
+
+/// Why this quoted word can't be right, or nothing.
+priv fn modifier_mistake(word: str) -> str {
+    let known = [w.clone() for w in std.text.split_whitespace("$KOTLIN_MODIFIERS$SWIFT_MODIFIERS")]
+    if known.contains(std.text.split(word, " ")[0].clone()) || word.contains("(") {
+        return ""
+    }
+    if is_listed(KINDS, word) || is_listed(WORDS, word) {
+        return "`$word` is one of mop's own words, so it goes without quotes"
+    }
+    for k in known {
+        if is_typo(word, k) {
+            return "there is no `$word`; did you mean `$k`?"
+        }
+    }
+    ""
+}
+
+/// Whether one letter more, less or different, or two swapped ones, make `a` into `b`.
+priv fn is_typo(a: str, b: str) -> bool {
+    if a.len() < 5 || b.len() < 5 {
+        return false
+    }
+    let same: u64 = 0
+    while same < a.len() && same < b.len() && a.byte(same) == b.byte(same) {
+        same += 1
+    }
+    let (x, y) = (a[same..].clone(), b[same..].clone())
+    let is_swapped = x.len() > 1 && y.len() > 1 && x.byte(0) == y.byte(1) && x.byte(1) == y.byte(0) && x[2..] == y[2..]
+    after_first(x) == after_first(y) || after_first(x) == y || x == after_first(y) || is_swapped
+}
+
+priv fn after_first(s: str) -> str {
+    if s.is_empty() { "" } else { s[1..].clone() }
+}
+
+/// Why nothing in this language has this modifier, or nothing when something can.
+pub fn wrong_modifier(word: str, lang: Lang) -> str {
+    let first = std.text.split(word, " ")[0].clone()
+    let (own, other) = if lang == .Kotlin { (KOTLIN_MODIFIERS, SWIFT_MODIFIERS) } else { (SWIFT_MODIFIERS, KOTLIN_MODIFIERS) }
+    if is_listed(own, first) || !is_listed(other, first) { "" } else { not_in(first, lang) }
+}
+
+priv fn not_in(word: str, lang: Lang) -> str {
+    let instead = counterpart(word)
+    "nothing is `$word` in ${lang.title()}${if instead.is_empty() { "" } else { "; use `$instead`" }}"
+}
+
+/// Kinds and words that mop only finds in one of the languages.
+const ONLY_KOTLIN: str = " context interface object when finally delegated safe-call callable "
+const ONLY_SWIFT: str = " struct protocol actor extension macro guard switch do await ternary "
+
+/// The only language with this kind or word, if it isn't in both.
+pub fn only_in(word: str) -> Option<Lang> {
+    if is_listed(ONLY_KOTLIN, word) { .Some(.Kotlin) } else if is_listed(ONLY_SWIFT, word) { .Some(.Swift) } else { .None }
+}
+
+/// What the other language calls it, or nothing.
+priv fn counterpart(word: str) -> str {
+    match word {
+        "when" => "switch"
+        "switch" => "when"
+        "interface" => "protocol"
+        "protocol" => "interface"
+        "suspend" => "async"
+        "async" => "suspend"
+        "do" => "try"
+        "guard" => "if"
+        "val" => "let"
+        "let" => "val"
+        "vararg" => "..."
+        "fileprivate" => "private"
+        _ => ""
+    }
+}
+
+/// Why nothing in this language can be `word`, or nothing when it can.
+pub fn wrong_language(word: str, lang: Lang) -> str {
+    let .Some(only) = only_in(word) else { return "" }
+    if only == lang {
+        return ""
+    }
+    not_in(word, lang)
+}
+
+/// Whether a word is in a list with a space around each.
+pub fn is_listed(all: str, word: str) -> bool {
+    let from: u64 = 0
+    loop {
+        let i = all.find_from(word, from) catch { std.NotFound { .. } => return false }
+        let end = i + word.len()
+        if i > 0 && all.byte(i - 1) == ' ' && end < all.len() && all.byte(end) == ' ' {
+            return true
+        }
+        from = i + 1
+    }
+}
+
+pub fn verbs() -> Vec<VerbSpec> {
+    [
+        VerbSpec { word: "is", verb: .Is, operand: .Word, help: "one of the kinds and words listed below, or in quotes a modifier: Fun is \"suspend\"" }
+        VerbSpec { word: "named", verb: .Named, operand: .Pattern, help: "its name equals \"text\", matches /regex/ or is the same as another's: Type named Fun" }
+        VerbSpec { word: "written", verb: .Written, operand: .Pattern, help: "how an argument, a default or a call's name is written: Wait written \"it.await\", or as another: Left written Right" }
+        VerbSpec { word: "calls", verb: .Calls, operand: .Pattern, help: "a call to this \"function\", to a parameter or property: First calls Slot, or to anything in the project that a matcher finds: Inner calls team.matcher" }
+        VerbSpec { word: "used-in", verb: .UsedIn, operand: .Matcher, help: "a Kotlin function or Swift type that something the matcher finds uses, anywhere in the project: Fun used-in team.matcher" }
+        VerbSpec { word: "used-outside", verb: .UsedOutside, operand: .Matcher, help: "a Kotlin function or Swift type that something else uses, which the matcher doesn't find" }
+        VerbSpec { word: "has", verb: .Has, operand: .KindAndVariable, help: "it's one of its parts or members: Fun has parameter Slot" }
+        VerbSpec { word: "encloses", verb: .Encloses, operand: .KindAndVariable, help: "the closest call or declaration around it: in `Button(onClick = { go() })`, Button encloses call Go" }
+        VerbSpec { word: "contains", verb: .Contains, operand: .KindAndVariable, help: "contains at any depth: Fun contains call Inner" }
+        VerbSpec { word: "contains-directly", verb: .ContainsDirectly, operand: .KindAndVariable, help: "contains, but not in a lambda, branch or other block in it: Fun contains-directly return Out" }
+        VerbSpec { word: "evaluates-to", verb: .EvaluatesTo, operand: .Variable, help: "all of its value is this call or operation: Right evaluates-to Call" }
+        VerbSpec { word: "modifies", verb: .Modifies, operand: .Variable, help: "a call chained onto this one: in `Text(a).padding()`, padding modifies Text (Swift)" }
+        VerbSpec { word: "uses", verb: .Uses, operand: .VariableOrPattern, help: "some code in it uses this parameter, variable, \"name\" or /regex/: Fun uses Param" }
+        VerbSpec { word: "before", verb: .Before, operand: .Variable, help: "comes earlier in the same declaration" }
+        VerbSpec { word: "runs-before", verb: .RunsBefore, operand: .Variable, help: "comes earlier, and both can run" }
+        VerbSpec { word: "instead-of", verb: .InsteadOf, operand: .Variable, help: "comes earlier, but only one of them runs: they're in different branches" }
+        VerbSpec { word: "imports", verb: .FileImports, operand: .Name, help: "file only: imports this package or something in it" }
+        VerbSpec { word: "path", verb: .FilePath, operand: .Pattern, help: "file only: its path matches" }
+    ]
+}
+
+/// One condition line. Variables are slots in the definition's `variables`.
+pub struct Atom {
+    pub verb: Verb
+    pub subject: u64
+    /// The kind, name or literal text the verb compares with.
+    pub text: str = ""
+    /// `text` is a regex. It's compiled when the definitions are linked, and is then number `pattern`.
+    pub is_regex: bool = false
+    pub pattern: u64 = NONE
+    pub object: u64 = NONE
+    /// Which of the matcher's texts goes here, or `NONE`.
+    pub hole: u64 = NONE
+    /// `text` as a term, when it's a kind or word.
+    pub term: u64 = NONE
+    pub line: u64 = 0
+}
+
+/// Text given to a matcher: `"Modifier"` in `Param typed "Modifier"`.
+pub struct Given {
+    pub text: str = ""
+    pub is_regex: bool = false
+    /// Which of the surrounding matcher's own texts this passes on, or `NONE`.
+    pub hole: u64 = NONE
+}
+
+pub enum Condition {
+    Test(Atom)
+    Use { matcher: str, args: Vec<u64>, texts: Vec<Given>, gives_text: Vec<bool>, line: u64 }
+    Not(Vec<Condition>)
+    /// Each entry is one alternative.
+    Any(Vec<Condition>)
+    All(Vec<Condition>)
+    /// At least this many different things can be the variable.
+    AtLeast { count: u64, variable: u64, inside: Vec<Condition>, line: u64 }
+}
+
+/// A body for one language, or for every language when `lang` is `None`.
+pub struct Variant {
+    pub lang: Option<Lang>
+    pub conditions: Vec<Condition>
+}
+
+@derive(Copy, Eq)
+pub enum Severity {
+    Info
+    Warning
+    Error
+}
+
+pub fn Severity.from_name(name: str) -> Option<Severity> {
+    match name {
+        "info" => .Some(.Info)
+        "warning" => .Some(.Warning)
+        "error" => .Some(.Error)
+        _ => .None
+    }
+}
+
+pub fn Severity.name(s: Severity) -> str {
+    match s {
+        .Info => "info"
+        .Warning => "warning"
+        .Error => "error"
+    }
+}
+
+pub struct Example {
+    pub bad: bool
+    pub lang: Lang
+    /// Where the code pretends to be, for rules that look at `file path`.
+    pub path: str
+    pub code: str
+}
+
+/// The oldest version a rule makes sense for.
+pub struct Need {
+    pub target: str
+    pub version: str
+}
+
+/// What a project can state a version of in its config.
+pub const VERSIONED: str = " kotlin swift ios "
+
+pub fn is_version(text: str) -> bool {
+    for part in std.text.split(text, ".") {
+        // Only digits, so no signs or empty parts.
+        if part.is_empty() || part.len() > 9 {
+            return false
+        }
+        for i in 0..part.len() {
+            if part.byte(i) < '0' || part.byte(i) > '9' {
+                return false
+            }
+        }
+    }
+    true
+}
+
+/// Whether version `has` is `wanted` or newer: 2.10 is newer than 2.4.
+pub fn is_at_least(has: str, wanted: str) -> bool {
+    let a = std.text.split(has, ".")
+    let b = std.text.split(wanted, ".")
+    for i in 0..std.num.max(a.len(), b.len()) {
+        let x = if i < a.len() { std.num.parse_u64(a[i]) ?? 0 } else { 0 }
+        let y = if i < b.len() { std.num.parse_u64(b[i]) ?? 0 } else { 0 }
+        if x != y {
+            return x > y
+        }
+    }
+    true
+}
+
+/// Which files a version matters to.
+pub fn Need.lang(n: Need) -> Lang {
+    if n.target == "kotlin" { .Kotlin } else { .Swift }
+}
+
+/// Who wrote a definition, and why.
+pub struct Origin {
+    pub author: str = ""
+    pub filed: str = ""
+    pub reason: str = ""
+    pub source: str = ""
+}
+
+/// What a rule reports.
+pub struct Report {
+    pub severity: Severity
+    pub at: u64
+    pub message: str
+}
+
+/// A named matcher, or a rule when `report` is set.
+pub struct Definition {
+    pub name: str
+    pub line: u64
+    /// The leading `variables` that are parameters.
+    pub params: u64 = 0
+    pub variables: Vec<str> = []
+    /// The names of the texts a matcher takes, which start with a small letter.
+    pub texts: Vec<str> = []
+    /// How it's used, such as `Thing typed name`.
+    pub usage: str = ""
+    /// Whether each parameter is a text, in order.
+    pub takes_text: Vec<bool> = []
+    /// Written out from another definition, with its texts filled in.
+    pub is_copy: bool = false
+    pub variants: Vec<Variant> = []
+    pub origin: Origin
+    pub report: Option<Report> = .None
+    pub examples: Vec<Example> = []
+    pub needs: Vec<Need> = []
+    /// Whether only its own file can use it. Its name then ends with that file, after a space.
+    pub is_private: bool = false
+    /// The file it's from, inside the folder or repository with the rules.
+    pub file: str = ""
+    /// Whether it only runs in projects that turn it on.
+    pub is_optional: bool = false
+    /// Whether it makes no sense in a library, whose code is used elsewhere.
+    pub is_for_apps: bool = false
+    /// The exact source.
+    pub text: str = ""
+    /// The file and line, or the Git address it came from.
+    pub place: str = ""
+}
+
+/// `matcher`, or a rule's severity.
+pub fn Definition.kind(d: Definition) -> str {
+    match d.report {
+        .Some(r) => r.severity.name()
+        .None => "matcher"
+    }
+}
+
+@derive(Copy, Eq)
+priv enum TokenKind {
+    Word
+    Text
+    Regex
+    Punct
+    Newline
+    End
+}
+
+priv struct Token {
+    kind: TokenKind
+    text: str
+    line: u64
+    start: u64
+    end: u64
+}
+
+priv struct Parser {
+    src: str
+    tokens: Vec<Token>
+    at: u64
+    /// The names of this file's private matchers, which count more than mop's own words.
+    privates: Vec<str> = []
+}
+
+priv fn is_word_byte(c: u8) -> bool {
+    std.text.is_ascii_alnum(c) || c == '-' || c == '_' || c == '.'
+}
+
+/// How long the byte order mark at the start is, which some editors on Windows add.
+pub fn mark_length(text: str) -> u64 {
+    if text.len() >= 3 && text.byte(0) == 0xEF && text.byte(1) == 0xBB && text.byte(2) == 0xBF { 3 } else { 0 }
+}
+
+priv fn tokenize(src: str) -> Vec<Token> fails { Problem } {
+    let out: Vec<Token> = []
+    let line: u64 = 1
+    let at = mark_length(src)
+    while at < src.len() {
+        let c = src.byte(at)
+        let start = at
+        if c == '\n' {
+            out.push(Token { kind: .Newline, text: "", line, start, end: at + 1 })
+            line += 1
+            at += 1
+        } else if std.text.is_ascii_space(c) {
+            at += 1
+        } else if c == '#' {
+            while at < src.len() && src.byte(at) != '\n' {
+                at += 1
+            }
+        } else if src[at..].starts_with("\"\"\"") {
+            let close = src.find_from("\"\"\"", at + 3) ?? NONE
+            if close == NONE {
+                fail Problem { line, why: "this \"\"\" block is never closed" }
+            }
+            let body = src[at + 3..close]
+            let first = line
+            line += count_newlines(body)
+            at = close + 3
+            out.push(Token { kind: .Text, text: dedent(body), line: first, start, end: at })
+        } else if c == '"' || c == '/' {
+            let text = ""
+            let from = at + 1
+            at += 1
+            while at < src.len() && src.byte(at) != c && src.byte(at) != '\n' {
+                if src.byte(at) == '\\' && at + 1 < src.len() && (src.byte(at + 1) == c || (c == '"' && src.byte(at + 1) == '\\')) {
+                    text.push(src[from..at])
+                    from = at + 1
+                    at += 1
+                }
+                at += 1
+            }
+            if at >= src.len() || src.byte(at) != c {
+                fail Problem { line, why: "this quoted text or regex isn't closed on its line" }
+            }
+            text.push(src[from..at])
+            at += 1
+            out.push(Token { kind: if c == '/' { TokenKind.Regex } else { TokenKind.Text }, text, line, start, end: at })
+        } else if is_word_byte(c) {
+            while at < src.len() && is_word_byte(src.byte(at)) {
+                at += 1
+            }
+            out.push(Token { kind: .Word, text: src[start..at].clone(), line, start, end: at })
+        } else if c == '{' || c == '}' || c == '(' || c == ')' || c == ',' {
+            at += 1
+            out.push(Token { kind: .Punct, text: src[start..at].clone(), line, start, end: at })
+        } else {
+            fail Problem { line, why: "unexpected character `${src[at..src.floor_char_boundary(at + 4)]}`" }
+        }
+    }
+    out.push(Token { kind: .End, text: "", line, start: at, end: at })
+    out
+}
+
+priv fn count_newlines(s: str) -> u64 {
+    let n: u64 = 0
+    for i in 0..s.len() {
+        if s.byte(i) == '\n' {
+            n += 1
+        }
+    }
+    n
+}
+
+/// Drops the blank first and last lines and the indentation every line shares.
+priv fn dedent(s: str) -> str {
+    let lines = s.split("\n")
+    let indent = NONE
+    for l in lines {
+        if !l.trim().is_empty() {
+            indent = std.num.min(indent, l.len() - std.text.trim_start(l).len())
+        }
+    }
+    let out = ""
+    for l in lines {
+        if out.is_empty() && l.trim().is_empty() {
+            continue
+        }
+        if l.len() >= indent {
+            out.push(l[indent..])
+        }
+        out.push("\n")
+    }
+    "${std.text.trim_end(out)}\n"
+}
+
+/// Parses every definition in `src`. `check_program` then checks them against each other.
+pub fn parse_definitions(src: str) -> Vec<Definition> fails { Problem } {
+    let p = Parser { src: src.clone(), tokens: tokenize(src)?, at: 0 }
+    for i in 2..p.tokens.len() {
+        if p.tokens[i - 2].text == "private" && p.tokens[i - 1].text == "matcher" && p.tokens[i].kind == .Word {
+            p.privates.push(p.tokens[i].text.clone())
+        }
+    }
+    let out: Vec<Definition> = []
+    p.skip_newlines()
+    while p.kind() != .End {
+        out.push(p.definition()?)
+        p.skip_newlines()
+    }
+    out
+}
+
+/// What the conditions given to `mop find` are called.
+pub const SEARCH: str = "find"
+
+/// Reads the conditions of a search, one on each line.
+pub fn parse_conditions(src: str) -> Definition fails { Problem } {
+    let p = Parser { src: src.clone(), tokens: tokenize(src)?, at: 0 }
+    let d = Definition { name: SEARCH, line: 1, place: "conditions:1", origin: Origin {} }
+    let conditions: Vec<Condition> = []
+    p.skip_newlines()
+    while p.kind() != .End {
+        conditions.push(p.condition(mut d)?)
+        p.end_line()?
+    }
+    d.variants = [Variant { lang: .None, conditions }]
+    d
+}
+
+priv fn Parser.kind(p: Parser) -> TokenKind {
+    p.tokens[p.at].kind
+}
+
+priv fn Parser.line(p: Parser) -> u64 {
+    p.tokens[p.at].line
+}
+
+priv fn Parser.is_punct(p: Parser, text: str) -> bool {
+    p.kind() == .Punct && p.tokens[p.at].text == text
+}
+
+priv fn Parser.is_word(p: Parser, text: str) -> bool {
+    p.kind() == .Word && p.tokens[p.at].text == text
+}
+
+priv fn Parser.skip_newlines(mut p: Parser) {
+    while p.kind() == .Newline {
+        p.at += 1
+    }
+}
+
+priv fn Parser.refuse(p: Parser, wanted: str) fails { Problem } {
+    let t = p.tokens[p.at].text.clone()
+    let found = if p.kind() == .Newline { "the end of the line" } else if p.kind() == .End { "the end of the file" } else { "`$t`" }
+    fail Problem { line: p.line(), why: "expected $wanted, found $found" }
+}
+
+priv fn Parser.take(mut p: Parser, kind: TokenKind, wanted: str) -> str fails { Problem } {
+    if p.kind() != kind {
+        p.refuse(wanted)?
+    }
+    p.at += 1
+    p.tokens[p.at - 1].text.clone()
+}
+
+priv fn Parser.punct(mut p: Parser, text: str) fails { Problem } {
+    if !p.is_punct(text) {
+        p.refuse("`$text`")?
+    }
+    p.at += 1
+}
+
+priv fn Parser.end_line(mut p: Parser) fails { Problem } {
+    if p.kind() != .Newline && p.kind() != .End && !p.is_punct("}") {
+        p.refuse("the end of the line")?
+    }
+    p.skip_newlines()
+}
+
+priv fn Definition.slot(mut d: Definition, name: str) -> u64 {
+    for i in 0..d.variables.len() {
+        if d.variables[i] == name {
+            return i
+        }
+    }
+    d.variables.push(name.clone())
+    d.variables.len() - 1
+}
+
+/// The variable called `name`. Its capital letter tells it apart from the words of the language.
+priv fn Definition.variable(mut d: Definition, name: str, line: u64) -> u64 fails { Problem } {
+    let first = name.byte(0)
+    if first < 'A' || first > 'Z' {
+        fail Problem { line, why: "`$name` is a variable here, so it has to start with a capital letter" }
+    }
+    // Searches are gone once they ran, so nobody has to understand them later.
+    if name.len() == 1 && d.name != SEARCH {
+        fail Problem { line, why: "`$name` doesn't say what it stands for; use a word, such as `Fun` or `Slot`" }
+    }
+    d.slot(name)
+}
+
+priv fn Parser.variable(mut p: Parser, mut d: Definition) -> u64 fails { Problem } {
+    let line = p.line()
+    d.variable(p.take(.Word, "a variable name")?, line)?
+}
+
+/// Whether a word that starts with a small letter is next.
+priv fn Parser.at_text_name(p: Parser) -> bool {
+    p.kind() == .Word && p.tokens[p.at].text >= "a"
+}
+
+priv fn text_hole(d: Definition, name: str) -> u64 {
+    for i in 0..d.texts.len() {
+        if d.texts[i] == name {
+            return i
+        }
+    }
+    NONE
+}
+
+/// Reads one thing given to a matcher: a variable, quoted text, a regex or a bare word.
+priv fn Parser.given(mut p: Parser, mut d: Definition, mut args: Vec<u64>, mut texts: Vec<Given>, mut gives_text: Vec<bool>) fails { Problem } {
+    let line = p.line()
+    gives_text.push(p.kind() != .Word || p.at_text_name())
+    if p.kind() == .Word && !p.at_text_name() {
+        args.push(p.variable(mut d)?)
+    } else if p.kind() == .Word {
+        let text = p.take(.Word, "a word")?
+        texts.push(Given { hole: text_hole(d, text), text })
+    } else {
+        let a = Atom { verb: .Named, subject: NONE }
+        p.pattern(mut a, d, line)?
+        texts.push(Given { text: a.text.clone(), is_regex: a.is_regex })
+    }
+}
+
+priv fn Parser.definition(mut p: Parser) -> Definition fails { Problem } {
+    let start = p.tokens[p.at].start
+    let line = p.line()
+    let is_private = p.is_word("private")
+    if is_private {
+        p.at += 1
+        if !p.is_word("matcher") {
+            fail Problem { line, why: "only a matcher can be `private`" }
+        }
+    }
+    let what = p.take(.Word, "`matcher` or `rule`")?
+    if what != "matcher" && what != "rule" {
+        fail Problem { line, why: "expected `matcher` or `rule`, found `$what`" }
+    }
+    let d = Definition { name: p.take(.Word, "a name")?, line, is_private, origin: Origin {} }
+    if is_private && (d.name.contains(".") || d.name is "not" | "any" | "all" | "at-least" | "file") {
+        fail Problem { line, why: if d.name.contains(".") { "a private matcher has no dot in its name, such as `private matcher ${d.name[(std.text.rfind(d.name, ".") ?? 0) + 1..]}`" } else { "`${d.name}` already means something in conditions, so a matcher can't be called that" } }
+    }
+    if what == "matcher" {
+        p.punct("(")?
+        while !p.is_punct(")") {
+            d.takes_text.push(p.at_text_name())
+            if p.at_text_name() {
+                d.texts.push(p.take(.Word, "a name")?)
+            } else {
+                let _ = p.variable(mut d)?
+            }
+            if !p.is_punct(")") {
+                p.punct(",")?
+            }
+        }
+        p.punct(")")?
+        d.params = d.variables.len()
+        let (v, t): (u64, u64) = (0, 0)
+        let parts: Vec<str> = []
+        for is_text in d.takes_text {
+            if is_text {
+                parts.push(d.texts[t].clone())
+                t += 1
+            } else {
+                parts.push(d.variables[v].clone())
+                v += 1
+            }
+        }
+        d.usage = if d.name.contains(".") || is_private || parts.is_empty() || d.takes_text[0] { "${d.name}(${std.text.join(parts, ", ")})" } else {
+            let first = parts[0].clone()
+            parts[0] = d.name.clone()
+            "$first ${std.text.join(parts, " ")}"
+        }
+    }
+    p.punct("{")?
+    p.skip_newlines()
+    while !p.is_punct("}") {
+        p.clause(mut d, what == "rule")?
+        p.end_line()?
+    }
+    p.at += 1
+    d.text = p.src[start..p.tokens[p.at - 1].end].clone()
+    let o = d.origin
+    if o.reason.is_empty() {
+        fail Problem { line, why: "`${d.name}` needs a `reason`" }
+    }
+    if d.variants.is_empty() {
+        fail Problem { line, why: "`${d.name}` has no `when` block" }
+    }
+    if what == "rule" {
+        if o.filed.is_empty() {
+            fail Problem { line, why: "`${d.name}` needs a `filed` date" }
+        }
+        if d.report is .None {
+            fail Problem { line, why: "`${d.name}` needs an `info`, `warning` or `error` line" }
+        }
+        if !d.examples.any({ e => e.bad }) {
+            fail Problem { line, why: "`${d.name}` needs a `bad` example: the snippet that prompted it" }
+        }
+    }
+    d
+}
+
+priv fn Parser.clause(mut p: Parser, mut d: Definition, rule: bool) fails { Problem } {
+    let line = p.line()
+    let word = p.take(.Word, "`reason`, `when` or another clause")?
+    if !rule && (word == "author" || word == "filed") {
+        fail Problem { line, why: "only rules have `$word`" }
+    } else if word == "author" {
+        d.origin.author = p.take(.Text, "a quoted name")?
+    } else if word == "filed" {
+        d.origin.filed = p.take(.Word, "a date like 2026-12-24")?
+        if !(try std.time.parse_date(d.origin.filed)).is_ok() {
+            fail Problem { line, why: "`${d.origin.filed}` isn't a date like 2026-12-24" }
+        }
+    } else if word == "reason" {
+        d.origin.reason = p.take(.Text, "a quoted reason")?.trim()
+    } else if word == "source" {
+        d.origin.source = p.take(.Text, "a quoted link")?
+    } else if rule && word == "optional" {
+        d.is_optional = true
+    } else if rule && word == "needs" {
+        let target = p.take(.Word, "`app`, `kotlin`, `swift` or `ios`")?
+        if target == "app" {
+            d.is_for_apps = true
+            return
+        }
+        if !VERSIONED.contains(" $target ") {
+            fail Problem { line, why: "`needs` knows app, kotlin, swift and ios, not `$target`" }
+        }
+        let version = p.take(.Text, "a quoted version")?
+        if !is_version(version) {
+            fail Problem { line, why: "`$version` isn't a version like 2.4" }
+        }
+        d.needs.push(Need { target, version })
+    } else if word == "when" {
+        let lang: Option<Lang> = .None
+        if p.kind() == .Word {
+            let name = p.take(.Word, "a language")?
+            lang = Lang.from_name(name)
+            if lang is .None {
+                fail Problem { line, why: "unknown language `$name`; use kotlin or swift" }
+            }
+        }
+        d.variants.push(Variant { lang, conditions: p.block(mut d)? })
+    } else if rule && (word == "info" || word == "warning" || word == "error") {
+        if d.report is .Some(_) {
+            fail Problem { line, why: "a rule reports one thing; this is a second `$word` line" }
+        }
+        if !p.is_word("at") {
+            p.refuse("`at`")?
+        }
+        p.at += 1
+        let at = p.variable(mut d)?
+        let severity: Severity = if word == "info" { .Info } else if word == "warning" { .Warning } else { .Error }
+        d.report = .Some(Report { severity, at, message: p.take(.Text, "a quoted message")? })
+    } else if rule && (word == "bad" || word == "good") {
+        fail Problem { line, why: "`$word` goes in a `kotlin { }` or `swift { }` block" }
+    } else if rule && Lang.from_name(word) is .Some(lang) {
+        p.examples(lang, mut d.examples)?
+    } else {
+        fail Problem { line, why: "unknown clause `$word`" }
+    }
+}
+
+/// Reads `{ bad """code""" good "path/A.kt" """code""" }`, with each example on a new line.
+priv fn Parser.examples(mut p: Parser, lang: Lang, mut out: Vec<Example>) fails { Problem } {
+    p.punct("{")?
+    p.skip_newlines()
+    while !p.is_punct("}") {
+        if !p.is_word("bad") && !p.is_word("good") {
+            p.refuse("`bad` or `good`")?
+        }
+        let bad = p.is_word("bad")
+        p.at += 1
+        let path = "example"
+        let code = p.take(.Text, "a \"\"\" block of code")?
+        if p.kind() == .Text {
+            path = code
+            code = p.take(.Text, "a \"\"\" block of code")?
+        }
+        out.push(Example { bad, lang, path, code })
+        p.end_line()?
+    }
+    p.at += 1
+}
+
+priv fn Parser.block(mut p: Parser, mut d: Definition) -> Vec<Condition> fails { Problem } {
+    let line = p.line()
+    p.punct("{")?
+    p.skip_newlines()
+    let out: Vec<Condition> = []
+    while !p.is_punct("}") {
+        out.push(p.condition(mut d)?)
+        p.end_line()?
+    }
+    p.at += 1
+    if out.is_empty() {
+        fail Problem { line, why: "this block is empty" }
+    }
+    out
+}
+
+priv fn Parser.condition(mut p: Parser, mut d: Definition) -> Condition fails { Problem } {
+    let line = p.line()
+    let first = p.take(.Word, "a condition")?
+    if first == "not" {
+        if p.is_punct("{") {
+            return .Not(p.block(mut d)?)
+        }
+        return .Not([p.condition(mut d)?])
+    }
+    if (first == "any" || first == "all") && p.is_punct("{") {
+        let inner = p.block(mut d)?
+        return if first == "any" { .Any(move inner) } else { .All(move inner) }
+    }
+    if first == "at-least" {
+        let count = std.num.parse_u64(p.take(.Word, "a number")?) ?? 0
+        if count < 2 {
+            fail Problem { line, why: "`at-least` needs a number from 2 up; for one, write the conditions without it" }
+        }
+        let variable = p.variable(mut d)?
+        return .AtLeast { count, variable, inside: p.block(mut d)?, line }
+    }
+    if p.is_punct("(") {
+        p.at += 1
+        let args: Vec<u64> = []
+        let texts: Vec<Given> = []
+        let gives_text: Vec<bool> = []
+        while !p.is_punct(")") {
+            p.given(mut d, mut args, mut texts, mut gives_text)?
+            if !p.is_punct(")") {
+                p.punct(",")?
+            }
+        }
+        p.at += 1
+        return .Use { matcher: first, args, texts, gives_text, line }
+    }
+    let word = p.take(.Word, "a verb such as `is` or `named`")?
+    let found: Option<VerbSpec> = .None
+    for v in verbs() {
+        if v.word == word && !p.privates.contains(word) {
+            found = .Some(v.clone())
+        }
+    }
+    let .Some(spec) = found else {
+        // Not built in, so it's a matcher written like a verb.
+        let args: Vec<u64> = [d.variable(first, line)?]
+        let texts: Vec<Given> = []
+        let gives_text: Vec<bool> = [false]
+        while p.kind() != .Newline && p.kind() != .End && !p.is_punct("}") {
+            p.given(mut d, mut args, mut texts, mut gives_text)?
+        }
+        return .Use { matcher: word, args, texts, gives_text, line }
+    }
+    let about_file = spec.verb == .FileImports || spec.verb == .FilePath || (spec.verb is .Named | .Uses && first == "file")
+    if about_file != (first == "file") {
+        fail Problem { line, why: if about_file { "`$word` only applies to `file`, with a small letter: `file $word …`" } else { "`file` can't be used with `$word`" } }
+    }
+    let a = Atom { verb: spec.verb, subject: if about_file { NONE } else { d.variable(first, line)? }, line }
+    match spec.operand {
+        .Word => {
+            if p.kind() == .Text {
+                a.verb = .HasModifier
+                a.text = p.take(.Text, "a modifier")?
+                let why = modifier_mistake(a.text)
+                if !why.is_empty() {
+                    fail Problem { line, why }
+                }
+                return .Test(move a)
+            }
+            a.text = p.take(.Word, "a kind or word")?
+            if a.text == "not" {
+                fail Problem { line, why: "`not` goes in front of the whole condition: `not $first is …`" }
+            }
+            a.term = term(a.text)
+            if !is_listed(KINDS, a.text) && !is_listed(WORDS, a.text) {
+                let is_modifier = is_listed(KOTLIN_MODIFIERS, a.text) || is_listed(SWIFT_MODIFIERS, a.text)
+                fail Problem { line, why: if is_modifier { "`${a.text}` is a word from the language, so it goes in quotes: `is \"${a.text}\"`" } else { "nothing is ever `${a.text}`; `mop verbs` lists what `is` knows" } }
+            }
+        }
+        .Name => {
+            a.text = p.take(.Text, "a quoted name")?
+        }
+        .VariableOrPattern => {
+            if p.kind() == .Word {
+                a.object = p.variable(mut d)?
+            } else {
+                p.pattern(mut a, d, line)?
+            }
+        }
+        .Pattern => {
+            if a.verb is .Named | .Written && p.kind() == .Word && !p.at_text_name() {
+                a.object = p.variable(mut d)?
+            } else if a.verb == .Calls && p.kind() == .Word && text_hole(d, p.tokens[p.at].text) == NONE {
+                if std.text.is_ascii_upper(p.tokens[p.at].text.byte(0)) {
+                    a.verb = .Invokes
+                    a.object = p.variable(mut d)?
+                    return .Test(move a)
+                }
+                a.verb = .CallsMatching
+                a.text = p.take(.Word, "a matcher's name")?
+            } else {
+                p.pattern(mut a, d, line)?
+            }
+        }
+        .Variable => {
+            a.object = p.variable(mut d)?
+        }
+        .Matcher => {
+            a.text = p.take(.Word, "a matcher's name")?
+        }
+        .KindAndVariable => {
+            a.text = p.take(.Word, "a kind such as `parameter`")?
+            a.hole = text_hole(d, a.text)
+            a.term = term(a.text)
+            if a.hole == NONE && !is_listed(KINDS, a.text) {
+                fail Problem { line, why: "`${a.text}` isn't a kind; `mop verbs` lists them" }
+            }
+            let why = wrong_relation(a)
+            if !why.is_empty() {
+                fail Problem { line, why }
+            }
+            if p.kind() is .Text | .Regex {
+                let given = if p.kind() == .Text { "\"${p.tokens[p.at].text}\"" } else { "/${p.tokens[p.at].text}/" }
+                fail Problem { line, why: "the name goes in a second condition: `$first $word ${a.text} Found`, then `Found named $given`. After `not`, put both in `not { }`" }
+            }
+            a.object = p.variable(mut d)?
+        }
+    }
+    let is_part_of_path = a.verb == .FilePath && a.hole == NONE && !a.is_regex && !a.text.ends_with(".kt") && !a.text.ends_with(".kts") && !a.text.ends_with(".swift")
+    if is_part_of_path {
+        fail Problem { line, why: "a path in quotes is the whole path of one file; for a part of it, use a regex: `file path /${a.text.replace("/", "\\/")}/`" }
+    }
+    .Test(move a)
+}
+
+/// Why this kind doesn't go with `has` or `encloses`, or nothing when it does. What's directly in some code
+/// can change when mop learns to see more of it, so `has` is only for parts and members.
+pub fn wrong_relation(a: Atom) -> str {
+    if a.verb == .Encloses && is_part(a.text) {
+        "`${a.text}` is a part of something, so use `has`"
+    } else if a.verb == .Has && a.text is "comment" | "call" | "reference" | "macro" | "try" | "import" | "if" | "guard" | "when" | "switch" | "loop" | "do" | "await" | "return" | "throw" | "break" | "continue" | "assignment" | "operation" | "ternary" {
+        "`${a.text}` is code inside something, so use `contains`, or `encloses` for the closest one around it"
+    } else {
+        ""
+    }
+}
+
+/// Reads quoted text or a regex.
+priv fn Parser.pattern(mut p: Parser, mut a: Atom, d: Definition, line: u64) fails { Problem } {
+    if p.kind() == .Word && text_hole(d, p.tokens[p.at].text) != NONE {
+        a.text = p.take(.Word, "a name")?
+        a.hole = text_hole(d, a.text)
+    } else if p.kind() == .Regex {
+        a.text = p.take(.Regex, "a regex")?
+        a.is_regex = true
+    } else {
+        a.text = p.take(.Text, "quoted text or a /regex/")?
+    }
+}
+
+pub fn compile_pattern(text: str, line: u64) -> regex.Matcher fails { Problem } {
+    try {
+        regex.Matcher.compile(text, regex.CompileOptions {})?
+    } catch {
+        regex.Refused { why, .. } => fail Problem { line, why: "bad regex /$text/: $why" }
+    }
+}

@@ -1,0 +1,88 @@
+namespace mop
+
+/// Where a project lists the findings it accepts, at the project's root.
+pub const IGNORE_FILE: str = ".mop/ignore"
+
+/// An entry in `.mop/ignore`. An empty `path` covers the project, an empty `anchor` the whole file.
+@derive(Eq)
+pub struct Ignore {
+    pub rule: str
+    pub path: str
+    pub anchor: str
+    pub reason: str = ""
+    pub line: u64 = 0
+}
+
+/// Reads entries like this one, where everything after the path is optional. A path of `*` covers
+/// the project, and lines that start with `#` are comments.
+///
+///     compose.modifier-name app/ui/Card.kt::Card.modifier
+///       Matches the design system's name - Ada, 2026-12-24
+pub fn parse_ignores(text: str) -> Vec<Ignore> fails { Problem } {
+    let out: Vec<Ignore> = []
+    let line: u64 = 0
+    for raw in text[mark_length(text)..].lines() {
+        line += 1
+        let l = raw.trim()
+        if l.is_empty() || raw.starts_with("#") {
+            continue
+        }
+        if raw.starts_with(" ") || raw.starts_with("\t") {
+            if out.is_empty() {
+                fail Problem { line, why: "this reason has no entry above it" }
+            }
+            let last = out.len() - 1
+            out[last].reason = "${out[last].reason} $l".trim()
+            continue
+        }
+        let space = l.find(" ") ?? l.len()
+        let place = l[space..].trim()
+        if place.is_empty() {
+            fail Problem { line, why: "expected a rule and then a path, or `*` for the whole project" }
+        }
+        let split = place.find("::") ?? place.len()
+        out.push(Ignore {
+            rule: l[..space].clone()
+            path: if place == "*" { "" } else { place[..split].clone() }
+            anchor: if split < place.len() { place[split + 2..].clone() } else { "" }
+            line
+        })
+    }
+    for i in out {
+        if i.reason.is_empty() {
+            fail Problem { line: i.line, why: "this entry needs a reason, indented on the next line" }
+        }
+    }
+    out
+}
+
+/// Where the entry applies, as written in the file.
+pub fn Ignore.place(i: Ignore) -> str {
+    if i.path.is_empty() {
+        "*"
+    } else if i.anchor.is_empty() {
+        i.path.clone()
+    } else {
+        "${i.path}::${i.anchor}"
+    }
+}
+
+pub fn Ignore.covers(i: Ignore, rule: str, path: str, anchor: str) -> bool {
+    i.rule == rule && (i.path.is_empty() || i.path == path) && (i.anchor.is_empty() || i.anchor == anchor)
+}
+
+/// Adds entries at the end of a `.mop/ignore`, leaving what's there alone.
+pub fn append_ignores(text: str, added: Vec<Ignore>) -> str {
+    let out = if text.is_empty() {
+        "# Findings this project accepts. `mop ignore` adds entries; delete one to have it reported again.\n"
+    } else {
+        text.clone()
+    }
+    if !out.ends_with("\n") {
+        out.push("\n")
+    }
+    for i in added {
+        out.push("\n${i.rule} ${i.place()}\n  ${i.reason}\n")
+    }
+    out
+}

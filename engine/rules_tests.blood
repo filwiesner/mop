@@ -1,0 +1,499 @@
+namespace mop
+
+test "every shipped rule gets its own examples right" {
+    provide { std.sys.Host, TreeSitter } {
+        let rules: u64 = 0
+        for d in compile("rules", [])?.definitions {
+            if d.report is .Some(_) {
+                rules += 1
+            }
+        }
+        assert rules > 0
+    }
+}
+
+/// People and agents copy the good examples, so those have to be fine in every way.
+test "good examples follow all the other rules too" {
+    provide { std.sys.Host, TreeSitter } {
+        let p = compile("rules", [])?
+        let g = Grammars.load()
+        assert std.text.join(p.clashes(g, p.definitions), "\n") == ""
+    }
+}
+
+/// What one rule reports in some code.
+priv fn reports(mut p: Program, g: Grammars, rule: str, lang: Lang, code: str) -> bool needs { TreeSitter } fails { Unparsable } {
+    let f = g.read(lang, "", code.clone(), true)?
+    p.learn([f.clone()])
+    !p.run(p.find(rule) ?? NONE, f).is_empty()
+}
+
+// Cases that are too special to teach anyone the rule, so they aren't examples of it.
+
+test "Kotlin that rules leave alone" {
+    provide { std.sys.Host, TreeSitter } {
+        let p = compile("rules", [])?
+        let g = Grammars.load()
+        let cases: Vec<(str, str)> = [
+            ("compose.one-layout", """
+            @Composable
+            fun Stops() {
+                TrackScrollJank()
+                LazyColumn {}
+            }
+
+            @Composable
+            private fun TrackScrollJank() {
+                LaunchedEffect(Unit) { monitor.start() }
+            }
+            """)
+            ("compose.one-layout", """
+            @Composable
+            context(scope: ColumnScope)
+            fun InnerContent() {
+                WeightedText("Title", scope)
+                WeightedText("Subtitle", scope)
+            }
+            """)
+            ("compose.one-layout", """
+            @Composable
+            fun StopsRoute(stops: List<Stop>) {
+                StopsScreen(stops)
+                StopSheet()
+            }
+
+            @Composable
+            private fun StopsScreen(stops: List<Stop>) {
+                LazyColumn {}
+            }
+
+            @Composable
+            private fun StopSheet() {
+                Column {}
+            }
+            """)
+            ("compose.one-layout", """
+            @Composable
+            fun Tags(tags: List<Tag>) {
+                for (tag in tags) {
+                    Text("/")
+                    Text(tag.name)
+                }
+            }
+            """)
+            ("compose.one-layout", """
+            @Composable
+            @StreetMapComposable
+            fun StopMarkers(stops: List<Stop>) {
+                Pin(stops.first())
+                for (stop in stops) Pin(stop)
+            }
+            """)
+            ("compose.no-loose-loop", """
+            @Composable
+            fun Tags(tags: List<Tag>) {
+                Text("Tags")
+                for (tag in tags) Text(tag.name)
+            }
+            """)
+            ("compose.no-loose-loop", """
+            @Composable
+            @StreetMapComposable
+            fun StopMarkers(stops: List<Stop>) {
+                for (stop in stops) Pin(stop)
+            }
+            """)
+            ("compose.no-work-in-list", """
+            @Composable
+            fun Stops(stops: List<Stop>) {
+                LazyColumn {
+                    items(stops) { stop -> Lines(stop.lines.filter { it.isActive }) }
+                }
+            }
+            """)
+            ("compose.no-hashcode-key", """
+            @Composable
+            fun People(people: List<Person>) {
+                // Two people can share a color, but not a key
+                LazyColumn { items(people, key = { it.id }) { Avatar(color = colors[it.name.hashCode() % 5]) } }
+            }
+            """)
+            ("compose.element-takes-modifier", """
+            @Composable
+            fun ScreenViewEffect(name: String) {
+                LaunchedEffect(name) { track(name) }
+            }
+            """)
+            ("compose.element-takes-modifier", """
+            @Composable
+            fun Stops(stops: List<Stop>, modifier: Modifier = Modifier) {
+                @Composable
+                fun StopRow(stop: Stop) {
+                    Text(stop.name)
+                }
+                Column(modifier) { for (stop in stops) StopRow(stop) }
+            }
+            """)
+            ("compose.element-takes-modifier", """
+            @Composable
+            fun TrackScrollJank(state: LazyListState) {
+                val metrics = remember { MetricsHolder() }
+                SideEffect { metrics.follow(state) }
+            }
+            """)
+            ("compose.element-takes-modifier", """
+            class HomeScreen : Screen {
+                @Composable
+                override fun Content() {
+                    Text("Home")
+                }
+            }
+            """)
+            ("compose.element-takes-modifier", """
+            @Composable
+            @StreetMapComposable
+            fun StopMarkers(stops: List<Stop>) {
+                Pin(stops.first())
+                for (stop in stops) Pin(stop)
+            }
+            """)
+            ("compose.modifier-has-default", """
+            class AndroidMap : MapRenderer {
+                @Composable
+                override fun Surface(modifier: Modifier) { AndroidView(::MapView, modifier) }
+            }
+            """)
+            ("compose.modifier-used-once", """
+            @Composable
+            fun Avatar(url: String?, modifier: Modifier = Modifier) {
+                // Only one of them is shown
+                url?.let { Image(it, modifier) } ?: Box(modifier)
+            }
+            """)
+            ("compose.clip-before-clickable", """
+            @Composable
+            fun Person(person: Person, onClick: () -> Unit) {
+                // The ripple is on the row, and only the photo is round
+                Row(Modifier.clickable(onClick = onClick)) { Image(person.photo, Modifier.clip(CircleShape)) }
+            }
+            """)
+            ("compose.unit-composable-name", """
+            interface Icon {
+                // Kotlin decides on the names of operators
+                @Composable
+                operator fun invoke()
+            }
+            """)
+            ("compose.style.effect-is-named-effect", """
+            @Composable
+            fun ShowTip(state: TipState) {
+                LaunchedEffect(state) { state.load() }
+                state.tip?.let { Card(it) }
+            }
+            """)
+            ("compose.style.effect-is-named-effect", """
+            @Composable
+            fun LoadMoreHandler(list: LazyListState, onLoad: () -> Unit) {
+                LaunchedEffect(list) { onLoad() }
+            }
+            """)
+            ("compose.style.effect-is-named-effect", """
+            @Composable
+            fun Lifecycle.ObserveState(onChange: (State) -> Unit) {
+                DisposableEffect(this) { listen(onChange) }
+            }
+            """)
+            ("compose.style.effect-is-named-effect", """
+            @Composable
+            fun ResetPassword(onDismiss: () -> Unit) {
+                LaunchedEffect(Unit) { log() }
+                AlertDialog(onDismissRequest = onDismiss) { Text("Reset it?") }
+            }
+            """)
+            ("compose.style.effect-is-named-effect", """
+            @Composable
+            fun TrackScreen(name: String, content: @Composable () -> Unit) {
+                LaunchedEffect(name) { track(name) }
+                content()
+            }
+            """)
+            ("compose.remember-prefix", """
+            @Composable
+            fun <T> whenOnline(action: (T) -> Unit): (T) -> Unit {
+                val network = LocalNetwork.current
+                return { value -> if (network.isOnline) action(value) }
+            }
+            """)
+            ("compose.remember-prefix", """
+            @Composable
+            fun <T> Store<T>.collectAsResult(): State<T> = remember(this) { stream() }
+            """)
+            ("compose.unused-element", """
+            class HomeScreen : Screen {
+                @Composable
+                override fun Content() {
+                    Home()
+                }
+            }
+
+            @Composable
+            fun Home() {
+                Text("Hi")
+            }
+            """)
+            ("compose.unused-element", """
+            class MainActivity {
+                fun onCreate() {
+                    setContent { App() }
+                }
+            }
+
+            @Composable
+            fun App() {
+                Home(footer = ::Footer)
+            }
+
+            @Composable
+            private fun Home(footer: @Composable () -> Unit) {
+                Column { footer() }
+            }
+
+            @Composable
+            fun Footer() {
+                Text("Bye")
+            }
+            """)
+            ("ui.element-is-a-noun", """
+            @Composable
+            fun ShowWelcomeTip(tip: TipState) {
+                LaunchedEffect(tip) { tip.show() }
+            }
+            """)
+            ("ui.element-is-a-noun", """
+            @Composable
+            fun ShowAllPhotosLink(onClick: () -> Unit) {}
+            """)
+            ("kotlin.no-swallowed-cancellation", """
+            suspend fun save(file: File) {
+                try {
+                    api.download(file)
+                } catch (e: Throwable) {
+                    file.delete()
+                    throw e
+                }
+            }
+            """)
+            ("kotlin.no-swallowed-cancellation", """
+            fun parse(text: String): Int? = try {
+                text.toInt()
+            } catch (e: Exception) {
+                null
+            }
+            """)
+            ("kotlin.no-run-catching-in-coroutine", """
+            suspend fun watch() {
+                // Runs on a tap, not in the coroutine
+                button.setOnClickListener { runCatching { open() } }
+                awaitCancellation()
+            }
+            """)
+            ("kotlin.style.explicit-backing-field", """
+            class Downloads {
+                private val _progress = MutableStateFlow(0)
+                // Neither is a property with the same value
+                fun progress(): Flow<Int> = _progress
+                val percent = _progress.map { "$$it %" }
+            }
+            """)
+            ("kotlin.style.explicit-backing-field", """
+            class Home : Fragment() {
+                private var _binding: HomeBinding? = null
+            }
+            """)
+            ("kotlin.data-object", """
+            sealed interface State {
+                companion object : Factory
+            }
+            """)
+            ("kotlin.enum-entries", """
+            val all = stopsById.values.toList()
+            """)
+            ("kotlin.style.to-for-pairs", """
+            // With `to`, it would be a `Pair<String, Nothing?>`
+            val first = Pair<String, Int?>("a", null)
+            """)
+        ]
+        let wrong: Vec<str> = []
+        for (rule, code) in cases {
+            if reports(mut p, g, rule, .Kotlin, code)? {
+                wrong.push("$rule: $code")
+            }
+        }
+        assert std.text.join(wrong, "\n") == ""
+    }
+}
+
+test "Kotlin that rules report" {
+    provide { std.sys.Host, TreeSitter } {
+        let p = compile("rules", [])?
+        let g = Grammars.load()
+        let cases: Vec<(str, str)> = [
+            ("compose.one-layout", """
+            @Composable
+            fun Stop() {
+                StopName()
+                PlatformNumber()
+            }
+
+            @Composable
+            private fun StopName() = Label("Main Station")
+
+            @Composable
+            private fun PlatformNumber() = Label("12")
+
+            @Composable
+            private fun Label(text: String) {
+                Text(text)
+            }
+            """)
+            ("compose.one-layout", """
+            @Composable
+            context(scope: ColumnScope)
+            fun InnerContent() {
+                Text("Title")
+                Text("Subtitle")
+            }
+            """)
+            ("compose.one-layout", """
+            @Composable
+            @UiComposable
+            fun StopMarkers(stops: List<Stop>) {
+                Pin(stops.first())
+                for (stop in stops) Pin(stop)
+            }
+            """)
+            ("compose.no-loose-loop", """
+            @Composable
+            fun Tags(tags: List<Tag>) {
+                for (tag in tags) {
+                    Text("/")
+                    Text(tag.name)
+                }
+            }
+            """)
+            ("compose.style.effect-is-named-effect", """
+            @Composable
+            fun KeepPlayerAlive(player: Player) {
+                RetainedEffect(player) { onRetire { player.release() } }
+            }
+            """)
+            ("compose.composition-local-name", """
+            val ThemeLocal = staticCompositionLocalOf<Theme>()
+            """)
+            ("compose.collect-with-lifecycle", """
+            @Composable
+            fun StopsScreen(viewModel: StopsViewModel) {
+                val state by viewModel.state.collectAsState()
+                Stops(state)
+            }
+            """)
+        ]
+        let wrong: Vec<str> = []
+        for (rule, code) in cases {
+            if !reports(mut p, g, rule, .Kotlin, code)? {
+                wrong.push("$rule: $code")
+            }
+        }
+        assert std.text.join(wrong, "\n") == ""
+    }
+}
+
+test "Swift that rules leave alone" {
+    provide { std.sys.Host, TreeSitter } {
+        let p = compile("rules", [])?
+        let g = Grammars.load()
+        let cases: Vec<(str, str)> = [
+            ("swiftui.no-new-id", """
+            struct StopRow: View {
+                var body: some View {
+                    AddButton(onAdd: { add(Stop(id: UUID())) })
+                }
+            }
+            """)
+            ("swiftui.no-work-in-for-each", """
+            struct StopsView: View {
+                let stops: [Stop]
+                var body: some View {
+                    ForEach(stops) { stop in
+                        Lines(stop.lines.filter { $$0.isActive })
+                    }
+                }
+            }
+            """)
+            ("swiftui.private-state", """
+            #Preview {
+                @Previewable @State var stop = Stop.sample
+                StopRow(stop: $$stop)
+            }
+            """)
+            ("swiftui.button-for-taps", """
+            struct StopRow: View {
+                var body: some View {
+                    ZStack {
+                        Video().onTapGesture { pause() }
+                        Text(stop.name)
+                    }
+                }
+            }
+            """)
+            ("swiftui.button-for-taps", """
+            struct StopRow: View {
+                var body: some View {
+                    HStack {
+                        Text(stop.name)
+                        TextField("Note", text: $$note)
+                    }
+                    .onTapGesture { startEditing() }
+                }
+            }
+            """)
+            ("swiftui.button-for-taps", """
+            struct StopRow: View {
+                @FocusState private var isEditing: Bool
+
+                var body: some View {
+                    Text(note).onTapGesture { isEditing = true }
+                }
+            }
+            """)
+            ("swiftui.button-for-taps", """
+            struct StopRow: View {
+                var body: some View {
+                    Text(message).onTapGesture { dismissToast() }
+                }
+            }
+            """)
+            ("swiftui.button-for-taps", """
+            struct StopRow: View {
+                var body: some View {
+                    Text(stop.name).onTapGesture(count: 2) { zoom() }
+                }
+            }
+            """)
+            ("swiftui.unused-view", """
+            final class CartController: UIHostingController<CartView> {}
+
+            struct CartView: View {
+                var body: some View { Text("Cart") }
+            }
+            """)
+        ]
+        let wrong: Vec<str> = []
+        for (rule, code) in cases {
+            if reports(mut p, g, rule, .Swift, code)? {
+                wrong.push("$rule: $code")
+            }
+        }
+        assert std.text.join(wrong, "\n") == ""
+    }
+}

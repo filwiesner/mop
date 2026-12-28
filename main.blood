@@ -1,0 +1,1054 @@
+namespace mop
+
+/// Matches `package.blood` and the release's tag.
+const VERSION: str = "0.1.3"
+
+const USAGE: str = """
+    mop: shared code guidelines for Kotlin and Swift
+
+      mop check PATH ... [--json] [--strict] [--all] [--changed] [--since VERSION]
+                                      report findings; exits 1 on errors (--strict: and warnings),
+                                      or when the project's own .mop files can't be used
+                                      --changed: only in code with uncommitted changes
+                                      --since main: only in code changed since leaving main
+      mop find PATH [CONDITION ...] [--show NAME] [--json] [--changed] [--since VERSION]
+                                      find code that fits some conditions, without writing a rule.
+                                      Reads them from standard input when there are none here
+      mop show NAME                   explain one rule or matcher, with its examples
+      mop list                        list every rule and matcher
+      mop ignore RULE FILE:LINE --by WHO --reason WHY
+                                      accept what a rule reports on that line. FILE alone
+                                      covers the file, and --project the whole project
+      mop baseline PATH --by WHO      accept everything that is reported now
+      mop update                      get the newest rules now, instead of within the hour
+      mop install-hook                check changed code before each commit, in every worktree
+
+    For writing rules:
+
+      mop test [PATH]                 test the .mop files in PATH, or this project's own rules
+      mop compare VERSION PATH        what the rules in this folder find in PATH that they didn't
+                                      at a Git VERSION such as main, and the other way around
+      mop verbs                       list the conditions rules can use
+      mop facts PATH                  show what rules can see in a file or folder
+
+      mop version, mop --version      print which mop this is
+
+    `mop find` takes the conditions of a rule, one on each line, and shows the last thing they name or the one
+    after --show. For suspend functions that call runBlocking:
+
+      mop find . 'Fun is "suspend"' 'Fun contains call Block' 'Block calls "runBlocking"'
+
+    `mop verbs` lists the conditions, `mop list` the matchers they can use, and `mop facts FILE` what's in a file.
+
+    A project's .mop/config names its rules, as Git addresses and folders in the project:
+
+      rules git@github.com:team/rules.git
+      rules .mop/rules
+
+    It can say which versions the project uses, for rules that need them: `kotlin 2.3`, `ios 16`, `swift 6`.
+    `use NAME` turns on an optional rule, or several by the first part of their names. `mop list` shows which are
+    off. `use NAME as warning` changes how serious one is. `library` is for code that other projects use.
+
+    --rules ADDRESS_OR_FOLDER uses other rules for one run, and --use NAME turns one on. Ignored findings are in .mop/ignore.
+
+    """
+
+priv struct Args {
+    words: Vec<str>
+    options: Map<str, str>
+    /// Where mop was started.
+    folder: str = ""
+}
+
+priv fn parse_args(raw: Vec<str>) -> Args fails { Stop } {
+    let flags: Vec<str> = ["--json", "--strict", "--all", "--project", "--changed"]
+    let valued: Vec<str> = ["--rules", "--by", "--reason", "--since", "--show", "--use"]
+    let out = Args { words: [], options: Map.new() }
+    let i: u64 = 0
+    while i < raw.len() {
+        let a = raw[i].clone()
+        if flags.contains(a) {
+            out.options.insert(move a, "yes")
+        } else if valued.contains(a) {
+            i += 1
+            if i == raw.len() {
+                fail Stop { why: "$a needs a value" }
+            }
+            out.options.insert(move a, raw[i].clone())
+        } else if a == "--help" || a == "-h" {
+            return Args { words: ["help"], options: Map.new() }
+        } else if a == "--version" {
+            return Args { words: ["version"], options: Map.new() }
+        } else if a.starts_with("--") {
+            fail Stop { why: "unknown option $a" }
+        } else {
+            out.words.push(move a)
+        }
+        i += 1
+    }
+    out
+}
+
+priv fn Args.has(a: Args, name: str) -> bool {
+    a.options.contains(name)
+}
+
+priv fn Args.need(a: Args, name: str) -> str fails { Stop } {
+    let v = a.options.lookup(name) ?? ""
+    if v.trim().is_empty() {
+        fail Stop { why: "this needs $name" }
+    }
+    v
+}
+
+priv fn Args.word(a: Args, i: u64, what: str) -> str fails { Stop } {
+    if i >= a.words.len() {
+        fail Stop { why: "this needs $what" }
+    }
+    a.words[i].clone()
+}
+
+priv fn say(s: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out(s)?
+}
+
+priv fn timestamp() -> str needs { std.sys.Clock } {
+    std.time.format_civil(std.time.at_offset(std.sys.Clock.wall(), 0), "%Y-%m-%dT%H:%M:%SZ")
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.sys.FsSys, std.tasks.PoolTasks, TreeSitter } {
+        try {
+            let a = parse_args(std.os.args())?
+            a.folder = portable(std.sys.cwd()?)
+            run_command(a)?
+        } catch {
+            Stop { why, is_in_project } => {
+                let code = complain(why)
+                if !is_in_project {
+                    return code
+                }
+                std.sys.Stdio.eprintln("Nothing in this project is checked until that's fixed. If it was written for a newer mop, update mop.")
+                1
+            }
+            std.sys.IoError { path, .. } => complain("can't read or write $path")
+            std.Malformed { .. } => complain("$CONFIG_FILE or $IGNORE_FILE isn't valid UTF-8")
+        }
+    }
+}
+
+priv fn complain(why: str) -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("mop: $why")
+    2
+}
+
+priv fn run_command(a: Args) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Process, std.tasks.Tasks, TreeSitter } fails { Stop, std.sys.IoError, std.Malformed } {
+    if a.words.is_empty() || a.words[0] == "help" {
+        say(USAGE)?
+        return 0
+    }
+    let command = a.words[0].clone()
+    let most: u64 = match command {
+        "check" | "baseline" | "find" => NONE
+        "ignore" | "compare" => 3
+        "show" | "test" | "facts" => 2
+        _ => 1
+    }
+    if a.words.len() > most {
+        fail Stop { why: "`$command` can't do anything with `${a.words[most]}`; run `mop help`" }
+    }
+    if command == "check" {
+        check(a)?
+    } else if command == "find" {
+        find(a)?
+    } else if command == "show" {
+        show(a)?
+    } else if command == "list" {
+        let place = a.locate(".")?
+        let config = project_config(place.root)?
+        for d in a.rules(place)?.authored() {
+            if d.is_private {
+                continue
+            }
+            let kind = if d.report is .Some(r) { config.severity(d, r.severity).name() } else { "matcher" }
+            let note = if config.runs(d) { "" } else if d.is_optional { "  (off, until `use ${d.name}`)" } else { "  (off in a library)" }
+            say("$kind${std.text.repeat(" ", 9 - kind.len())}${d.name}$note\n")?
+        }
+        0
+    } else if command == "ignore" {
+        ignore(a)?
+    } else if command == "baseline" {
+        baseline(a)?
+    } else if command == "update" {
+        update(a)?
+    } else if command == "test" {
+        test_rules(a)?
+    } else if command == "install-hook" {
+        let place = a.locate(".")?
+        let _ = configuration(place.root)?
+        say("commits are checked now, by ${install_hook(place.root)?}\n")?
+        0
+    } else if command == "compare" {
+        compare(a)?
+    } else if command == "verbs" {
+        for v in verbs() {
+            say("  ${v.word}${std.text.repeat(" ", 19 - v.word.len())}${v.help}\n")?
+        }
+        say("""
+
+            Around conditions:
+              not                Nothing fits: not Fun is "private". Several that belong together go in a block:
+                                 not { Fun has parameter Param
+                                       Param named "modifier" }
+              any, all           One of these fits, or all of them do: any { Fun is "public"
+                                                                             Fun is "internal" }
+              at-least           That many fit, or more: at-least 3 Param { Fun has parameter Param }
+
+            Words made from those. `mop show WORD` says how:
+
+            """)?
+        for d in own_words() {
+            say("  ${d.usage}${std.text.repeat(" ", 32 - std.num.min(d.usage.len(), 31))}${d.origin.reason}\n")?
+        }
+        say("\nKinds, for `is`, `has`, `encloses` and `contains`:\n${by_language(KINDS)}\nOther words for `is`:\n${by_language(WORDS)}\nModifiers, for `is` in quotes. Any others in your code work too:\n  Kotlin: ${KOTLIN_MODIFIERS.trim()}\n  Swift: ${SWIFT_MODIFIERS.trim()}\n")?
+        0
+    } else if command == "version" {
+        say("$VERSION\n")?
+        0
+    } else if command == "facts" {
+        facts(a)?
+    } else {
+        fail Stop { why: "unknown command `$command`; run `mop help`" }
+    }
+}
+
+/// Words in both languages, and then those in only one of them.
+priv fn by_language(all: str) -> str {
+    let words = std.text.split_whitespace(all)
+    let both = [w.clone() for w in words if only_in(w) is .None]
+    let kotlin = [w.clone() for w in words if only_in(w) == .Some(.Kotlin)]
+    let swift = [w.clone() for w in words if only_in(w) == .Some(.Swift)]
+    "  ${std.text.join(both, " ")}\n  only Kotlin: ${std.text.join(kotlin, " ")}\n  only Swift: ${std.text.join(swift, " ")}\n"
+}
+
+/// The rules a project uses, with a warning if they aren't the newest.
+priv fn Args.rules(a: Args, place: Place) -> Program needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Process, TreeSitter } fails { Stop, std.sys.IoError, std.Malformed } {
+    let (program, sources) = a.library(place, false)?
+    for s in sources {
+        if !s.problem.is_empty() {
+            std.sys.Stdio.eprintln("mop: using the rules from commit ${short(s.commit)}, because newer ones can't be used: ${s.problem}")
+        }
+    }
+    program
+}
+
+/// The project's rules, or those from `--rules`, and the Git repositories they came from.
+priv fn Args.library(a: Args, place: Place, force: bool) -> (Program, Vec<Library>) needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, TreeSitter } fails { Stop, std.sys.IoError, std.Malformed } {
+    let given = a.options.lookup("--rules") ?? ""
+    if given.is_empty() {
+        return load_sources(place.root, configuration(place.root)?.sources, cache_folder(), force)?
+    }
+    load_sources(".", [given], cache_folder(), force)?
+}
+
+priv fn cache_folder() -> str needs { std.sys.Env } {
+    let base = std.sys.Env.var("XDG_CACHE_HOME") ?? if std.os.windows() {
+        std.sys.Env.var("LOCALAPPDATA") ?? ""
+    } else {
+        std.path.join(std.sys.Env.var("HOME") ?? "", ".cache")
+    }
+    std.path.join(portable(base), "mop")
+}
+
+priv fn configuration(root: str) -> Config needs { std.sys.Fs } fails { Stop, std.sys.IoError, std.Malformed } {
+    let path = std.path.join(root, CONFIG_FILE)
+    if !std.sys.Fs.exists(path)? {
+        fail Stop { why: "$path doesn't exist; it should have a line like `rules git@github.com:team/rules.git`" }
+    }
+    try {
+        parse_config(std.sys.Fs.read_text(path)?)?
+    } catch {
+        Problem { line, why } => fail Stop { why: "$path:$line: $why", is_in_project: true }
+        e => fail e
+    }
+}
+
+/// Only a note: an example isn't a whole file, so another rule can be wrong about it.
+priv fn say_clashes(move p: Program, tested: Vec<Definition>) needs { std.sys.Stdio, TreeSitter } fails { std.sys.IoError } {
+    for line in p.repeats(tested) {
+        say("$line\n")?
+    }
+    for line in p.clashes(Grammars.load(), tested) {
+        say("$line\n")?
+    }
+}
+
+/// Tests a project's own rules together with the shared ones they build on, or a folder on its own.
+priv fn test_rules(a: Args) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Process, TreeSitter } fails { Stop, std.sys.IoError, std.Malformed } {
+    let path = if a.words.len() > 1 { a.words[1].clone() } else { "." }
+    let place = a.locate(path)?
+    if std.sys.Fs.exists(std.path.join(place.root, CONFIG_FILE))? {
+        let config = configuration(place.root)?
+        let is_own = a.words.len() == 1 || config.sources.any({ s =>
+            let folder = std.path.normalize(std.path.join(place.root, s))
+            place.path == folder || place.path.starts_with("$folder/")
+        })
+        if is_own {
+            let p = a.rules(place)?
+            config.check_authors(place.root, p.authored())?
+            let own = p.authored().filter({ d => !config.sources.contains(d.place) })
+            check_example_order(own.clone())?
+            say_clashes(p.clone(), own)?
+            say("${p.authored().len()} definitions work\n")?
+            return 0
+        }
+    }
+    let p = compile(path, [])?
+    check_example_order(p.authored())?
+    say_clashes(p.clone(), p.authored())?
+    say("${p.authored().len()} definitions work\n")?
+    0
+}
+
+priv fn update(a: Args) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Process, TreeSitter } fails { Stop, std.sys.IoError, std.Malformed } {
+    let (program, fetched) = a.library(a.locate(".")?, true)?
+    let commits: Vec<str> = []
+    for l in fetched {
+        if !l.problem.is_empty() {
+            fail Stop { why: "still using commit ${short(l.commit)}: ${l.problem}" }
+        }
+        commits.push(short(l.commit))
+    }
+    let version = if commits.is_empty() { "local folders" } else { "commit ${std.text.join(commits, " and ")}" }
+    say("${program.authored().len()} definitions, from $version\n")?
+    0
+}
+
+priv fn facts(a: Args) -> u8 needs { std.sys.Fs, std.sys.Stdio, TreeSitter } fails { Stop, std.sys.IoError } {
+    let place = a.locate(a.word(1, "a path")?)?
+    let g = Grammars.load()
+    for full in source_paths(place) {
+        let rel = std.path.relative(place.root, full)
+        let .Some(lang) = Lang.from_path(full) else { continue }
+        let f = try {
+            g.read_all(lang, rel, std.sys.Fs.read_text(full)?, false)?
+        } catch {
+            Unparsable { .. } => {
+                say("$rel\tunreadable\n")?
+                continue
+            }
+            std.Malformed { .. } => {
+                say("$rel\tunreadable\n")?
+                continue
+            }
+            e => fail e
+        }
+        if f.error_at is .Some(at) {
+            let (line, column) = position(f.src, at)
+            say("$rel\t$line:$column\tnot-fully-checked\n")?
+        }
+        say(f.describe())?
+    }
+    0
+}
+
+priv fn show(a: Args) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Process, TreeSitter } fails { Stop, std.sys.IoError, std.Malformed } {
+    let name = a.word(1, "the name of a rule or matcher")?
+    for v in verbs() {
+        if v.word == name {
+            say("${v.word}: ${v.help}\n")?
+            return 0
+        }
+    }
+    let place = a.locate(".")?
+    let has_rules = a.has("--rules") || std.sys.Fs.exists(std.path.join(place.root, CONFIG_FILE))?
+    let p = if has_rules { a.rules(place)? } else { only_own_words()? }
+    let .Some(k) = p.find(name) else {
+        let is_word = is_listed(KINDS, name) || is_listed(WORDS, name)
+        let is_private = p.definitions.any({ d => d.is_private && plain(d.name) == name })
+        fail Stop { why: if is_word { "`$name` is built into mop. https://github.com/filwiesner/mop/blob/main/docs/rules.md has the details" } else if is_private { p.unknown(name, false) } else { "there is nothing called `$name`" } }
+    }
+    say("${p.definitions[k].text}\n")?
+    let (used, shown): (Vec<str>, Vec<str>) = ([], [])
+    for name in p.dependencies(p.definitions[k]) {
+        let text = if p.find(name) is .Some(i) && p.definitions[i].is_private { p.definitions[i].text.clone() } else { "" }
+        if text.is_empty() {
+            used.push(name.clone())
+        } else if !shown.contains(text) {
+            say("\n$text\n")?
+            shown.push(text)
+        }
+    }
+    if !used.is_empty() {
+        say("\nUses: ${std.text.join(used, ", ")}\n")?
+    }
+    0
+}
+
+/// Where a path sits: its project's root, which has a `.mop` or `.git`, and the absolute path.
+priv struct Place {
+    root: str
+    path: str
+    /// Others in the same project, when several are given.
+    more: Vec<str> = []
+    /// A rule to turn on for this run, or the first part of the names of several.
+    use_too: str = ""
+}
+
+priv fn Args.locate(a: Args, path: str) -> Place needs { std.sys.Fs } fails { Stop } {
+    let given = portable(path)
+    let is_absolute = given.starts_with("/") || (std.os.windows() && given.contains(":"))
+    let full = std.path.normalize(if is_absolute { given } else { std.path.join(a.folder, given) })
+    if !(std.sys.Fs.exists(full) ?? false) {
+        fail Stop { why: "$path doesn't exist" }
+    }
+    let root = full.clone()
+    loop {
+        if (std.sys.Fs.exists(std.path.join(root, ".mop")) ?? false) || (std.sys.Fs.exists(std.path.join(root, ".git")) ?? false) {
+            return Place { root, path: full, use_too: a.options.lookup("--use") ?? "" }
+        }
+        let up = std.path.parent(root) ?? ""
+        if up.is_empty() || up == root {
+            break
+        }
+        root = up
+    }
+    let folder = if Lang.from_path(full) is .Some(_) { std.path.parent(full) ?? "/" } else { full.clone() }
+    Place { root: folder, path: full, use_too: a.options.lookup("--use") ?? "" }
+}
+
+/// The place of several paths, which all have to be in one project.
+priv fn Args.locate_all(a: Args, paths: [str]) -> Place needs { std.sys.Fs } fails { Stop } {
+    let place = a.locate(a.word(1, "a path to check")?)?
+    for i in 1..paths.len() {
+        let other = a.locate(paths[i])?
+        if other.root != place.root {
+            fail Stop { why: "${paths[i]} isn't in the same project as ${paths[0]}; check them one after the other" }
+        }
+        place.more.push(other.path.clone())
+    }
+    place
+}
+
+/// A finding with its place in the project worked out.
+priv struct Hit {
+    rule: str
+    /// Where the rule is among the others.
+    order: u64
+    severity: Severity
+    message: str
+    reason: str
+    /// Of what was reported.
+    name: str
+    path: str
+    line: u64
+    column: u64
+    /// The line of code it starts on.
+    code: str
+    /// The line of the last thing in what was reported.
+    last_line: u64
+    anchor: str
+    ignored: bool
+    /// It's about who uses this, so a change somewhere else can be what caused it.
+    is_about_uses: bool
+}
+
+priv struct Scan {
+    place: Place
+    files: Vec<str>
+    hits: Vec<Hit>
+    /// Files the parser could not fully read, as `path:line`.
+    partial: Vec<Partial>
+    /// Entries in `.mop/ignore` that no longer match anything, as `path:line`.
+    stale: Vec<str>
+    /// What the config turns on or changes though there's no such rule.
+    useless: Vec<str>
+    /// Versions that rules need to know and the project doesn't state, such as `kotlin`.
+    unstated: Vec<str>
+}
+
+priv fn source_paths(place: Place) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    let seen: Set<str> = Set.new()
+    let given: Vec<str> = [place.path.clone()]
+    given.append_move(place.more.clone())
+    for path in given {
+        if Lang.from_path(path) is .Some(_) {
+            if seen.insert(path.clone()) {
+                out.push(path.clone())
+            }
+            continue
+        }
+        let w = walk.Walk.new(walk.Options.new([path.clone()]))
+        while w.next() is .Some(e) {
+            if e.kind == .File && Lang.from_path(e.path) is .Some(_) && seen.insert(portable(e.path)) {
+                out.push(portable(e.path))
+            }
+        }
+    }
+    out
+}
+
+priv fn read_ignores(root: str) -> Vec<Ignore> needs { std.sys.Fs } fails { Stop, std.sys.IoError, std.Malformed } {
+    let path = std.path.join(root, IGNORE_FILE)
+    if !std.sys.Fs.exists(path)? {
+        return []
+    }
+    try {
+        parse_ignores(std.sys.Fs.read_text(path)?)?
+    } catch {
+        Problem { line, why } => fail Stop { why: "$path:$line: $why", is_in_project: true }
+        e => fail e
+    }
+}
+
+/// How many files are read or checked at the same time. More takes more memory, and is hardly faster.
+const FILES_AT_ONCE: u64 = 6
+
+/// The rules for one language that fit the versions the project uses.
+priv struct Fitting {
+    rules: Vec<u64> = []
+    skipped: Vec<str> = []
+    /// Versions that rules need to know and the project doesn't state.
+    unstated: Vec<str> = []
+}
+
+priv fn fitting(p: Program, lang: Lang, config: Config) -> Fitting {
+    let out = Fitting {}
+    for i in 0..p.definitions.len() {
+        let d = p.definitions[i]
+        if d.report is .None {
+            continue
+        }
+        if !config.runs(d) {
+            out.skipped.push(d.name.clone())
+            continue
+        }
+        let fits = true
+        for n in d.needs {
+            if n.lang() != lang {
+                continue
+            }
+            let has = config.versions.lookup(n.target) ?? ""
+            if has.is_empty() {
+                out.unstated.push(n.target.clone())
+            }
+            fits = fits && !has.is_empty() && is_at_least(has, n.version)
+        }
+        if fits {
+            out.rules.push(i)
+        } else {
+            out.skipped.push(d.name.clone())
+        }
+    }
+    out
+}
+
+const TOO_MANY: str = "a rule has too many combinations to try here"
+
+/// A file that wasn't checked completely.
+priv struct Partial {
+    place: str
+    why: str
+}
+
+/// What came of reading a file.
+priv struct Read {
+    path: str
+    lang: Option<Lang> = .None
+    /// Where it couldn't be read or checked completely, and why. The line is 0 when it could.
+    error_line: u64 = 1
+    error: str = "it can't be read"
+    glance: Option<Glance> = .None
+    /// What the rules found that don't depend on other files.
+    hits: Vec<Hit> = []
+    /// Only when other rules or files need it.
+    file: Option<SourceFile> = .None
+}
+
+/// Reads a file and runs the rules on it that need no others. Few files have to be kept after that.
+priv fn read_source(p: Program, g: Grammars, root: str, full: str, rules: Vec<u64>) -> Read needs { std.sys.Fs, TreeSitter } {
+    let out = Read { path: std.path.relative(root, full) }
+    let .Some(lang) = Lang.from_path(full) else { return out }
+    let f = try { g.read(lang, out.path, std.sys.Fs.read_text(full)?, false)? } catch {
+        Unparsable { .. } => return out
+        std.Malformed { .. } => return out
+        std.sys.IoError { .. } => return out
+    }
+    let answers = Answers.new()
+    let glance = p.glance(f, rules, mut answers)
+    out.lang = .Some(lang)
+    out.error_line = if f.error_at is .Some(at) { position(f.src, at).0 } else { 0 }
+    out.error = "the parser lost track here"
+    out.hits = hits_in(p, [r for r in rules if !p.takes_others(p.definitions[r])], f, mut answers)
+    if answers.is_partial && out.error_line == 0 {
+        out.error_line = 1
+        out.error = TOO_MANY
+    }
+    if glance.is_needed {
+        out.file = .Some(f)
+    }
+    out.glance = .Some(glance)
+    out
+}
+
+/// What these rules find in one file.
+priv fn hits_in(p: Program, rules: Vec<u64>, f: SourceFile, mut answers: Answers) -> Vec<Hit> {
+    let out: Vec<Hit> = []
+    for i in rules {
+        let d = p.definitions[i]
+        let .Some(report) = d.report else { continue }
+        for found in p.run_sharing(i, f, mut answers) {
+            let (line, column) = position(f.src, f.entities[found.entity].at())
+            let last = f.entities[found.entity].next() - 1
+            while last > found.entity && PART_MARKS.has(f.entities[last].kind()) {
+                last -= 1
+            }
+            let end = if FLOW_MARKS.has(f.entities[found.entity].kind()) { f.entities[found.entity].to() } else { 0 }
+            let (last_line, _) = position(f.src, std.num.max(end, f.entities[last].at()))
+            out.push(Hit {
+                rule: d.name.clone()
+                order: i
+                severity: report.severity
+                message: found.message.clone()
+                reason: d.origin.reason.clone()
+                name: f.entities[found.entity].name.clone()
+                path: f.path.clone()
+                line
+                column
+                code: line_of(f.src, f.entities[found.entity].at())
+                last_line
+                anchor: f.anchor(found.entity)
+                ignored: false
+                is_about_uses: p.is_about_uses(i)
+            })
+        }
+    }
+    out
+}
+
+priv fn scan(move p: Program, place: Place) -> Scan needs { std.sys.Fs, std.tasks.Tasks, TreeSitter } fails { Stop, std.sys.IoError, std.Malformed } {
+    let ignores = read_ignores(place.root)?
+    let config = project_config(place.root)?
+    let useless = config.useless(p)
+    if !place.use_too.is_empty() {
+        let too = Choice { name: place.use_too.clone() }
+        if !p.definitions.any({ d => d.report is .Some(_) && too.covers(d.name) }) {
+            fail Stop { why: "there's no rule called `${too.name}` to turn on" }
+        }
+        config.uses.push(move too)
+    }
+    for i in 0..p.definitions.len() {
+        if p.definitions[i].report is .Some(r) {
+            let changed = r.clone()
+            changed.severity = config.severity(p.definitions[i], r.severity)
+            p.definitions[i].report = .Some(move changed)
+        }
+    }
+    let g = Grammars.load()
+    let out = Scan { place: place.clone(), files: [], hits: [], partial: [], stale: [], useless, unstated: [] }
+    let wanted = source_paths(place)
+    // Calls can lead to files that weren't asked about. Those aren't reported on.
+    let is_followed = p.needs_project() && place.path != place.root
+    let paths = if is_followed { source_paths(Place { root: place.root.clone(), path: place.root.clone() }) } else { wanted.clone() }
+    let asked: Set<str> = Set.new()
+    for w in wanted {
+        let _ = asked.insert(w.clone())
+    }
+    if is_followed {
+        // Someone can ask about a file that Git ignores, for example.
+        let known: Set<str> = Set.new()
+        for f in paths {
+            let _ = known.insert(f.clone())
+        }
+        for w in wanted {
+            if !known.contains(w) {
+                paths.push(w.clone())
+            }
+        }
+    }
+    let kotlin = fitting(p, .Kotlin, config)
+    let swift = fitting(p, .Swift, config)
+    // Which rules run on each file that's read.
+    let rules = [if !asked.contains(f) { [] } else if Lang.from_path(f) == .Some(.Kotlin) { kotlin.rules.clone() } else { swift.rules.clone() } for f in paths]
+    let all = std.tasks.for_n_bounded(paths.len(), FILES_AT_ONCE, { i => read_source(p, g, place.root, paths[i], rules[i]) })
+    let read: Set<str> = Set.new()
+    let found: Vec<Vec<Hit>> = []
+    let glances: Vec<Glance> = []
+    // The files that are needed, and which ones they are.
+    let files: Vec<SourceFile> = []
+    let places: Vec<u64> = []
+    let skipped: Set<str> = Set.new()
+    for r in move all {
+        if asked.contains(paths[found.len()]) {
+            out.files.push(r.path.clone())
+            if r.error_line > 0 {
+                out.partial.push(Partial { place: "${r.path}:${r.error_line}", why: r.error.clone() })
+            } else {
+                let _ = read.insert(r.path.clone())
+            }
+            if r.lang is .Some(lang) {
+                let fits = if lang == .Kotlin { kotlin } else { swift }
+                for s in fits.skipped {
+                    let _ = skipped.insert(s.clone())
+                }
+                for u in fits.unstated {
+                    if !out.unstated.contains(u) {
+                        out.unstated.push(u.clone())
+                    }
+                }
+            }
+        }
+        if r.file is .Some(f) {
+            files.push(f)
+            places.push(found.len())
+        }
+        if r.glance is .Some(one) {
+            glances.push(one)
+        }
+        found.push(r.hits)
+    }
+    p.learn_from(glances, files)
+    for f in out.files {
+        if p.gave_up_in.contains(f) && read.remove(f) {
+            out.partial.push(Partial { place: "$f:1", why: "a matcher has too many combinations to try here, so rules that follow it were left out" })
+        }
+    }
+    for i in 0..p.definitions.len() {
+        if !p.can_tell(i) {
+            let _ = skipped.insert(p.definitions[i].name.clone())
+        }
+    }
+    let others = std.tasks.for_n_bounded(files.len(), FILES_AT_ONCE, { i =>
+        let answers = Answers.new()
+        let hits = hits_in(p, [r for r in rules[places[i]] if p.takes_others(p.definitions[r]) && p.can_tell(r)], files[i], mut answers)
+        (hits, answers.is_partial)
+    })
+    for i in 0..places.len() {
+        let (hits, is_partial) = others[i]
+        if is_partial && read.contains(files[i].path) {
+            out.partial.push(Partial { place: "${files[i].path}:1", why: TOO_MANY })
+            read.remove(files[i].path)
+        }
+        found[places[i]].append_move(hits.clone())
+        found[places[i]].sort_by({ a, b => a.order.cmp(b.order) })
+    }
+    let used: Vec<bool> = [false for _ in ignores]
+    for hits in move found {
+        for h in move hits {
+            for k in 0..ignores.len() {
+                if ignores[k].covers(h.rule, h.path, h.anchor) {
+                    h.ignored = true
+                    used[k] = true
+                }
+            }
+            out.hits.push(move h)
+        }
+    }
+    for k in 0..ignores.len() {
+        // Only what was fully read can show that an entry isn't needed.
+        let file = ignores[k].path.clone()
+        let is_missing = !file.is_empty() && !(std.sys.Fs.exists(std.path.join(place.root, file)) ?? true)
+        let is_read = if file.is_empty() { place.path == place.root && out.partial.is_empty() } else { read.contains(file) }
+        if !used[k] && !skipped.contains(ignores[k].rule) && (is_read || is_missing) {
+            out.stale.push("$IGNORE_FILE:${ignores[k].line}")
+        }
+    }
+    out
+}
+
+/// Leaves out what `--changed` or `--since` does, and says how many files are left.
+priv fn Args.only_changed(a: Args, mut s: Scan) -> str needs { std.sys.Env, std.sys.Process } fails { Stop } {
+    let since = a.options.lookup("--since") ?? if a.has("--changed") { "HEAD" } else { "" }
+    if since.is_empty() {
+        return "${s.files.len()} files"
+    }
+    let changes = changes_since(s.place.root, since)?
+    s.hits.retain({ h => changes.touch(h.path, h.line, h.last_line) || (h.is_about_uses && changes.dropped.contains(h.name)) })
+    s.stale = []
+    s.partial.retain({ p => changes.files.contains(split_position(p.place).0) })
+    "${s.files.count({ f => changes.files.contains(f) })} changed files of ${s.files.len()}"
+}
+
+/// Shows code that fits some conditions.
+priv fn find(a: Args) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Process, std.tasks.Tasks, TreeSitter } fails { Stop, std.sys.IoError, std.Malformed } {
+    let place = a.locate(a.word(1, "a path to search")?)?
+    let text = std.text.join([w.clone() for w in a.words[2..]], "\n")
+    if text.is_empty() && !std.sys.Stdio.is_tty(0) {
+        let given = std.bytes.Bytes.new()
+        while std.sys.Stdio.read_in(mut given)? > 0 {
+        }
+        text = given.to_str()?
+    }
+    if text.trim().is_empty() {
+        fail Stop { why: "this needs conditions after the path or as input, such as 'Call calls \"runBlocking\"'; `mop verbs` lists them" }
+    }
+    let s = scan(search_program(a.matchers(place)?, text, a.options.lookup("--show") ?? "")?, place)?
+    let searched = a.only_changed(mut s)?
+    if a.has("--json") {
+        let out = std.bytes.Bytes.new()
+        out.push_str("{\"files\":${s.files.len()},")
+        json_list(mut out, "notFullySearched", [p.place.clone() for p in s.partial])
+        out.push_str("\"found\":[")
+        for i in 0..s.hits.len() {
+            let h = s.hits[i]
+            out.push_str(if i > 0 { ",\n{" } else { "\n{" })
+            json_field(mut out, "path", h.path)
+            json_field(mut out, "name", h.name)
+            json_field(mut out, "code", h.code)
+            out.push_str("\"line\":${h.line},\"column\":${h.column}}")
+        }
+        out.push_str("]}\n")
+        say(out.to_str()?)?
+        return 0
+    }
+    for h in s.hits {
+        say("${h.path}:${h.line}:${h.column}: ${h.code}\n")?
+    }
+    // Not among the results, so that those can be counted or passed on.
+    let missed = if s.partial.is_empty() { "" } else { "; ${s.partial.len()} couldn't be searched completely, such as ${s.partial[0].place}" }
+    std.sys.Stdio.eprintln("${s.hits.len()} found in $searched$missed")
+    0
+}
+
+/// The matchers a search can use. It still works when the project's can't be read.
+priv fn Args.matchers(a: Args, place: Place) -> Vec<Definition> needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Process, TreeSitter } fails { Stop, std.sys.IoError, std.Malformed } {
+    if a.has("--rules") {
+        return a.rules(place)?.authored()
+    }
+    if !(std.sys.Fs.exists(std.path.join(place.root, CONFIG_FILE)) ?? false) {
+        return []
+    }
+    try { a.rules(place)?.authored() } catch {
+        Stop { why, .. } => {
+            std.sys.Stdio.eprintln("mop: searching without this project's matchers: $why")
+            []
+        }
+        e => fail e
+    }
+}
+
+priv fn check(a: Args) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Process, std.tasks.Tasks, TreeSitter } fails { Stop, std.sys.IoError, std.Malformed } {
+    let place = a.locate_all(a.words[1..])?
+    let s = scan(a.rules(place)?, place)?
+    let checked = a.only_changed(mut s)?
+    if a.has("--rules") {
+        // What's for the project's other rules looks unneeded then.
+        s.stale = []
+        s.useless = []
+    }
+    let hits: Vec<Hit> = []
+    let ignored: u64 = 0
+    let failed = false
+    for h in s.hits {
+        if h.ignored {
+            ignored += 1
+        } else if h.severity == .Error || (a.has("--strict") && h.severity != .Info) {
+            failed = true
+        }
+        if !h.ignored || a.has("--all") {
+            hits.push(h.clone())
+        }
+    }
+    if a.has("--json") {
+        say(json_report(s, hits, ignored))?
+    } else {
+        let explained: Set<str> = Set.new()
+        for h in hits {
+            let mark = if h.ignored { " (ignored)" } else { "" }
+            say("${h.line_of_text()}$mark\n")?
+            // Once per rule is enough.
+            if explained.insert(h.rule.clone()) {
+                say("    why: ${h.reason}\n")?
+            }
+        }
+        for p in s.partial {
+            say("${p.place}: not fully checked: ${p.why}\n")?
+        }
+        for p in s.stale {
+            say("$p: nothing to ignore here any more; delete this entry\n")?
+        }
+        for u in s.useless {
+            say("$CONFIG_FILE: there's no rule called `$u`, so `use $u` does nothing\n")?
+        }
+        for u in s.unstated {
+            say("$CONFIG_FILE: some rules only run when this says which version of $u the project uses, as in `$u ${if u == "kotlin" { "2.3" } else if u == "swift" { "6.2" } else { "16" }}`\n")?
+        }
+        say("$checked: ${s.hits.len() - ignored} findings, $ignored ignored, ${s.partial.len()} not fully checked\n")?
+    }
+    if failed { 1 } else { 0 }
+}
+
+/// The project's config, which it might not have when `--rules` is used.
+priv fn project_config(root: str) -> Config needs { std.sys.Fs } fails { Stop, std.sys.IoError, std.Malformed } {
+    if std.sys.Fs.exists(std.path.join(root, CONFIG_FILE))? { configuration(root)? } else { Config { versions: Map.new() } }
+}
+
+priv fn compare(a: Args) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Process, std.tasks.Tasks, TreeSitter } fails { Stop, std.sys.IoError, std.Malformed } {
+    let version = a.word(1, "a Git version of these rules, such as main")?
+    let place = a.locate(a.word(2, "a project to check")?)?
+    let here = a.locate(".")?
+    let config = project_config(here.root)?
+    // A project's own rules use the shared ones. A repository of rules only has its own.
+    let (old, new) = if config.sources.is_empty() {
+        (rules_at(".", version, [])?, compile(".", [])?)
+    } else {
+        let (now, shared) = a.library(here, false)?
+        (put_together(here.root, config.sources, shared, version)?, now)
+    }
+    let before = scan(old, place)?.hits
+    let after = scan(new, place)?.hits
+    let gone = missing_from(after, before)
+    let added = missing_from(before, after)
+    for h in gone {
+        say("- ${h.line_of_text()}\n")?
+    }
+    for h in added {
+        say("+ ${h.line_of_text()}\n")?
+    }
+    say("${added.len()} new findings, ${gone.len()} gone, ${after.len() - added.len()} the same\n")?
+    0
+}
+
+/// The ones in `hits` that aren't in `others`.
+priv fn missing_from(others: Vec<Hit>, hits: Vec<Hit>) -> Vec<Hit> {
+    let known: Set<str> = Set.new()
+    for h in others {
+        let _ = known.insert(h.line_of_text())
+    }
+    let out: Vec<Hit> = []
+    for h in hits {
+        if !known.contains(h.line_of_text()) {
+            out.push(h.clone())
+        }
+    }
+    out
+}
+
+priv fn Hit.line_of_text(h: Hit) -> str {
+    "${h.path}:${h.line}:${h.column}: ${h.severity.name()}: ${h.message} [${h.rule}]"
+}
+
+priv fn json_field(mut out: std.bytes.Bytes, name: str, value: str) {
+    std.json.push_str(mut out, name)
+    out.push_str(":")
+    std.json.push_str(mut out, value)
+    out.push_str(",")
+}
+
+priv fn json_list(mut out: std.bytes.Bytes, name: str, values: Vec<str>) {
+    std.json.push_str(mut out, name)
+    out.push_str(":[")
+    for i in 0..values.len() {
+        if i > 0 {
+            out.push_str(",")
+        }
+        std.json.push_str(mut out, values[i])
+    }
+    out.push_str("],")
+}
+
+priv fn json_report(s: Scan, hits: Vec<Hit>, ignored: u64) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_str("{\"files\":${s.files.len()},\"ignored\":$ignored,")
+    json_list(mut out, "notFullyChecked", [p.place.clone() for p in s.partial])
+    json_list(mut out, "unneededIgnores", s.stale)
+    json_list(mut out, "unstatedVersions", s.unstated)
+    out.push_str("\"findings\":[")
+    for i in 0..hits.len() {
+        let h = hits[i]
+        out.push_str(if i > 0 { ",\n{" } else { "\n{" })
+        json_field(mut out, "rule", h.rule)
+        json_field(mut out, "severity", h.severity.name())
+        json_field(mut out, "path", h.path)
+        json_field(mut out, "message", h.message)
+        json_field(mut out, "reason", h.reason)
+        out.push_str("\"line\":${h.line},\"column\":${h.column},\"isIgnored\":${h.ignored}}")
+    }
+    out.push_str("]}\n")
+    out.to_str() ?? ""
+}
+
+/// Adds entries to the project's `.mop/ignore` and prints them.
+priv fn save_ignores(root: str, added: Vec<Ignore>) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    let path = std.path.join(root, IGNORE_FILE)
+    let before = if std.sys.Fs.exists(path)? { std.sys.Fs.read_text(path)? } else { "" }
+    std.sys.Fs.make_dir_all(std.path.join(root, ".mop"))?
+    std.sys.Fs.write_atomic(path, std.bytes.of_str(append_ignores(before, added)))?
+    for i in added {
+        say("ignoring ${i.rule} ${i.place()}\n")?
+    }
+}
+
+/// An entry's reason, signed and dated.
+priv fn sign(reason: str, by: str) -> str needs { std.sys.Clock } {
+    let words = std.text.join(std.text.split_whitespace(reason), " ")
+    "$words - $by, ${timestamp()[..10]}"
+}
+
+priv fn baseline(a: Args) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Process, std.tasks.Tasks, TreeSitter } fails { Stop, std.sys.IoError, std.Malformed } {
+    let reason = sign("Already there", a.need("--by")?)
+    let place = a.locate_all(a.words[1..])?
+    let s = scan(a.rules(place)?, place)?
+    s.hits.retain({ h => !h.ignored })
+    save_hits(s, reason)?
+    0
+}
+
+priv fn save_hits(s: Scan, reason: str) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    let added: Vec<Ignore> = []
+    for h in s.hits {
+        added.push(Ignore { rule: h.rule.clone(), path: h.path.clone(), anchor: h.anchor.clone(), reason: reason.clone() })
+    }
+    if !added.is_empty() {
+        save_ignores(s.place.root, added)?
+    }
+}
+
+priv fn ignore(a: Args) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Process, std.tasks.Tasks, TreeSitter } fails { Stop, std.sys.IoError, std.Malformed } {
+    let rule = a.word(1, "a rule's name")?
+    let given = if a.has("--project") && a.words.len() < 3 { "." } else { a.word(2, "a file, as FILE:LINE, or --project")? }
+    let (path, line, column) = split_position(given)
+    let reason = sign(a.need("--reason")?, a.need("--by")?)
+    let place = a.locate(path)?
+    let p = a.rules(place)?
+    let .Some(k) = p.find(rule) else { fail Stop { why: "there is no rule called `$rule`" } }
+    if p.definitions[k].report is .None {
+        fail Stop { why: "`$rule` is a matcher; only rules report anything to ignore" }
+    }
+    if line > 0 && !a.has("--project") {
+        let s = scan(p, place)?
+        s.hits.retain({ h => h.rule == rule && h.line == line && (column == 0 || h.column == column) && !h.ignored })
+        if s.hits.is_empty() {
+            fail Stop { why: "$rule reports nothing at $path:$line" }
+        }
+        save_hits(s, reason)?
+        return 0
+    }
+    if !a.has("--project") && Lang.from_path(place.path) is .None {
+        fail Stop { why: "name a file, or add --project to ignore it everywhere" }
+    }
+    let file = if a.has("--project") { "" } else { std.path.relative(place.root, place.path) }
+    save_ignores(place.root, [Ignore { rule, path: file, anchor: "", reason }])?
+    0
+}
+
+/// Splits `path:line:column`. A part that isn't there is 0.
+pub fn split_position(s: str) -> (str, u64, u64) {
+    let path = s.clone()
+    let numbers: Vec<u64> = []
+    while numbers.len() < 2 {
+        let colon = try { std.text.rfind(path, ":")? } catch { NotFound { .. } => break }
+        let n = std.num.parse_u64(path[colon + 1..]) ?? 0
+        if n == 0 {
+            break
+        }
+        numbers.push(n)
+        path = path[..colon].clone()
+    }
+    match numbers.len() {
+        0 => (path, 0, 0)
+        1 => (path, numbers[0], 0)
+        _ => (path, numbers[1], numbers[0])
+    }
+}

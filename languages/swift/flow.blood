@@ -1,0 +1,384 @@
+namespace mop
+
+// Branches, loops and other statements in Swift.
+
+/// Reads the statement at node `i` if it's one of those. True if it was.
+pub fn swift_flow(mut r: Reader, i: u64, parent: u64) -> bool {
+    let kind = r.kind(i).to_owned()
+    if kind == "if_statement" || kind == "guard_statement" {
+        let name = if kind == "if_statement" { "if" } else { "guard" }
+        let me = r.open_flow(name, name, i, parent, NONE)
+        swift_branches(mut r, i, parent, me)
+        r.close_flow(me, i, i)
+    } else if kind == "switch_statement" {
+        swift_switch(mut r, i, parent)
+    } else if kind == "for_statement" || kind == "while_statement" || kind == "repeat_while_statement" {
+        swift_loop(mut r, i, parent)
+    } else if kind == "do_statement" {
+        swift_do(mut r, i, parent)
+    } else if kind == "statements" {
+        swift_statements(mut r, i, parent)
+    } else if kind == "assignment" {
+        swift_assignment(mut r, i, parent)
+    } else if kind == "control_transfer_statement" {
+        swift_jump(mut r, i, parent)
+    } else if kind is "try_expression" | "try_operator" | "await_expression" | "await" {
+        // An operator stands alone in `for try await`.
+        swift_effect(mut r, i, parent)
+    } else {
+        return false
+    }
+    true
+}
+
+/// Reads the statements in a block.
+priv fn swift_statements(mut r: Reader, i: u64, parent: u64) {
+    let drops = r.drops
+    let is_alone = r.statements(i).len() == 1
+    for c in r.children(i) {
+        // What an `if` gives is dropped when the `if` itself is a statement.
+        r.drops = drops && r.kind(c).ends_with("_statement")
+        let first = r.file.entities.len()
+        swift_visit(mut r, c, parent)
+        let node = c
+        loop {
+            let e = r.file.statement(first, r.tree.nodes[node].start, r.tree.nodes[node].end, node)
+            if e == NONE {
+                break
+            }
+            if is_alone {
+                r.file.say(e, "alone")
+            }
+            if drops && r.file.entities[e].kind is "call" | "if" | "switch" | "do" | "operation" | "ternary" | "reference" {
+                r.file.say(e, "unused")
+            }
+            // `try await save()` is all of these.
+            if !(r.kind(node) is "try_expression" | "await_expression") {
+                break
+            }
+            node = r.last_child(node)
+            first = e + 1
+        }
+    }
+    r.drops = drops
+}
+
+pub fn Reader.last_child(r: Reader, i: u64) -> u64 {
+    let all = r.children(i)
+    all[all.len() - 1]
+}
+
+/// Reads `try a`, `try! a` or `await a`.
+priv fn swift_effect(mut r: Reader, i: u64, parent: u64) {
+    let kind = r.kind(i).to_owned()
+    let name = if kind.starts_with("try") { "try" } else { "await" }
+    let me = r.open_flow(name, name, i, parent, NONE)
+    if kind.ends_with("_expression") {
+        for c in r.children(i) {
+            if r.kind(c) == "try_operator" {
+                let sign = r.text(c)
+                if sign.ends_with("!") {
+                    r.file.say(me, "forced")
+                } else if sign.ends_with("?") {
+                    r.file.say(me, "optional")
+                }
+            } else if r.kind(c) != "await" {
+                swift_visit(mut r, c, parent)
+            }
+        }
+    }
+    r.close_flow(me, i, i)
+}
+
+/// Reads `a.b = c` or `a += b`.
+priv fn swift_assignment(mut r: Reader, i: u64, parent: u64) {
+    let parts = r.children(i)
+    let written = r.text(parts[0])
+    let name = last_segment(written[..written.find("[") ?? written.len()])
+    let me = r.open_flow("assignment", name, i, parent, NONE)
+    swift_pieces(mut r, "target", parts, 0, 1, parent, me)
+    swift_pieces(mut r, "value", parts, 2, parts.len(), parent, me)
+    r.record(me, r.last_child(i))
+    r.close_flow(me, i, i)
+}
+
+/// Reads `return a`, `throw a`, `break` or `continue outer`.
+priv fn swift_jump(mut r: Reader, i: u64, parent: u64) {
+    let parts = r.children(i)
+    let word = r.kind(parts[0]).to_owned()
+    let kind = if word == "throw_keyword" { "throw" } else { word.clone() }
+    if !is_statement(kind) {
+        for c in parts {
+            swift_visit(mut r, c, parent)
+        }
+        return
+    }
+    let me = r.open_flow(kind, kind, i, parent, NONE)
+    if parts.len() > 1 {
+        if kind is "break" | "continue" {
+            r.file.say(me, "labelled")
+        } else {
+            swift_pieces(mut r, "value", parts, 1, parts.len(), parent, me)
+            r.record(me, r.last_child(i))
+        }
+    }
+    r.close_flow(me, i, i)
+}
+
+/// Says that `e` evaluates to what node `value` does.
+priv fn Reader.record(mut r: Reader, e: u64, value: u64) {
+    r.evaluates(e, r.value_of(value))
+}
+
+/// Adds a branch, loop or part of one for node `i`. `owner` is what it's a part of, or `NONE`.
+priv fn Reader.open_flow(mut r: Reader, kind: str, name: str, i: u64, parent: u64, owner: u64) -> u64 {
+    r.open(Draft { kind: kind.clone(), name: name.clone(), at: r.tree.nodes[i].start, node: i, parent, inside: owner })
+}
+
+/// Ends it, with the code from node `first` to node `last`.
+priv fn Reader.close_flow(mut r: Reader, e: u64, first: u64, last: u64) {
+    let from = r.tree.nodes[first].start
+    r.file.leave_code(e, from, std.num.max(from, r.tree.nodes[last].end))
+}
+
+/// What's in a block, without comments and labels.
+priv fn Reader.statements(r: Reader, i: u64) -> Vec<u64> {
+    r.children(i).filter({ c => r.tree.is_named(c) && !(r.kind(c) is "comment" | "multiline_comment" | "statement_label") })
+}
+
+/// The first of `parts` from `from` on that is one of `kinds`, or how many there are.
+priv fn Reader.until(r: Reader, parts: Vec<u64>, from: u64, kinds: Vec<str>) -> u64 {
+    let n = from
+    while n < parts.len() && !kinds.contains(r.kind(parts[n])) {
+        n += 1
+    }
+    n
+}
+
+/// Reads `parts` between `from` and `to` as parts of `owner`, one for each piece between commas.
+priv fn swift_pieces(mut r: Reader, kind: str, parts: Vec<u64>, from: u64, to: u64, parent: u64, owner: u64) {
+    let drops = r.drops
+    r.drops = false
+    let from = from
+    while from < to {
+        let end = std.num.min(to, r.until(parts, from, [","]))
+        if end > from {
+            let me = r.open_flow(kind, "", parts[from], parent, owner)
+            swift_siblings(mut r, kind, parts, from, end, parent)
+            if end == from + 1 && kind != "target" {
+                r.record(me, parts[from])
+            }
+            r.close_flow(me, parts[from], parts[end - 1])
+        }
+        from = end + 1
+    }
+    r.drops = drops
+}
+
+/// Reads the code in `parts` between `from` and `to`, which is what's in the braces that start at node `at`.
+priv fn swift_code(mut r: Reader, kind: str, at: u64, parts: Vec<u64>, from: u64, to: u64, parent: u64, owner: u64) -> u64 {
+    let me = r.open_flow(kind, "", at, parent, owner)
+    for n in from..to {
+        swift_visit(mut r, parts[n], parent)
+    }
+    if from >= to {
+        r.file.entities[me].words.push("empty")
+        r.close(me)
+        return me
+    }
+    if r.is_leaving(parts[to - 1]) {
+        r.file.entities[me].words.push("leaving")
+    }
+    r.close_flow(me, parts[from], parts[to - 1])
+    me
+}
+
+/// Whether the statements at node `i` end by returning, throwing, or going on with or out of a loop.
+priv fn Reader.is_leaving(r: Reader, i: u64) -> bool {
+    if r.kind(i) != "statements" {
+        return false
+    }
+    let all = r.statements(i)
+    !all.is_empty() && r.kind(all[all.len() - 1]) == "control_transfer_statement"
+}
+
+/// Whether the code in `parts` between `from` and `to` returns or throws, so what comes after doesn't run.
+priv fn Reader.leaves(r: Reader, parts: Vec<u64>, from: u64, to: u64) -> bool {
+    for n in from..to {
+        if r.kind(parts[n]) == "statements" {
+            for s in r.statements(parts[n]) {
+                let word = if r.kind(s) == "control_transfer_statement" { r.kind(r.children(s)[0]).to_owned() } else { "" }
+                if word is "return" | "throw_keyword" {
+                    return true
+                }
+            }
+        }
+    }
+    false
+}
+
+/// Reads the conditions and branches of an `if` or `guard`. An `else if` adds its own to the same `owner`.
+priv fn swift_branches(mut r: Reader, i: u64, parent: u64, owner: u64) {
+    let parts = r.children(i)
+    let group = r.tree.nodes[i].start
+    let is_guard = r.kind(i) == "guard_statement"
+    let n = r.until(parts, 1, ["{", "else"])
+    swift_pieces(mut r, "condition", parts, 1, n, parent, owner)
+    let index: u64 = 0
+    let is_else = false
+    while n < parts.len() {
+        let from = r.file.entities.len()
+        let kind = r.kind(parts[n]).to_owned()
+        if kind == "else" {
+            is_else = true
+        } else if kind == "{" {
+            let end = r.until(parts, n, ["}"])
+            let me = swift_code(mut r, "branch", parts[n], parts, n + 1, end, parent, owner)
+            if is_else {
+                r.file.entities[me].words.push("else")
+            }
+            // What comes after a `guard` only runs when its `else` doesn't.
+            let leaves = is_guard || r.leaves(parts, n + 1, end)
+            r.file.arms.push(Arm { group, index, from, to: r.file.entities.len(), leaves })
+            index += 1
+            n = end
+        } else if kind == "if_statement" {
+            swift_branches(mut r, parts[n], parent, owner)
+            r.file.arms.push(Arm { group, index, from, to: r.file.entities.len(), leaves: false })
+            index += 1
+        } else {
+            swift_visit(mut r, parts[n], parent)
+        }
+        n += 1
+    }
+}
+
+priv fn swift_switch(mut r: Reader, i: u64, parent: u64) {
+    let me = r.open_flow("switch", "switch", i, parent, NONE)
+    let parts = r.children(i)
+    let open = r.until(parts, 1, ["{"])
+    swift_pieces(mut r, "subject", parts, 1, open, parent, me)
+    let index: u64 = 0
+    for n in open..parts.len() {
+        if r.kind(parts[n]) != "switch_entry" {
+            swift_visit(mut r, parts[n], parent)
+            continue
+        }
+        let all = r.children(parts[n])
+        let colon = r.until(all, 0, [":"])
+        let start = r.until(all, 0, ["case", "default_keyword"])
+        let is_else = start < colon && r.kind(all[start]) == "default_keyword"
+        if start < colon {
+            swift_pieces(mut r, "condition", all, start + 1, colon, parent, me)
+        }
+        let from = r.file.entities.len()
+        let first = std.num.min(colon + 1, all.len())
+        let branch = swift_code(mut r, "branch", parts[n], all, first, all.len(), parent, me)
+        if is_else {
+            r.file.entities[branch].words.push("else")
+        }
+        r.file.arms.push(Arm { group: r.tree.nodes[i].start, index, from, to: r.file.entities.len(), leaves: r.leaves(all, first, all.len()) })
+        index += 1
+    }
+    if index == 0 {
+        r.file.entities[me].words.push("empty")
+    }
+    r.close_flow(me, i, i)
+}
+
+priv fn swift_loop(mut r: Reader, i: u64, parent: u64) {
+    let parts = r.children(i)
+    let name = r.kind(parts[0]).to_owned()
+    let me = r.open_flow("loop", name, i, parent, NONE)
+    let n: u64 = 1
+    while n < parts.len() {
+        let kind = r.kind(parts[n]).to_owned()
+        if kind == "{" {
+            let end = r.until(parts, n, ["}"])
+            let from = r.file.entities.len()
+            let _ = swift_code(mut r, "body", parts[n], parts, n + 1, end, parent, me)
+            for e in from..r.file.entities.len() {
+                let one = r.file.entities[e]
+                if one.kind == "call" && one.parent == parent && !one.words.contains("repeated") {
+                    r.file.entities[e].words.push("repeated")
+                }
+            }
+            n = end + 1
+        } else if kind == "in" {
+            let end = r.until(parts, n, ["where_clause", "{"])
+            swift_pieces(mut r, "subject", parts, n + 1, end, parent, me)
+            n = end
+        } else if kind == "where_clause" {
+            let all = r.children(parts[n])
+            swift_pieces(mut r, "condition", all, 1, all.len(), parent, me)
+            n += 1
+        } else if name == "for" {
+            swift_visit(mut r, parts[n], parent)
+            n += 1
+        } else if kind == "while" {
+            n += 1
+        } else {
+            let end = r.until(parts, n, ["{"])
+            swift_pieces(mut r, "condition", parts, n, end, parent, me)
+            n = end
+        }
+    }
+    r.close_flow(me, i, i)
+}
+
+/// Reads `do { } catch { }`.
+priv fn swift_do(mut r: Reader, i: u64, parent: u64) {
+    let me = r.open(Draft { kind: "do", name: "do", at: r.tree.nodes[i].start, node: i, parent, from: r.tree.nodes[i].start, to: r.tree.nodes[i].end })
+    let parts = r.children(i)
+    let n: u64 = 1
+    while n < parts.len() {
+        let kind = r.kind(parts[n]).to_owned()
+        if kind == "{" {
+            let end = r.until(parts, n, ["}"])
+            let _ = swift_code(mut r, "body", parts[n], parts, n + 1, end, parent, me)
+            n = end
+        } else if kind == "catch_block" {
+            swift_catch(mut r, parts[n], parent, me)
+        } else {
+            swift_visit(mut r, parts[n], parent)
+        }
+        n += 1
+    }
+    r.close(me)
+}
+
+priv fn swift_catch(mut r: Reader, i: u64, parent: u64, owner: u64) {
+    let parts = r.children(i)
+    let open = r.until(parts, 1, ["{"])
+    let close = r.until(parts, open, ["}"])
+    // Without a name of its own, it's `error`.
+    let e = Draft { kind: "catch", name: "error", at: r.tree.nodes[i].start, node: i, parent, inside: owner }
+    let end = if open < parts.len() { parts[open] } else { r.tree.nodes[i].next }
+    let is_name = false
+    for n in i + 1..end {
+        if r.kind(n) == "value_binding_pattern" {
+            is_name = true
+        } else if is_name && r.kind(n) == "simple_identifier" {
+            e.name = r.text(n)
+            is_name = false
+        } else if r.kind(n) == "user_type" && e.typed.is_empty() {
+            e.set_type(swift_type(r, n))
+        }
+    }
+    for n in end..r.tree.nodes[i].next {
+        if r.kind(n) == "throw_keyword" && !e.words.contains("rethrows") {
+            e.words.push("rethrows")
+        }
+    }
+    if open + 1 >= close {
+        e.words.push("empty")
+    } else if r.is_leaving(parts[close - 1]) {
+        e.words.push("leaving")
+    }
+    let me = r.open(move e)
+    swift_pieces(mut r, "condition", parts, 1, open, parent, me)
+    for n in open..parts.len() {
+        swift_visit(mut r, parts[n], parent)
+    }
+    r.close(me)
+}

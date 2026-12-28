@@ -1,0 +1,40 @@
+namespace mop
+
+test "an entry covers one place, a file or the project" {
+    let all = parse_ignores("# note\n\nx a.kt::Foo.Text#2\n  it's fine\n  here - me, 2026-12-24\ny a b.kt\n  why\nz *\n  why\n")?
+    assert all.len() == 3
+    assert all[0].reason == "it's fine here - me, 2026-12-24" && all[0].line == 3
+    assert all[0].covers("x", "a.kt", "Foo.Text#2")
+    assert !all[0].covers("x", "a.kt", "Foo.Text") && !all[0].covers("y", "a.kt", "Foo.Text#2") && !all[0].covers("x", "b.kt", "Foo.Text#2")
+    assert all[1].covers("y", "a b.kt", "Bar") && !all[1].covers("y", "a.kt", "Bar")
+    assert all[2].covers("z", "b.kt", "Bar")
+}
+
+test "an entry without a path or a reason is refused" {
+    for text in ["x\n  why\n", "x a.kt\n", "x a.kt\ny b.kt\n  why\n", "  why\n"] {
+        assert (try parse_ignores(text)).is_err()
+    }
+}
+
+test "a byte order mark is no part of the file" {
+    let mark = "\u{FEFF}"
+    assert parse_ignores("${mark}x a.kt\n  why\n")?[0].rule == "x"
+    assert parse_definitions("${mark}matcher a(Call) {\nreason \"r\"\nwhen { Call is call }\n}\n")?.len() == 1
+}
+
+test "added entries read back the same and keep what was there" {
+    let one = Ignore { rule: "x", path: "a.kt", anchor: "Foo", reason: "why - me, 2026-12-24" }
+    let everywhere = Ignore { rule: "y", path: "", anchor: "", reason: "why" }
+    let first = append_ignores("", [one.clone()])
+    let both = append_ignores("$first# mine", [everywhere])
+    assert both.starts_with("$first# mine\n")
+    let read = parse_ignores(both)?
+    assert read.len() == 2 && read[0].place() == "a.kt::Foo" && read[1].place() == "*"
+    assert read[0].reason == one.reason
+}
+
+test "a position comes off the end of a path" {
+    assert split_position("a/b.kt:12:3") == ("a/b.kt", 12, 3)
+    assert split_position("a/b.kt:12") == ("a/b.kt", 12, 0)
+    assert split_position("a/b.kt") == ("a/b.kt", 0, 0)
+}

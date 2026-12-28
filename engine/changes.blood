@@ -1,0 +1,101 @@
+namespace mop
+
+/// The lines of a file that changed, as first and last line.
+pub struct Changes {
+    /// By path, relative to the project's root. A file with no entry didn't change.
+    pub files: Map<str, Vec<(u64, u64)>>
+    /// Every name on a line that is gone or was replaced.
+    pub dropped: Set<str>
+}
+
+/// What changed in the working copy since it split off from `version`, with files Git doesn't know yet.
+pub fn changes_since(root: str, version: str) -> Changes needs { std.sys.Env, std.sys.Process } fails { Stop } {
+    let here: Vec<str> = ["-C", root.clone(), "-c", "core.quotePath=false"]
+    let has_commits = here.clone()
+    for a in ["rev-list", "--all", "--max-count=1"] {
+        has_commits.push(a.clone())
+    }
+    let everything = git(has_commits, 60, false)?.is_empty()
+    let list = here.clone()
+    for a in ["ls-files", "--others", "--exclude-standard"] {
+        list.push(a.clone())
+    }
+    if everything {
+        list.push("--cached")
+    }
+    let whole_files = git(list, 60, false)?
+    let diff = here.clone()
+    for a in ["diff", "--relative", "--no-ext-diff", "--no-color", "--no-prefix", "--unified=0", "--inter-hunk-context=0", "--merge-base", version.clone(), "--"] {
+        diff.push(a.clone())
+    }
+    // Before the first commit there's nothing to compare with.
+    let out = parse_diff(if everything { "" } else { git(diff, 60, false)? })
+    for name in whole_files.lines() {
+        out.files.insert(name.clone(), [(1, NONE)])
+    }
+    out
+}
+
+/// Reads the places in the new version from `git diff --unified=0 --no-prefix`.
+pub fn parse_diff(text: str) -> Changes {
+    let out = Changes { files: Map.new(), dropped: Set.new() }
+    let path = ""
+    // How many lines of a change are still to come. They could look like headers.
+    let left: u64 = 0
+    for l in text.lines() {
+        if left > 0 && (l.starts_with("+") || l.starts_with("-")) {
+            left -= 1
+            if l.starts_with("-") {
+                for name in names_in(l) {
+                    out.dropped.insert(name.clone())
+                }
+            }
+        } else if l.starts_with("+++ ") {
+            path = std.text.trim_end(l[4..])
+        } else if l.starts_with("@@ ") {
+            // @@ -12,3 +12,0 @@
+            let parts = std.text.split_whitespace(l)
+            let (_, removed) = hunk(parts[1])
+            let (first, added) = hunk(parts[2])
+            left = removed + added
+            let lines = out.files.lookup(path) ?? []
+            // Lines that were only removed leave a gap after `first`.
+            lines.push(if added == 0 { (first, first + 1) } else { (first, first + added - 1) })
+            out.files.insert(path.clone(), lines)
+        }
+    }
+    out
+}
+
+/// Every word in some code that could be a name.
+pub fn names_in(line: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let from: u64 = 0
+    for i in 0..line.len() + 1 {
+        if i < line.len() && (std.text.is_ascii_alnum(line.byte(i)) || line.byte(i) == '_') {
+            continue
+        }
+        if i > from {
+            out.push(line[from..i].clone())
+        }
+        from = i + 1
+    }
+    out
+}
+
+/// `+12,3` is 3 lines from line 12, and `+12` is one.
+priv fn hunk(s: str) -> (u64, u64) {
+    let comma = s.find(",") ?? s.len()
+    let count = if comma < s.len() { std.num.parse_u64(s[comma + 1..]) ?? 0 } else { 1 }
+    (std.num.parse_u64(s[1..comma]) ?? 0, count)
+}
+
+/// Whether anything from line `first` to line `last` changed.
+pub fn Changes.touch(c: Changes, path: str, first: u64, last: u64) -> bool {
+    for (from, to) in c.files.lookup(path) ?? [] {
+        if from <= last && to >= first {
+            return true
+        }
+    }
+    false
+}

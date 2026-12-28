@@ -1,0 +1,9 @@
+# What names say.
+
+matcher names.starts-with-verb(Named) {
+  reason "Verbs that start the names of actions. A dictionary doesn't help, because so many verbs are also nouns. Those that often start a noun, such as Add in AddButton or Map in MapView, are left out."
+
+  when {
+    Named named /^([Aa]pply|[Cc]ollect|[Dd]isplay|[Dd]raw|[Hh]ide|[Kk]eep|[Ll]isten|[Ll]oad|[Mm]ove|[Oo]bserve|[Pp]reload|[Rr]ecord|[Rr]egister|[Rr]ender|[Rr]eport|[Rr]equest|[Rr]esend|[Rr]eset|[Ss]end|[Ss]how|[Ss]tart|[Ss]top|[Ss]ync|[Tt]rack|[Uu]pdate|[Ww]atch)[A-Z]/
+  }
+}

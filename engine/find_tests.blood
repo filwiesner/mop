@@ -1,0 +1,90 @@
+namespace mop
+
+/// The names a search finds in some Kotlin, joined with spaces, or why it can't be run.
+priv fn found(conditions: str, show: str) -> str fails { Problem, BadDefinition } {
+    let known = parse_definitions("""
+        matcher t.launching(Fun) {
+        reason "r"
+        when { Fun is function
+        Fun contains call Call
+        Call calls "launch" }
+        }
+        matcher t.unrelated(Fun) {
+        reason "r"
+        when { Fun is class }
+        }
+        """)?
+    let code = "suspend fun a() { launch { } }\nfun b() { launch { }\nwork() }\nfun c(x: Int, y: Int) { }\n"
+    let r = read_kotlin("a.kt", code, false)
+    let f = (move r).finish()
+    try {
+        let p = search_program(known, conditions, show)?
+        let names: Vec<str> = []
+        for i in 0..p.definitions.len() {
+            if p.definitions[i].report is .Some(_) {
+                for h in p.run(i, f) {
+                    names.push(f.entities[h.entity].name.clone())
+                }
+            }
+        }
+        std.text.join(names, " ")
+    } catch {
+        Stop { why, .. } => why
+    }
+}
+
+test "a search shows the last thing it names" {
+    assert found("Fun is \"suspend\"", "")? == "a"
+    assert found("F is function\nF contains call C", "")? == "launch launch work"
+    assert found("\n  Fun is function\n\n  Fun contains call Call\n", "Fun")? == "a b"
+    // What's only named inside `not` or `at-least` can't be shown.
+    assert found("Fun is function\nnot Fun has parameter Param", "")? == "a b"
+    assert found("Fun is function\nat-least 2 Param { Fun has parameter Param }", "")? == "c"
+}
+
+test "a search with many combinations finishes" {
+    // Ten of 40 parameters are 847 million combinations.
+    let names = ["P$i" for i in 10..20]
+    let code = "fun many(${std.text.join(["a$i: Int" for i in 0..40], ", ")}) { }\nfun few(a: Int, b: Int) { }\n"
+    let conditions = "Fun is function\n${std.text.join(["Fun has parameter $n\n" for n in names], "")}${std.text.join(["P$i before P${i + 1}\n" for i in 10..19], "")}"
+    let r = read_kotlin("a.kt", code, false)
+    let f = (move r).finish()
+    let p = search_program([], conditions, "Fun")?
+    let answers = Answers.new()
+    let count: u64 = 0
+    for i in 0..p.definitions.len() {
+        for h in p.run_sharing(i, f, mut answers) {
+            assert f.entities[h.entity].name == "many"
+            count += 1
+        }
+    }
+    assert count == 1
+    assert !answers.is_partial
+}
+
+test "a search with too many combinations says so" {
+    let calls = std.text.join(["a()" for _ in 0..700], "; ")
+    let r = read_kotlin("a.kt", "fun many() { $calls }\n", false)
+    let f = (move r).finish()
+    let p = search_program([], "One is call\nTwo is call\nOne before Two", "")?
+    let answers = Answers.new()
+    for i in 0..p.definitions.len() {
+        assert p.run_sharing(i, f, mut answers).is_empty()
+    }
+    assert answers.is_partial
+}
+
+test "a search can use matchers" {
+    assert found("t.launching(Fun)\nnot Fun is \"suspend\"", "")? == "b"
+}
+
+test "a search says what's wrong with it" {
+    assert found("not Fun is function", "")?.contains("needs a condition that finds something")
+    assert found("Fun is function\nnot Fun has parameter Param", "Param")? == "conditions:1: there's no `Param` to show, only `Fun`"
+    assert found("Fun is function\nFun clals \"a\"", "")?.starts_with("conditions:2: unknown verb `clals`")
+    assert found("Fun is function\nFun is class", "")?.starts_with("conditions:2: this can never be true")
+    assert found("Fun is not \"private\"", "")?.contains("`not Fun is …`")
+    assert found("Fun is function\nfile path \"src/main\"", "")?.contains("`file path /src\\/main/`")
+    assert found("Fun is function\nfile path \"a.kt\"", "")? == "a b c"
+    assert found("Fun has parameter /^on/", "")?.contains("`Fun has parameter Found`, then `Found named /^on/`")
+}

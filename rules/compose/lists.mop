@@ -1,0 +1,75 @@
+# Lazy lists.
+
+private matcher list-items(Items) {
+  reason "The calls that put a collection in a lazy list."
+
+  when kotlin {
+    Items is call
+    Items named /^(items|itemsIndexed)$/
+  }
+}
+
+rule compose.no-work-in-list {
+  filed 2026-12-24
+  reason "The code that builds a lazy list runs again whenever something it reads changes, so the whole list is sorted or filtered again too. Prepare the items where the state is made, or in `remember`."
+  source "https://developer.android.com/develop/ui/compose/performance/bestpractices#use-remember"
+
+  when kotlin {
+    list-items(List)
+    ui.reshaped-list(List, Work)
+  }
+  warning at Work "prepare the items before the list, instead of calling `{Work}` in `{List}`"
+
+  kotlin {
+    bad """
+      @Composable
+      fun Stops(stops: List<Stop>) {
+          LazyColumn {
+              items(stops.sortedBy { it.name }) { Text(it.name) }
+          }
+      }
+    """
+
+    good """
+      @Composable
+      fun Stops(stops: List<Stop>, modifier: Modifier = Modifier) {
+          val sorted = remember(stops) { stops.sortedBy { it.name } }
+          LazyColumn(modifier) {
+              items(sorted) { Text(it.name) }
+          }
+      }
+    """
+  }
+}
+
+rule compose.no-hashcode-key {
+  filed 2026-12-24
+  reason "Two different items can have the same hash code, and a lazy list or pager crashes on duplicate keys. Use an id."
+  source "https://slackhq.github.io/compose-lints/rules/#dont-use-hashcode-as-a-key"
+
+  when kotlin {
+    List is call
+    List named /^(items|itemsIndexed|item|stickyHeader|HorizontalPager|VerticalPager)$/
+    List has argument Key
+    Key named "key"
+    Key contains call Hash
+    Hash calls "hashCode"
+  }
+  warning at Hash "`hashCode()` isn't unique; use an id as the key"
+
+  kotlin {
+    bad """
+      @Composable
+      fun People(people: List<Person>) {
+          LazyColumn { items(people, key = { it.hashCode() }) { Text(it.name) } }
+      }
+    """
+
+    good """
+      @Composable
+      fun People(people: List<Person>, modifier: Modifier = Modifier) {
+          LazyColumn(modifier) { items(people, key = { it.id }) { Text(it.name) } }
+      }
+    """
+  }
+}

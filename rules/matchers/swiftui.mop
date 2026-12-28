@@ -1,0 +1,130 @@
+# What SwiftUI code is made of, followed through the project's own views.
+
+matcher swiftui.view(View) {
+  reason "A SwiftUI view."
+
+  when swift {
+    View is struct
+    View extends "View"
+  }
+}
+
+private matcher view-code(Code) {
+  reason "Anything that makes up a view: the view itself, or a function that returns one."
+
+  when swift {
+    any {
+      Code extends "View"
+      Code returns "View"
+    }
+  }
+}
+
+private matcher text(Text) {
+  reason "A `Text`, or one of our own views that shows one."
+
+  when swift {
+    Text is call
+    any {
+      Text named "Text"
+      Text calls showing-text
+    }
+  }
+}
+
+private matcher showing-text(Code) {
+  reason "A view that shows text, itself or through our own views."
+
+  when swift {
+    view-code(Code)
+    Code contains call Text
+    text(Text)
+  }
+}
+
+matcher swiftui.has-text(Call) {
+  reason "A view with text anywhere in it."
+
+  when swift {
+    any {
+      text(Call)
+      all {
+        Call contains call Inner
+        text(Inner)
+      }
+    }
+  }
+}
+
+private matcher control(Control) {
+  reason "SwiftUI's views that people tap, type in or scroll, or one of our own with those in it."
+
+  when swift {
+    Control is call
+    any {
+      Control named /^(Button|Toggle|TextField|SecureField|TextEditor|Picker|DatePicker|Slider|Stepper|Menu|Link|NavigationLink|ShareLink|ScrollView|List|Form)$/
+      Control calls interactive
+    }
+  }
+}
+
+private matcher interactive(Code) {
+  reason "A view people can already tap, type in or scroll, itself or through our own views."
+
+  when swift {
+    view-code(Code)
+    Code contains call Control
+    control(Control)
+  }
+}
+
+matcher swiftui.has-control(Call) {
+  reason "A view with something to tap, type in or scroll anywhere in it."
+
+  when swift {
+    any {
+      control(Call)
+      all {
+        Call contains call Inner
+        control(Inner)
+      }
+    }
+  }
+}
+
+private matcher preview(Code) {
+  reason "Code that only runs in Xcode's previews."
+
+  when swift {
+    any {
+      Code extends "PreviewProvider"
+      all {
+        Code is macro
+        Code named "Preview"
+      }
+    }
+  }
+}
+
+matcher swiftui.view-or-preview(Code) {
+  reason "Code that using a view in doesn't show it yet: a preview never does, and another view only when it's shown itself."
+
+  when swift {
+    any {
+      swiftui.view(Code)
+      preview(Code)
+    }
+  }
+}
+
+matcher swiftui.reachable(View) {
+  reason "A view the app can show. Everything that isn't a view or a preview counts as a start, such as an `App`, a hosting controller or a test, and uses are followed from there. Only names are compared, so views that share one are all reachable when one of them is."
+
+  when swift {
+    swiftui.view(View)
+    any {
+      View used-outside swiftui.view-or-preview
+      View used-in swiftui.reachable
+    }
+  }
+}

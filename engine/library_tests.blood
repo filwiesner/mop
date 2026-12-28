@@ -1,0 +1,205 @@
+namespace mop
+
+test "a config names where rules come from" {
+    let c = parse_config("# ours\n\nrules git@github.com:a/b.git\nkotlin 2.3\nrules .mop/rules\n")?
+    assert c.sources == ["git@github.com:a/b.git", ".mop/rules"]
+    assert (c.versions.lookup("kotlin") ?? "") == "2.3"
+    for text in ["", "rules\n", "rule x\n", "rules a\nrules a\n", "rules --upload-pack=x\n", "rules a\nkotlin new\n", "rules a\nios 16\nios 17\n", "kotlin 2.3\n", "rules a\nrequire source\n", "rules a\nrequire author\nrequire author\n"] {
+        assert (try parse_config(text)).is_err()
+    }
+}
+
+test "a config turns rules on and changes how serious they are" {
+    let rule = parse_definitions(definition("m", "is"))?[0].clone()
+    let optional = parse_definitions(definition("m", "is").replace("filed", "optional\nfiled"))?[0].clone()
+    let for_apps = parse_definitions(definition("m", "is").replace("filed", "needs app\nfiled"))?[0].clone()
+    // The lines, whether each of those three runs, and how serious they are.
+    let cases: Vec<(str, bool, bool, bool, Severity)> = [
+        ("", true, false, true, .Info)
+        ("library", true, false, false, .Info)
+        ("use team.x", true, true, true, .Info)
+        ("use team", true, true, true, .Info)
+        ("use tea", true, false, true, .Info)
+        ("library\nuse team.x as error", true, true, true, .Error)
+        ("use team.x as warning\nuse team as error", true, true, true, .Warning)
+    ]
+    for (lines, first, second, third, severity) in cases {
+        let c = parse_config("rules a\n$lines\n")?
+        assert c.runs(rule) == first && c.runs(optional) == second && c.runs(for_apps) == third
+        assert c.severity(rule, .Info) == severity
+    }
+    for lines in ["use", "use a b", "use a as fatal", "use a as", "use a\nuse a", "library x", "library\nlibrary"] {
+        assert (try parse_config("rules a\n$lines\n")).is_err()
+    }
+}
+
+test "a config can require authors, for the project's own rules" {
+    let text = definition("m", "is").replace("author \"a\"\n", "")
+    let own = parse_definitions(text)?
+    own[0].place = "rules/a.mop:1"
+    let lax = parse_config("rules git@example.com:a/b.git\nrules rules\n")?
+    let strict = parse_config("rules git@example.com:a/b.git\nrules rules\nrequire author\n")?
+    assert (try lax.check_authors("/p", own)).is_ok()
+    assert (try strict.check_authors("/p", own)).is_err()
+    assert (try strict.check_authors("/p", parse_definitions(definition("m", "is"))?)).is_ok()
+    own[0].place = "git@example.com:a/b.git"
+    assert (try strict.check_authors("/p", own)).is_ok()
+}
+
+fn an_example(bad: bool, lang: Lang) -> Example {
+    Example { bad, lang, path: "example", code: "" }
+}
+
+test "bad examples come before good ones" {
+    let rule = parse_definitions(definition("m", "is"))?
+    rule[0].examples = [an_example(true, .Kotlin), an_example(false, .Kotlin), an_example(true, .Swift)]
+    assert (try check_example_order(rule)).is_ok()
+    rule[0].examples.push(an_example(false, .Swift))
+    rule[0].examples.push(an_example(true, .Swift))
+    assert (try check_example_order(rule)).is_err()
+}
+
+test "every address gets its own readable folder" {
+    let name = cache_name("git@github.com:team/our-rules.git")
+    assert name.starts_with("our-rules-") && name.len() == 26
+    assert cache_name("a/b") != cache_name("a:b")
+}
+
+priv fn definition(message: str, verb: str) -> str {
+    "rule team.x {\nauthor \"a\"\nfiled 2026-12-24\nreason \"r\"\nwhen {\nFun $verb function\n}\ninfo at Fun \"$message\"\nkotlin {\nbad \"fun a() {}\"\n}\n}\n"
+}
+
+priv fn commit(repo: str, text: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { Stop, std.sys.IoError } {
+    std.sys.write_text(std.path.join(repo, "a.mop"), text)?
+    let _ = git(["-C", repo.clone(), "add", "."], 10, false)?
+    let _ = git(["-C", repo.clone(), "-c", "user.name=a", "-c", "user.email=a@example.com", "-c", "commit.gpgsign=false", "commit", "-qm", "x"], 10, false)?
+}
+
+test "rules come from Git, and ones that don't work are never used" {
+    provide { std.sys.Host, TreeSitter } {
+        let dir = std.r#test.TempDir.with_prefix("mop")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let repo = std.path.join(portable(dir.path()), "repo")
+        let cache = std.path.join(dir.path(), "cache")
+        // A Windows path starts with a drive instead of a slash.
+        let url = if repo.starts_with("/") { "file://$repo" } else { "file:///$repo" }
+        let _ = git(["init", "-q", repo.clone()], 10, false)?
+        let none: Option<Library> = try fetch_rules(url, cache, false)
+        assert none is .None
+
+        commit(repo, definition("one", "is"))?
+        let first = fetch_rules(url, cache, false)?
+        assert first.problem == "" && first.program.definitions[0].text.contains("one")
+
+        // An hour hasn't passed, so a new commit isn't looked for unless asked.
+        commit(repo, definition("two", "is"))?
+        assert fetch_rules(url, cache, false)?.commit == first.commit
+        let second = fetch_rules(url, cache, true)?
+        assert second.program.definitions[0].text.contains("two")
+
+        commit(repo, definition("three", "is-surely"))?
+        let kept = fetch_rules(url, cache, true)?
+        assert kept.commit == second.commit
+        assert kept.problem.contains("a.mop:6: unknown verb")
+        assert !fetch_rules(url, cache, false)?.problem.is_empty()
+
+        commit(repo, definition("four", "is"))?
+        let fixed = fetch_rules(url, cache, true)?
+        assert fixed.problem == "" && fixed.program.definitions[0].text.contains("four")
+    }
+}
+
+test "a project's own rules can use shared ones" {
+    provide { std.sys.Host, TreeSitter } {
+        let dir = std.r#test.TempDir.with_prefix("mop")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let shared = parse_definitions("matcher team.fn(Fun) {\nreason \"r\"\nwhen {\nFun is function\n}\n}\n")?
+        let own = definition("own", "is").replace("Fun is function", "team.fn(Fun)")
+        std.sys.write_text(std.path.join(dir.path(), "own.mop"), own)?
+        assert compile(dir.path(), shared)?.authored().len() == 2
+        assert (try compile(dir.path(), [])).is_err()
+        assert (try compile(dir.path(), parse_definitions(definition("other", "is"))?)).is_err()
+    }
+}
+
+test "shared rules that don't fit a project's own are left for later" {
+    provide { std.sys.Host, TreeSitter } {
+        let dir = std.r#test.TempDir.with_prefix("mop")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let repo = std.path.join(portable(dir.path()), "repo")
+        let root = std.path.join(portable(dir.path()), "project")
+        let cache = std.path.join(dir.path(), "cache")
+        let url = if repo.starts_with("/") { "file://$repo" } else { "file:///$repo" }
+        let _ = git(["init", "-q", repo.clone()], 10, false)?
+        let function = "matcher team.fn(Fun) {\nreason \"r\"\nwhen {\nFun is function\n}\n}\n"
+        commit(repo, function)?
+        std.sys.Fs.make_dir_all(std.path.join(root, "own"))?
+        let own = definition("own", "is").replace("Fun is function", "team.fn(Fun)")
+        std.sys.write_text(std.path.join(std.path.join(root, "own"), "own.mop"), own)?
+        let sources: Vec<str> = [url.clone(), "own"]
+        let (_, first) = load_sources(root, sources, cache, false)?
+        assert first[0].problem == ""
+
+        // The shared rules take the project's name.
+        commit(repo, "$function${definition("shared", "is")}")?
+        let (program, clash) = load_sources(root, sources, cache, true)?
+        assert clash[0].commit == first[0].commit && program.authored().len() == 2
+        assert clash[0].problem.contains("own.mop:1: `team.x` is already defined in $url")
+        // Another project isn't held back by that.
+        assert load_sources(root, [url.clone()], cache, false)?.1[0].problem == ""
+
+        // They drop a matcher that the project uses.
+        commit(repo, function.replace("team.fn", "team.function"))?
+        let (_, gone) = load_sources(root, sources, cache, true)?
+        assert gone[0].commit == first[0].commit && gone[0].problem.contains("there is no matcher called `team.fn`")
+
+        // A mistake in the project's own rules is still an error.
+        std.sys.write_text(std.path.join(std.path.join(root, "own"), "own.mop"), own.replace("team.fn(Fun)", "team.nothing(Fun)"))?
+        let none: Option<(Program, Vec<Library>)> = try load_sources(root, sources, cache, false)
+        assert none is .None
+    }
+}
+
+test "versions are compared by their numbers" {
+    assert is_at_least("2.4", "2.4") && is_at_least("2.10", "2.4") && is_at_least("2.4.1", "2.4") && is_at_least("3", "2.4")
+    assert !is_at_least("2.3.21", "2.4") && !is_at_least("2", "2.4")
+    assert is_version("16") && !is_version("") && !is_version("2.") && !is_version("2.4-RC")
+}
+
+test "a diff says which lines are new" {
+    let c = parse_diff("""
+        diff --git a.kt a.kt
+        --- a.kt
+        +++ a.kt
+        @@ -3 +3,2 @@ fun a() {
+        -old
+        +++ b.kt
+        +new
+        @@ -20,2 +21,0 @@
+        -x
+        -y
+        """)
+    assert c.touch("a.kt", 1, 3) && c.touch("a.kt", 4, 4) && !c.touch("a.kt", 5, 20)
+    // Removed lines count for what was around them.
+    assert c.dropped.contains("old") && c.dropped.contains("y") && !c.dropped.contains("new")
+    assert c.touch("a.kt", 21, 21) && c.touch("a.kt", 22, 30) && !c.touch("a.kt", 23, 30)
+    assert !c.touch("b.kt", 1, 100)
+}
+
+test "the hook is a real file, and never replaces another one" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("mop")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let repo = portable(dir.path())
+        let project = std.path.join(repo, "app")
+        std.sys.Fs.make_dir_all(project)?
+        let _ = git(["init", "-q", repo.clone()], 10, false)?
+        let path = install_hook(project)?
+        assert std.sys.Fs.read_text(path)?.contains("cd \"app/\"")
+        assert install_hook(project)? == path
+        std.sys.write_text(path, "mine")?
+        let refused: Option<str> = try install_hook(project)
+        assert refused is .None
+        assert std.sys.Fs.read_text(path)? == "mine"
+    }
+}

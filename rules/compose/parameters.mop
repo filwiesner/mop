@@ -1,0 +1,101 @@
+# Other parameters of a composable.
+
+rule compose.null-state-default {
+  filed 2026-12-24
+  reason "`null` as \"remember your own state\" breaks when a caller passes null by mistake or switches between null and a real value."
+  source "https://android.googlesource.com/platform/frameworks/support/+/androidx-main/compose/docs/compose-api-guidelines.md"
+
+  when {
+    compose.composable(Fun)
+    Fun has parameter State
+    State named /[sS]tate$/
+    State has default Value
+    Value is null
+  }
+  warning at State "`{State}` uses null to mean default state; use `= remember { ... }` as the default instead"
+
+  kotlin {
+    bad """
+      @Composable
+      fun Scroller(scrollerState: ScrollerState? = null) {}
+    """
+
+    good """
+      @Composable
+      fun Scroller(scrollerState: ScrollerState = remember { ScrollerState() }) {}
+    """
+  }
+}
+
+rule compose.no-state-parameter {
+  filed 2026-12-24
+  reason "A `MutableState` parameter lets the composable change what its caller owns, and `State` forces the caller to have one. Take the value and a callback instead. To read a fast-changing value late, take a lambda such as `() -> Float`."
+  source "https://android.googlesource.com/platform/frameworks/support/+/androidx-main/compose/docs/compose-component-api-guidelines.md#mutablestate_t_as-a-parameter"
+
+  when kotlin {
+    compose.composable(Fun)
+    Fun has parameter State
+    any {
+      State typed "androidx.compose.runtime.State"
+      State typed "androidx.compose.runtime.MutableState"
+    }
+  }
+  warning at State "`{Fun}` takes a state object as `{State}`; take the value, or a lambda that reads it"
+
+  kotlin {
+    bad """
+      @Composable
+      fun Scroller(offset: MutableState<Float>) {}
+    """
+
+    bad """
+      @Composable
+      fun Badge(position: State<Dp>) {}
+    """
+
+    good """
+      @Composable
+      fun Badge(position: () -> Dp, onMove: (Dp) -> Unit) {}
+    """
+
+    good """
+      // A state holder of its own, not Compose's `State`
+      @Composable
+      fun Scroller(state: ScrollerState) {}
+    """
+  }
+}
+
+rule compose.no-mutable-parameter {
+  filed 2026-12-24
+  reason "Changing a mutable collection or flow doesn't recompose anything by itself, and it lets the composable change data that isn't its own. Take a read-only type, and a callback for changes."
+  source "https://slackhq.github.io/compose-lints/rules/#do-not-use-inherently-mutable-types-as-parameters"
+
+  when kotlin {
+    compose.composable(Fun)
+    Fun has parameter Param
+    any {
+      Param typed "MutableList"
+      Param typed "MutableSet"
+      Param typed "MutableMap"
+      Param typed "ArrayList"
+      Param typed "HashMap"
+      Param typed "HashSet"
+      Param typed "kotlinx.coroutines.flow.MutableStateFlow"
+      Param typed "kotlinx.coroutines.flow.MutableSharedFlow"
+    }
+  }
+  warning at Param "`{Fun}` takes the mutable `{Param}`; take a read-only type and a callback"
+
+  kotlin {
+    bad """
+      @Composable
+      fun StopList(stops: MutableList<Stop>) {}
+    """
+
+    good """
+      @Composable
+      fun StopList(stops: List<Stop>, onRemove: (Stop) -> Unit) {}
+    """
+  }
+}

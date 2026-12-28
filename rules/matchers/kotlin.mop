@@ -1,0 +1,76 @@
+# What Kotlin code is made of.
+
+matcher kotlin.declaration(Declaration) {
+  reason "Something that can be called by name. With `calls`, it tells the project's own code from libraries'."
+
+  when kotlin {
+    any {
+      Declaration is function
+      Declaration is type-declaration
+    }
+  }
+}
+
+matcher kotlin.exception(Type) {
+  reason "Something that can be thrown."
+
+  when kotlin {
+    Type extends /(Exceptions?|Throwable)$/
+  }
+}
+
+matcher kotlin.loop-function(Loop) {
+  reason "The standard library's functions that run a block several times."
+
+  when kotlin {
+    Loop calls /^(forEach|forEachIndexed|repeat)$/
+  }
+}
+
+private matcher coroutine(Coroutine) {
+  reason "A suspend function, or a block that starts a coroutine."
+
+  when kotlin {
+    any {
+      Coroutine is "suspend"
+      Coroutine calls /^(launch|async|withContext|coroutineScope|supervisorScope|withTimeout|withTimeoutOrNull|LaunchedEffect|produceState)$/
+    }
+  }
+}
+
+private matcher callback(Callback) {
+  reason "Something whose code runs later, on its own: a call that takes a listener or callback, or an object."
+
+  when kotlin {
+    any {
+      Callback is object
+      Callback calls /(Listener|Callback|CancellableCoroutine|^suspendCoroutine|^invokeOnCancellation|^thread|^post|^postDelayed|^runOnUiThread)$/
+    }
+  }
+}
+
+private matcher has-inside(Outer, Code) {
+  reason "A call, a `try` or an object anywhere in something."
+
+  when kotlin {
+    any {
+      Outer contains call Code
+      Outer contains try Code
+      Outer contains object Code
+    }
+  }
+}
+
+matcher kotlin.in-coroutine(Code) {
+  reason "Something that runs in a coroutine, and not in a callback inside of it."
+
+  when kotlin {
+    coroutine(Coroutine)
+    has-inside(Coroutine, Code)
+    not {
+      has-inside(Coroutine, Callback)
+      callback(Callback)
+      has-inside(Callback, Code)
+    }
+  }
+}

@@ -1,0 +1,70 @@
+# Matters of taste, for projects with `use compose.style`.
+
+private matcher shows-inside(Fun) {
+  reason "A composable that shows something deeper inside, such as in `tip?.let { }`, and not from an effect."
+
+  when kotlin {
+    Fun contains call Shown
+    compose.layout(Shown)
+    not {
+      Fun contains call Effect
+      Effect named /Effect$/
+      Effect contains call Shown
+    }
+  }
+}
+
+rule compose.style.effect-is-named-effect {
+  filed 2026-12-26
+  optional
+  reason "A composable that shows nothing and only runs an effect has a noun as its name too, like Compose's own `LaunchedEffect` and `BackHandler`. A name such as `ApplyBrightness` reads like a function that does something once, when it's called."
+  source "https://android.googlesource.com/platform/frameworks/support/+/androidx-main/compose/docs/compose-api-guidelines.md#naming-unit-composable-functions-as-entities"
+
+  when kotlin {
+    compose.only-effect(Fun)
+    names.starts-with-verb(Fun)
+    not Fun named /(Effects?|Handler(Impl)?)$/
+    # Named after what they show, such as LoadMoreFailedSnackbar
+    not Fun named /(Snackbar|Toast|Dialog|Sheet|Banner)$/
+    # Its name comes from the interface
+    not Fun is "override"
+    # Reads like a method: lifecycle.ObserveState()
+    not Fun has receiver Receiver
+    not shows-inside(Fun)
+  }
+  warning at Fun "`{Fun}` only runs an effect; name it after that, such as `…Effect` or `…Handler`"
+
+  kotlin {
+    bad """
+      @Composable
+      fun ApplyBrightness(level: Float) {
+          val context = LocalContext.current
+          LaunchedEffect(context, level) { context.setBrightness(level) }
+      }
+    """
+
+    bad """
+      @Composable
+      fun ShowWelcomeTip(tip: TipState) {
+          LaunchedEffect(tip) { tip.show() }
+      }
+    """
+
+    good """
+      @Composable
+      fun BrightnessEffect(level: Float) {
+          val context = LocalContext.current
+          LaunchedEffect(context, level) { context.setBrightness(level) }
+      }
+    """
+
+    good """
+      @Composable
+      fun RegisterForm(state: FormState, modifier: Modifier = Modifier) {
+          LaunchedEffect(state) { state.focus() }
+          // It shows something too, so it's named after that
+          Column(modifier) { Fields(state) }
+      }
+    """
+  }
+}

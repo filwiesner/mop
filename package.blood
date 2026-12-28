@@ -1,0 +1,28 @@
+Package {
+    name: "mop"
+    version: "0.1.3"
+    entry: "mop.main"
+    toolchain: "0.0.25"
+    deps: [
+        Dep { name: "regex", source: .Blood }
+        Dep { name: "walk", source: .Blood, caps: [.Env, .Fs], allow_ffi: true }
+    ]
+    ffi: Ffi {
+        symbols: ["mop_parse", "mop_symbol_name"]
+        common: Link {
+            c_sources: [
+                "vendor/shim.c",
+                "vendor/tree-sitter/src/lib.c",
+                "vendor/swift/parser.c",
+                "vendor/swift/scanner.c",
+            ]
+            include_dirs: ["vendor/tree-sitter/include", "vendor/tree-sitter/src"]
+        }
+        // musl's own malloc makes threads wait for each other. Huge pages would take 20 MB more.
+        linux: Link {
+            c_sources: ["vendor/mimalloc/src/static.c"]
+            include_dirs: ["vendor/mimalloc/include", "vendor/mimalloc/src"]
+            c_flags: ["-DMI_MALLOC_OVERRIDE", "-DMI_LIBC_MUSL=1", "-DMI_DEFAULT_ALLOW_THP=0", "-DNDEBUG"]
+        }
+    }
+}

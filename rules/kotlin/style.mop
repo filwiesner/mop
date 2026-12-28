@@ -1,0 +1,184 @@
+# Newer or shorter ways to say the same thing.
+
+rule kotlin.style.explicit-backing-field {
+  filed 2026-12-24
+  optional
+  reason "One property with an explicit backing field says the same as a private mutable property and its public read-only twin. IntelliJ has a quick fix: Convert to explicit backing fields."
+  source "https://kotlinlang.org/docs/whatsnew24.html"
+  needs kotlin "2.4"
+
+  when kotlin {
+    Class has property Property
+    Property is "private"
+    not Property is "var"
+    Property evaluates-to Start
+    Start named /^[Mm]utable/
+    Class has property Twin
+    not Twin is "private"
+    not Twin is "var"
+    Twin uses Property
+    # `_progress` or `_progress.asStateFlow()`, and nothing else
+    any {
+      all {
+        Twin has default Value
+        Value written /^\w+(\.as(State|Shared)Flow\(\))?$/
+      }
+      all {
+        # `get() = _progress`
+        not Twin has default Value
+        Twin encloses reference Read
+        Read named Property
+        not Twin encloses call Work
+        not Twin encloses operation Work
+      }
+    }
+  }
+  info at Property "`{Property}` can be one property with an explicit backing field"
+
+  kotlin {
+    bad """
+      class Downloads {
+          private val _progress = MutableStateFlow(0)
+          val progress: StateFlow<Int> = _progress.asStateFlow()
+      }
+    """
+
+    bad """
+      class Downloads {
+          private val mutableProgress = MutableStateFlow(0)
+          val progress = mutableProgress.asStateFlow()
+      }
+    """
+
+    good """
+      class Downloads {
+          val progress: StateFlow<Int>
+              field = MutableStateFlow(0)
+      }
+    """
+  }
+}
+
+rule kotlin.data-object {
+  filed 2026-12-24
+  reason "Without `data`, printing it gives a class name and a hash instead of its name, which looks odd in logs next to its data class siblings."
+  source "https://github.com/JetBrains/intellij-community/blob/master/plugins/kotlin/code-insight/descriptions/resources-en/inspectionDescriptions/ConvertObjectToDataObject.html"
+  needs kotlin "1.9"
+
+  when kotlin {
+    Parent is "sealed"
+    Parent has object Object
+    not Object is "data"
+    not Object is "companion"
+    Object extends /./
+    not kotlin.exception(Object)
+  }
+  info at Object "make `{Object}` a `data object`"
+
+  kotlin {
+    bad """
+      sealed interface State {
+          object Loading : State
+          data class Ready(val stops: List<Stop>) : State
+      }
+    """
+
+    good """
+      sealed interface State {
+          data object Loading : State
+      }
+    """
+  }
+}
+
+rule kotlin.style.sealed-interface {
+  filed 2026-12-24
+  optional
+  reason "A sealed class without state only adds a constructor call, and uses up the one class a type can extend. Shared KMP code is left out: Swift can only extend a class with Sendable, so there it is often a class on purpose."
+  source "https://github.com/JetBrains/intellij-community/blob/master/plugins/kotlin/code-insight/descriptions/resources-en/inspectionDescriptions/ConvertSealedClassToSealedInterface.html"
+
+  when kotlin {
+    Class is class
+    Class is "sealed"
+    not file path /(^|\/)(commonMain|iosMain|appleMain)\//
+    not Class extends /./
+    not {
+      Class has parameter Member
+    }
+    not {
+      Class has property Member
+    }
+    not {
+      Class has function Member
+    }
+    not {
+      Class encloses call Member
+    }
+  }
+  info at Class "`{Class}` has no state, so it can be a sealed interface"
+
+  kotlin {
+    bad """
+      sealed class State {
+          data object Loading : State()
+      }
+    """
+
+    good """
+      sealed interface State {
+          data object Loading : State
+      }
+    """
+
+    good """
+      // An interface can't hold the message
+      sealed class Failure(val message: String)
+    """
+  }
+}
+
+rule kotlin.enum-entries {
+  filed 2026-12-24
+  reason "`values()` makes a new array on every call. `entries` is one list."
+  source "https://github.com/JetBrains/intellij-community/blob/master/plugins/kotlin/code-insight/descriptions/resources-en/inspectionDescriptions/EnumValuesSoftDeprecate.html"
+  needs kotlin "1.9"
+
+  when kotlin {
+    Values is call
+    Values written /^([A-Z]\w*\.)+values$/
+  }
+  info at Values "use `entries` instead of `values()`"
+
+  kotlin {
+    bad """
+      val modes = TransitMode.values().toList()
+    """
+
+    good """
+      val modes = TransitMode.entries
+    """
+  }
+}
+
+rule kotlin.style.to-for-pairs {
+  filed 2026-12-24
+  optional
+  reason "`a to b` reads better than `Pair(a, b)`, above all in maps."
+  source "https://github.com/JetBrains/intellij-community/blob/master/plugins/kotlin/code-insight/descriptions/resources-en/inspectionDescriptions/ConvertPairConstructorToToFunction.html"
+
+  when kotlin {
+    Pair calls "kotlin.Pair"
+    not Pair has type-argument Type
+  }
+  info at Pair "use `to` instead of `Pair(..)`"
+
+  kotlin {
+    bad """
+      val names = mapOf(Pair("a", 1))
+    """
+
+    good """
+      val names = mapOf("a" to 1)
+    """
+  }
+}

@@ -1,0 +1,54 @@
+# Names, in Compose and SwiftUI.
+
+rule ui.element-is-a-noun {
+  filed 2026-12-24
+  reason "A UI element describes something that is present on screen, not an action, so its name is a noun. The verb list is a heuristic. Create, Build and Make are left out because they also start nouns, such as CreateAlbumDialog."
+  source "https://android.googlesource.com/platform/frameworks/support/+/androidx-main/compose/docs/compose-api-guidelines.md"
+
+  when {
+    ui.element(Element)
+    # Has its own rule, compose.style.effect-is-named-effect
+    not compose.only-effect(Element)
+    any {
+      Element named /^([Rr]ender|[Dd]raw)[A-Z]/
+      all {
+        Element named /^([Ss]how|[Dd]isplay)[A-Z]/
+        # A link that says "Show all photos", or the sheet it opens
+        not Element named /(Button|Link|Row|Card|Sheet|Dialog|Menu|Screen|Content|Body|Preview)$/
+      }
+    }
+  }
+  warning at Element "`{Element}` starts with a verb; name it after what it is"
+
+  kotlin {
+    bad """
+      @Composable
+      fun RenderFancyButton(text: String) {}
+    """
+
+    good """
+      @Composable
+      fun FancyButton(text: String) {}
+    """
+
+    good """
+      // A dialog for creating an album
+      @Composable
+      fun CreateAlbumDialog(onClose: () -> Unit) {}
+    """
+  }
+
+  swift {
+    bad """
+      struct RenderFancyButton: View {
+          var body: some View { Text("Hi") }
+      }
+    """
+
+    good """
+      struct FancyButton: View {
+          var body: some View { Text("Hi") }
+      }
+    """
+  }
+}

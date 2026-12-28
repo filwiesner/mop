@@ -1,0 +1,601 @@
+namespace mop
+
+/// Where a project says which rules it uses.
+pub const CONFIG_FILE: str = ".mop/config"
+
+const REFRESH_NS: i64 = 3_600_000_000_000
+const SECOND_NS: u64 = 1_000_000_000
+
+/// Something that stopped a command, in words for the person who ran it.
+pub struct Stop {
+    pub why: str
+    /// Whether it's something in the project's `.mop` folder. That stops commits, because otherwise nobody
+    /// would notice that nothing is checked. Problems with mop itself or with fetching rules don't.
+    pub is_in_project: bool = false
+}
+
+/// Rules ready to run. `problem` says why they aren't the newest ones, if they aren't.
+pub struct Library {
+    pub program: Program
+    /// The commit they came from, or empty for a local folder.
+    pub commit: str = ""
+    /// The Git address, or empty for a local folder.
+    pub url: str = ""
+    pub problem: str = ""
+}
+
+/// A path with `/` between its parts, on every system.
+pub fn portable(path: str) -> str {
+    if std.os.windows() { path.replace("\\", "/") } else { path.clone() }
+}
+
+/// A project's `.mop/config`.
+pub struct Config {
+    /// The Git addresses and folders its rules come from.
+    pub sources: Vec<str> = []
+    /// Versions the project uses, such as `kotlin` to `2.3`.
+    pub versions: Map<str, str>
+    /// The rules it turns on or changes.
+    pub uses: Vec<Choice> = []
+    /// Whether other projects use its code.
+    pub is_library: bool = false
+    /// Whether its own rules have to name the person to ask about them.
+    pub needs_author: bool = false
+}
+
+/// A line such as `use compose.no-hashcode-key as warning`.
+pub struct Choice {
+    /// A rule, or the first part of the names of several, such as `compose`.
+    pub name: str
+    /// Instead of the rule's own.
+    pub severity: Option<Severity> = .None
+}
+
+pub fn Choice.covers(u: Choice, rule: str) -> bool {
+    rule == u.name || rule.starts_with("${u.name}.")
+}
+
+/// Whether a rule runs in this project, apart from the versions it needs.
+pub fn Config.runs(c: Config, d: Definition) -> bool {
+    (!d.is_optional && !(d.is_for_apps && c.is_library)) || c.uses.any({ u => u.covers(d.name) })
+}
+
+/// How serious a rule is in this project. A line for one rule counts more than one for several.
+pub fn Config.severity(c: Config, d: Definition, own: Severity) -> Severity {
+    let out = own
+    let longest: u64 = 0
+    for u in c.uses {
+        if u.covers(d.name) && u.name.len() > longest && u.severity is .Some(s) {
+            out = s
+            longest = u.name.len()
+        }
+    }
+    out
+}
+
+/// The `use` lines that fit no rule, such as after one was renamed.
+pub fn Config.useless(c: Config, p: Program) -> Vec<str> {
+    [u.name.clone() for u in c.uses if !p.definitions.any({ d => d.report is .Some(_) && u.covers(d.name) })]
+}
+
+pub fn parse_config(text: str) -> Config fails { Problem } {
+    let line: u64 = 0
+    let out = Config { versions: Map.new() }
+    for raw in text[mark_length(text)..].lines() {
+        line += 1
+        let l = raw.trim()
+        if l.is_empty() || l.starts_with("#") {
+            continue
+        }
+        let space = l.find(" ") ?? l.len()
+        let name = l[..space].clone()
+        let value = l[space..].trim()
+        if VERSIONED.contains(" $name ") {
+            if !is_version(value) || out.versions.contains(name) {
+                fail Problem { line, why: "expected one line like `$name 2.3`" }
+            }
+            out.versions.insert(name, value)
+            continue
+        }
+        if name == "library" {
+            if !value.is_empty() || out.is_library {
+                fail Problem { line, why: "`library` goes on a line of its own, once" }
+            }
+            out.is_library = true
+            continue
+        }
+        if name == "use" {
+            let words = std.text.split_whitespace(value)
+            let severity: Option<Severity> = if words.len() == 3 && words[1] == "as" { Severity.from_name(words[2]) } else { .None }
+            if words.is_empty() || (words.len() > 1 && severity is .None) {
+                fail Problem { line, why: "expected a line like `use compose.no-hashcode-key`, or with `as info`, `as warning` or `as error` after it" }
+            }
+            let rule = words[0].clone()
+            if out.uses.any({ u => u.name == rule }) {
+                fail Problem { line, why: "there's already a line that uses `$rule`" }
+            }
+            out.uses.push(Choice { name: rule, severity })
+            continue
+        }
+        if name == "require" {
+            if value != "author" || out.needs_author {
+                fail Problem { line, why: "`require` only knows `require author`, once" }
+            }
+            out.needs_author = true
+            continue
+        }
+        if name != "rules" || value.is_empty() || value.starts_with("-") || out.sources.contains(value) {
+            fail Problem { line, why: "expected a line like `rules git@github.com:team/rules.git`, once for each place, or `kotlin 2.3`" }
+        }
+        out.sources.push(value)
+    }
+    if out.sources.is_empty() {
+        fail Problem { line, why: "there's no `rules` line" }
+    }
+    out
+}
+
+/// Fails when the config wants every rule to have an author and one of the project's own doesn't.
+/// Rules from other repositories follow their own config.
+pub fn Config.check_authors(c: Config, root: str, definitions: Vec<Definition>) fails { Stop } {
+    if !c.needs_author {
+        return
+    }
+    for d in definitions {
+        if d.report is .Some(_) && d.origin.author.is_empty() && !c.sources.contains(d.place) {
+            fail Stop { why: "${d.place.replace("$root/", "")}: `${d.name}` needs an `author`, the person to ask about it" }
+        }
+    }
+}
+
+/// Fails when a `bad` example comes after a `good` one for the same language.
+pub fn check_example_order(definitions: Vec<Definition>) fails { Stop } {
+    for d in definitions {
+        for i in 1..d.examples.len() {
+            if d.examples[i].bad && !d.examples[i - 1].bad && d.examples[i].lang == d.examples[i - 1].lang {
+                fail Stop { why: "`${d.name}`: put its `bad` examples before the `good` ones" }
+            }
+        }
+    }
+}
+
+/// Reads and tests every `.mop` file under `path`. They can use the definitions in `shared`.
+pub fn compile(path: str, shared: Vec<Definition>) -> Program needs { std.sys.Fs, TreeSitter } fails { Stop } {
+    let files: Vec<(str, str)> = []
+    let w = walk.Walk.new(walk.Options.new([path.clone()]))
+    while w.next() is .Some(e) {
+        if e.kind != .File || !e.path.ends_with(".mop") {
+            continue
+        }
+        let file = portable(e.path)
+        let text = try {
+            std.sys.Fs.read_text(e.path)?
+        } catch {
+            _ => fail Stop { why: "can't read $file" }
+        }
+        files.push((file, text))
+    }
+    if files.is_empty() {
+        fail Stop { why: "there are no .mop files in $path" }
+    }
+    let p = read_rules(portable(path), files, shared)?
+    p.check_sense()?
+    let wrong = p.failing_examples(shared.len())
+    if !wrong.is_empty() {
+        fail Stop { why: std.text.join(wrong, "\n") }
+    }
+    p
+}
+
+/// The rules in a folder of a Git repository as they were at `version`, without testing them again. They can use
+/// the definitions in `shared`.
+pub fn rules_at(folder: str, version: str, shared: Vec<Definition>) -> Program needs { std.sys.Env, std.sys.Process } fails { Stop } {
+    let is_there: Option<str> = try git(["-C", folder.clone(), "rev-parse", "--git-dir"], 30, false)
+    if is_there is .None {
+        fail Stop { why: "run this in the folder with the rules, which has to be in a Git repository" }
+    }
+    let files: Vec<(str, str)> = []
+    for name in git(["-C", folder.clone(), "-c", "core.quotePath=false", "ls-tree", "-r", "--name-only", version.clone(), "."], 30, false)?.lines() {
+        if name.ends_with(".mop") {
+            files.push(("$version:$name", git(["-C", folder.clone(), "show", "$version:./$name"], 30, false)?))
+        }
+    }
+    read_rules("$version:", files, shared)?
+}
+
+/// The definitions in `files`, which are names with their text and start with `folder`.
+priv fn read_rules(folder: str, files: Vec<(str, str)>, shared: Vec<Definition>) -> Program fails { Stop } {
+    let all: Vec<Definition> = []
+    for (file, text) in files {
+        let found = try {
+            parse_definitions(text)?
+        } catch {
+            Problem { line, why } => fail Stop { why: "$file:$line: $why" }
+        }
+        for i in 0..found.len() {
+            let name = std.text.strip_prefix(file, folder) ?? file
+            found[i].file = (std.text.strip_prefix(name, "/") ?? name).clone()
+        }
+        keep_private(mut found, folder)
+        for d in found {
+            let mine = d.clone()
+            mine.place = "$file:${d.line}"
+            check_new(mine, all)?
+            check_new(mine, shared)?
+            all.push(move mine)
+        }
+    }
+    combine(shared, all)?
+}
+
+/// Gives private matchers a name that only their own file uses: `callback` becomes `callback in kotlin.mop of rules`.
+/// `source` is the folder or repository they're from.
+priv fn keep_private(mut all: Vec<Definition>, source: str) {
+    let names: Map<str, str> = Map.new()
+    for d in all {
+        if d.is_private {
+            names.insert("${d.file} ${d.name}", "${d.name} in ${d.file} of $source")
+        }
+    }
+    if names.is_empty() {
+        return
+    }
+    for i in 0..all.len() {
+        let file = all[i].file.clone()
+        if all[i].is_private {
+            all[i].name = names.lookup("$file ${all[i].name}") ?? ""
+        }
+        for v in 0..all[i].variants.len() {
+            let conditions = all[i].variants[v].conditions.clone()
+            rename(mut conditions, file, names)
+            all[i].variants[v].conditions = conditions
+        }
+    }
+}
+
+priv fn rename(mut conditions: Vec<Condition>, file: str, names: Map<str, str>) {
+    for i in 0..conditions.len() {
+        conditions[i] = match conditions[i].clone() {
+            .Test(a) => {
+                let next = a.clone()
+                if next.follows() {
+                    next.text = names.lookup("$file ${next.text}") ?? next.text.clone()
+                }
+                .Test(next)
+            }
+            .Use { matcher, args, texts, gives_text, line } => .Use { matcher: names.lookup("$file $matcher") ?? matcher.clone(), args, texts, gives_text, line }
+            .Not(inner) => {
+                let next = inner.clone()
+                rename(mut next, file, names)
+                .Not(next)
+            }
+            .Any(inner) => {
+                let next = inner.clone()
+                rename(mut next, file, names)
+                .Any(next)
+            }
+            .All(inner) => {
+                let next = inner.clone()
+                rename(mut next, file, names)
+                .All(next)
+            }
+            .AtLeast { count, variable, inside, line } => {
+                let next = inside.clone()
+                rename(mut next, file, names)
+                .AtLeast { count, variable, inside: next, line }
+            }
+        }
+    }
+}
+
+priv fn check_new(d: Definition, others: Vec<Definition>) fails { Stop } {
+    if !d.name.contains(".") {
+        fail Stop { why: "${d.place}: `${d.name}` needs a dot in its name, such as `team.${d.name}`; the ones without belong to mop" }
+    }
+    for x in others {
+        if x.name == d.name {
+            fail Stop { why: "${d.place}: `${plain(d.name)}` is already defined in ${x.place}" }
+        }
+    }
+}
+
+/// Everything a project's `sources` come to, and the Git repositories among them. A folder's rules
+/// can use those from the sources before it. When the newest shared rules don't fit the project's own,
+/// such as when both define the same name, it uses the last ones that did.
+pub fn load_sources(root: str, sources: Vec<str>, cache: str, force: bool) -> (Program, Vec<Library>) needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, TreeSitter } fails { Stop, std.sys.IoError, std.Malformed } {
+    let newest: Vec<Library> = []
+    for s in sources {
+        if !(std.sys.Fs.exists(std.path.join(root, s)) ?? false) {
+            if !s.contains(":") {
+                fail Stop { why: "there's no folder with rules at ${std.path.join(root, s)}", is_in_project: true }
+            }
+            newest.push(fetch_rules(s, cache, force)?)
+        }
+    }
+    let why = ""
+    let program = try {
+        put_together(root, sources, newest, "")?
+    } catch {
+        Stop { why: reason, .. } => {
+            why = reason.replace("$root/", "")
+            Program.empty()
+        }
+    }
+    if why.is_empty() {
+        // On its own, a repository was already tested when it was fetched.
+        if sources.len() > 1 {
+            for l in newest {
+                try {
+                    l.keep_for(root, cache)?
+                } catch {
+                    // It's only for later, and a sandbox may not allow it.
+                    std.sys.IoError { .. } => {}
+                }
+            }
+        }
+        return (program, newest)
+    }
+    let kept: Vec<Library> = []
+    for l in newest {
+        let .Some(k) = read_copy(kept_file(l.url, root, cache), l.url) else { fail Stop { why, is_in_project: true } }
+        if k.commit != l.commit {
+            k.problem = "commit ${short(l.commit)} doesn't fit this project's own rules: $why"
+        }
+        kept.push(move k)
+    }
+    let older = try {
+        put_together(root, sources, kept, "")?
+    } catch {
+        Stop { .. } => fail Stop { why, is_in_project: true }
+    }
+    (older, kept)
+}
+
+/// The rules of all `sources`. Those in the project's own folders are as they were at the Git version `at`, or as
+/// they are now without one.
+pub fn put_together(root: str, sources: Vec<str>, fetched: Vec<Library>, at: str) -> Program needs { std.sys.Fs, std.sys.Env, std.sys.Process, TreeSitter } fails { Stop } {
+    let program = Program.empty()
+    for s in sources {
+        let is_fetched = false
+        for l in fetched {
+            if l.url == s {
+                is_fetched = true
+                program = combine(program.authored(), l.program.authored())?
+            }
+        }
+        if !is_fetched {
+            let folder = std.path.join(root, s)
+            program = if at.is_empty() { compile(folder, program.authored())? } else { rules_at(folder, at, program.authored())? }
+        }
+    }
+    program
+}
+
+priv fn kept_file(url: str, root: str, cache: str) -> str {
+    std.path.join(std.path.join(std.path.join(cache, cache_name(url)), "used-by"), "${cache_name(root)}.mop")
+}
+
+/// Remembers these as the last ones that worked together with the project's own rules.
+priv fn Library.keep_for(l: Library, root: str, cache: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let file = kept_file(l.url, root, cache)
+    if read_copy(file, l.url) is .Some(k) && k.commit == l.commit {
+        return
+    }
+    std.sys.Fs.make_dir_all(std.path.join(std.path.join(cache, cache_name(l.url)), "used-by"))?
+    std.sys.Fs.write_atomic(file, std.bytes.of_str(copy_text(l.commit, l.program.authored())))?
+}
+
+/// All definitions in one text. Above each is the file it's from, for the private ones.
+priv fn copy_text(commit: str, definitions: Vec<Definition>) -> str {
+    let text = "# $commit\n"
+    for d in definitions {
+        text.push("\n$FROM_FILE${d.file}\n${d.text}\n")
+    }
+    text
+}
+
+/// One program from definitions that were read separately.
+pub fn combine(first: Vec<Definition>, second: Vec<Definition>) -> Program fails { Stop } {
+    let all = first.clone()
+    for d in second {
+        check_new(d, first)?
+        all.push(d.clone())
+    }
+    link(move all)?
+}
+
+/// `file:line` for a line of a definition, or just its name when it isn't from a file.
+pub fn at_line(name: str, place: str, line: u64) -> str {
+    let colon = std.text.rfind(place, ":") ?? 0
+    let is_file = colon > 0 && (std.num.parse_u64(place[colon + 1..]) ?? 0) > 0
+    if is_file { "${place[..colon]}:$line" } else { name.clone() }
+}
+
+/// What mop knows without any rules.
+pub fn only_own_words() -> Program fails { Stop } {
+    link([])?
+}
+
+priv fn link(move all: Vec<Definition>) -> Program fails { Stop } {
+    let places: Map<str, str> = Map.new()
+    for d in all {
+        places.insert(d.name.clone(), d.place.clone())
+    }
+    try {
+        Program.link(move all)?
+    } catch {
+        BadDefinition { name, problem } => fail Stop { why: "${at_line(name, places.lookup(name) ?? "", problem.line)}: ${problem.why}" }
+    }
+}
+
+/// What's wrong with each example that misbehaves, from definition `from` on.
+priv fn Program.failing_examples(mut p: Program, from: u64) -> Vec<str> needs { TreeSitter } {
+    let g = Grammars.load()
+    let out: Vec<str> = []
+    for i in from..p.authored().len() {
+        for r in p.try_examples(g, i) {
+            if !r.why.is_empty() {
+                let kind = if r.example.bad { "bad" } else { "good" }
+                out.push("${p.definitions[i].name}: $kind ${r.example.lang.name()} example: ${r.why}\n${r.example.code}")
+            }
+        }
+    }
+    out
+}
+
+/// A folder name for a Git address: the repository's name, and a hash so that no two share one.
+/// It's short because Windows limits how long a path can be.
+pub fn cache_name(url: str) -> str {
+    let end = std.text.strip_suffix(url, ".git") ?? url
+    let name = ""
+    for i in 0..end.len() {
+        let c = end.byte(i)
+        if std.text.is_ascii_alnum(c) || c == '-' || c == '_' {
+            name.push(end[i..i + 1])
+        } else {
+            name = ""
+        }
+    }
+    let hash: Vec<u8> = []
+    for b in std.crypto.sha256(std.bytes.of_str(url).view_of()) {
+        hash.push(b)
+    }
+    "${name[..std.num.min(name.len(), 40)]}-${std.text.to_hex(hash)[..16]}"
+}
+
+/// The rules in a Git repository, through a tested copy in `cache`. Looks for newer ones when the
+/// last look was over an hour ago, or always with `force`. If those can't be fetched or don't work,
+/// the copy stays in use.
+pub fn fetch_rules(url: str, cache: str, force: bool) -> Library needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, TreeSitter } fails { Stop, std.sys.IoError, std.Malformed } {
+    let dir = std.path.join(cache, cache_name(url))
+    let file = std.path.join(dir, "rules.mop")
+    let copy = read_copy(file, url)
+    let problem = ""
+    try {
+        std.sys.Fs.make_dir_all(dir)?
+        if force || copy is .None || is_due(dir) {
+            look_for_newer(url, dir, force)?
+            copy = read_copy(file, url)
+        }
+        problem = std.sys.Fs.read_text(std.path.join(dir, "problem"))?
+    } catch {
+        // Agents often run in a sandbox that can only write to the project.
+        std.sys.IoError { .. } => problem = "can't write to $cache; run `mop update` outside the sandbox"
+        e => fail e
+    }
+    let .Some(library) = copy else { fail Stop { why: "can't get the rules from $url: $problem" } }
+    library.problem = problem
+    library
+}
+
+priv fn look_for_newer(url: str, dir: str, force: bool) needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, TreeSitter } fails { std.sys.IoError } {
+    std.sys.Fs.with_lock(std.path.join(dir, "lock"), .Exclusive) {
+        // Another check may have done it while this one waited.
+        if force || read_copy(std.path.join(dir, "rules.mop"), url) is .None || is_due(dir) {
+            let problem = try {
+                refresh(url, dir, force)?
+                ""
+            } catch {
+                Stop { why, .. } => why
+                e => fail e
+            }
+            std.sys.Fs.write_atomic(std.path.join(dir, "problem"), std.bytes.of_str(problem))?
+        }
+    }?
+}
+
+/// `problem` is written after every look, so its age says when that was.
+priv fn is_due(dir: str) -> bool needs { std.sys.Fs, std.sys.Clock } {
+    let looked = try {
+        std.sys.Fs.stat(std.path.join(dir, "problem"))?.modified.ns
+    } catch {
+        _ => return true
+    }
+    let age = std.sys.Clock.wall().ns - looked
+    age < 0 || age > REFRESH_NS
+}
+
+const FROM_FILE: str = "# from "
+
+/// The definitions in a copy of the rules from `url`.
+priv fn definitions_in(text: str, url: str) -> Vec<Definition> fails { Problem } {
+    let definitions = parse_definitions(text)?
+    let lines = [l.clone() for l in text.lines()]
+    for i in 0..definitions.len() {
+        definitions[i].place = url.clone()
+        // Lines count from 1, so this is the one above.
+        definitions[i].file = std.text.strip_prefix(lines[std.num.max(definitions[i].line, 2) - 2], FROM_FILE) ?? ""
+    }
+    keep_private(mut definitions, url)
+    definitions
+}
+
+/// The tested copy, unless there is none or this version of mop can't read it.
+priv fn read_copy(file: str, url: str) -> Option<Library> needs { std.sys.Fs } {
+    try {
+        let text = std.sys.Fs.read_text(file)?
+        let first = text[..text.find("\n")?].clone()
+        let definitions = definitions_in(text, url)?
+        .Some(Library { program: link(move definitions)?, url: url.clone(), commit: std.text.strip_prefix(first, "# ") ?? "" })
+    } catch {
+        _ => .None
+    }
+}
+
+priv fn refresh(url: str, dir: str, interactive: bool) needs { std.sys.Fs, std.sys.Env, std.sys.Process, TreeSitter } fails { Stop, std.sys.IoError } {
+    let found = git(["ls-remote", "--", url.clone(), "HEAD"], 15, interactive)?
+    let commit = found[..found.find("\t") ?? 0].clone()
+    if commit.is_empty() {
+        fail Stop { why: "the repository is empty" }
+    }
+    if read_copy(std.path.join(dir, "rules.mop"), url) is .Some(copy) && copy.commit == commit {
+        return
+    }
+    let draft = std.path.join(dir, "draft")
+    if std.sys.Fs.exists(draft)? {
+        std.sys.Fs.remove_tree(draft)?
+    }
+    let _ = git(["-c", "core.autocrlf=false", "clone", "--quiet", "--depth", "1", "--", url.clone(), draft.clone()], 120, interactive)?
+    let p = try {
+        compile(draft, [])?
+    } catch {
+        Stop { why } => fail Stop { why: "commit ${short(commit)} doesn't work here: ${why.replace("$draft/", "")}" }
+    }
+    std.sys.Fs.write_atomic(std.path.join(dir, "rules.mop"), std.bytes.of_str(copy_text(commit, p.authored())))?
+    std.sys.Fs.remove_tree(draft)?
+}
+
+pub fn short(commit: str) -> str {
+    commit[..std.num.min(commit.len(), 7)].clone()
+}
+
+/// In a Git hook, these would point Git at the project being checked.
+const PROJECT_VARIABLES: str = " GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_PREFIX GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES "
+
+/// Runs Git away from any project. Unless `interactive`, it fails instead of asking for a password.
+priv fn git(args: Vec<str>, seconds: u64, interactive: bool) -> str needs { std.sys.Env, std.sys.Process } fails { Stop } {
+    let env: Vec<str> = []
+    if !interactive {
+        env.push("GIT_TERMINAL_PROMPT=0")
+        env.push("SSH_ASKPASS=false")
+        env.push("SSH_ASKPASS_REQUIRE=force")
+    }
+    for (name, value) in std.sys.Env.vars() {
+        if !name.is_empty() && !PROJECT_VARIABLES.contains(" $name ") && !env.any({ e => e.starts_with("$name=") }) {
+            env.push("$name=$value")
+        }
+    }
+    let command = std.sys.command("git")
+    command.args = args.clone()
+    command.env = .Some(env)
+    command.timeout_ns = seconds * SECOND_NS
+    let done = try {
+        std.sys.run_bytes(command, 0)?
+    } catch {
+        e => fail Stop { why: "git couldn't run, or took over $seconds seconds (${std.text.show(e)})" }
+    }
+    if done.status != (.Code { code: 0 }) {
+        fail Stop { why: std.text.from_utf8_lossy(done.stderr).trim() }
+    }
+    std.text.from_utf8_lossy(done.stdout)
+}

@@ -1,0 +1,574 @@
+namespace mop
+
+/// "No entity" and "no node" in the index fields below.
+pub const NONE: u64 = 18446744073709551615
+
+// Terms: every word `is` knows has a number, kinds first.
+
+/// The number of a word in `KINDS` or `WORDS`, or `NONE`.
+pub fn term(word: str) -> u64 {
+    let kind = place_in(KINDS, word)
+    if kind != NONE {
+        return kind
+    }
+    let at = place_in(WORDS, word)
+    if at == NONE { NONE } else { KIND_COUNT + at }
+}
+
+/// How many words come before this one in a list with a space around each, or `NONE`.
+fn place_in(list: str, word: str) -> u64 {
+    let place: u64 = 0
+    let from: u64 = 1
+    for i in 1..list.len() {
+        if list.byte(i) == ' ' {
+            if list[from..i] == word {
+                return place
+            }
+            place += 1
+            from = i + 1
+        }
+    }
+    NONE
+}
+
+fn count_words(list: str) -> u64 {
+    let n: u64 = 0
+    for i in 1..list.len() {
+        if list.byte(i) == ' ' {
+            n += 1
+        }
+    }
+    n
+}
+
+pub const KIND_COUNT: u64 = count_words(KINDS)
+pub const CALL: u64 = term("call")
+pub const OPERATION: u64 = term("operation")
+pub const REFERENCE: u64 = term("reference")
+pub const FUNCTION: u64 = term("function")
+pub const PARAMETER: u64 = term("parameter")
+pub const PROPERTY: u64 = term("property")
+pub const EXTENSION: u64 = term("extension")
+pub const RECEIVER: u64 = term("receiver")
+pub const TYPE_DECLARATION: u64 = term("type-declaration")
+pub const CALLABLE: u64 = term("callable")
+pub const LAST: u64 = term("last")
+pub const LOCAL: u64 = term("local")
+const LAMBDA: u64 = term("lambda")
+pub const RESULT: u64 = term("result")
+const TEXT_MARKS: Marks = marks(" comment doc tag ")
+
+/// A set of terms.
+@derive(Copy, Eq)
+pub struct Marks {
+    low: u64
+    high: u64
+}
+
+pub const NO_MARKS: Marks = Marks { low: 0, high: 0 }
+
+pub fn Marks.with(m: Marks, t: u64) -> Marks {
+    let one: u64 = 1
+    if t < 64 { Marks { low: m.low | (one << t), high: m.high } } else { Marks { low: m.low, high: m.high | (one << (t - 64)) } }
+}
+
+pub fn Marks.has(m: Marks, t: u64) -> bool {
+    if t < 64 { (m.low >> t) & 1 == 1 } else if t < 128 { (m.high >> (t - 64)) & 1 == 1 } else { false }
+}
+
+/// The terms in a list with a space around each.
+fn marks(list: str) -> Marks {
+    let out = NO_MARKS
+    let from: u64 = 1
+    for i in 1..list.len() {
+        if list.byte(i) == ' ' {
+            out = out.with(term(list[from..i]))
+            from = i + 1
+        }
+    }
+    out
+}
+
+/// Kinds that are any class, interface and so on.
+pub const TYPES: str = " class interface object enum struct protocol actor "
+pub const TYPE_MARKS: Marks = marks(TYPES)
+const OWNER_MARKS: Marks = marks(" function macro extension class interface object enum struct protocol actor ")
+const BLOCK_MARKS: Marks = marks(" lambda branch body catch finally ")
+/// Kinds whose names are types.
+pub const TYPE_NAME_MARKS: Marks = marks(" type type-argument annotation supertype receiver input result ")
+
+/// One thing rules can talk about: a declaration, a call, a statement, or a part of one.
+pub struct Entity {
+    pub name: str
+    /// Its kind and everything else that `is` can say of it.
+    pub marks: Marks
+    kind: u32
+    at: u32
+    parent: u32
+    inside: u32
+    next: u32
+    from: u32
+    to: u32
+    link: u32
+    /// The call or operation this evaluates to, if there is one.
+    value: u32
+    /// Which of the file's sets of modifiers it has.
+    modifiers: u32
+}
+
+pub const SMALL_NONE: u32 = 4294967295
+
+/// Files are far smaller than 4 GB.
+pub fn small(n: u64) -> u32 {
+    if n >= 4294967295 { SMALL_NONE } else { n.to_u32() }
+}
+
+fn big(n: u32) -> u64 {
+    if n == SMALL_NONE { NONE } else { n.to_u64() }
+}
+
+/// The term of its kind.
+pub fn Entity.kind(e: Entity) -> u64 {
+    e.kind.to_u64()
+}
+
+/// Whether that's what it is, or one of the words for it.
+pub fn Entity.is(e: Entity, t: u64) -> bool {
+    e.marks.has(t)
+}
+
+/// Byte offset findings point at.
+pub fn Entity.at(e: Entity) -> u64 {
+    e.at.to_u64()
+}
+
+/// The closest call or declaration around it, or `NONE`.
+pub fn Entity.parent(e: Entity) -> u64 {
+    big(e.parent)
+}
+
+/// Like `parent`, but can also be a part of it, such as an argument or a lambda.
+pub fn Entity.inside(e: Entity) -> u64 {
+    big(e.inside)
+}
+
+/// One past the last entity nested in this one.
+pub fn Entity.next(e: Entity) -> u64 {
+    e.next.to_u64()
+}
+
+/// Where its code ends, if that's known, or 0.
+pub fn Entity.to(e: Entity) -> u64 {
+    e.to.to_u64()
+}
+
+/// What only some entities have.
+pub struct Links {
+    /// Calls and operations this evaluates to, when there are several.
+    pub values: Vec<u64>
+    /// Calls this one is chained onto: `Text(..)` for `padding` in `Text(..).padding()`.
+    pub modifies: Vec<u64>
+}
+
+/// Everything the rules see of one file.
+pub struct SourceFile {
+    pub path: str
+    pub lang: Lang
+    pub package: str
+    pub imports: Vec<Import>
+    pub entities: Vec<Entity>
+    links: Vec<Links>
+    modifiers: Vec<Vec<str>>
+    /// The imports that give something another name.
+    aliases: Vec<Import>
+    /// Only for Swift. A name is listed once for each declaration that mentions it.
+    pub mentions: Vec<Mention>
+    pub arms: Vec<Arm>
+    /// Snippets rarely show imports, so there an unresolved name may match by its last part.
+    pub snippet: bool
+    /// Where the parser lost track, if it did. Declarations near it may be missing.
+    pub error_at: Option<u64>
+    pub src: str
+    /// All entities, one kind after the other, and where each kind starts.
+    by_kind: Vec<u32>
+    starts: Vec<u32>
+}
+
+/// Where the entities of a kind are, for `at_place`.
+pub fn SourceFile.places(f: SourceFile, kind: u64) -> (u64, u64) {
+    (f.starts[kind].to_u64(), f.starts[kind + 1].to_u64())
+}
+
+pub fn SourceFile.at_place(f: SourceFile, place: u64) -> u64 {
+    f.by_kind[place].to_u64()
+}
+
+/// Whether this keyword is written before `e`, as in `private` or `var`.
+pub fn SourceFile.has_modifier(f: SourceFile, e: u64, word: str) -> bool {
+    let set = f.entities[e].modifiers
+    set != 0 && f.modifiers[set.to_u64()].contains(word)
+}
+
+/// Whether `e` evaluates to call or operation `c`.
+pub fn SourceFile.evaluates_to(f: SourceFile, e: u64, c: u64) -> bool {
+    let link = f.entities[e].link
+    big(f.entities[e].value) == c || (link != SMALL_NONE && f.links[link.to_u64()].values.contains(c))
+}
+
+/// Whether call `e` is chained onto call `c`.
+pub fn SourceFile.modifies(f: SourceFile, e: u64, c: u64) -> bool {
+    let link = f.entities[e].link
+    link != SMALL_NONE && f.links[link.to_u64()].modifies.contains(c)
+}
+
+/// What `e` evaluates to, if that's known.
+pub fn SourceFile.values_of(f: SourceFile, e: u64) -> Vec<u64> {
+    let one = f.entities[e]
+    if one.value != SMALL_NONE {
+        return [one.value.to_u64()]
+    }
+    if one.link == SMALL_NONE { [] } else { f.links[one.link.to_u64()].values.clone() }
+}
+
+/// Whether an entity between `from` and `to` uses `d`, or something of it: a parameter, a property or anything
+/// else with a name.
+pub fn SourceFile.uses(f: SourceFile, from: u64, to: u64, d: u64) -> bool {
+    let declared = f.entities[d]
+    let is_member = declared.is(PROPERTY) && declared.kind() == PARAMETER
+    let around = declared.parent()
+    if around != NONE && declared.kind() != PARAMETER && (TYPE_MARKS.has(f.entities[around].kind()) || f.entities[around].kind() == EXTENSION) {
+        is_member = true
+    }
+    for i in from..to {
+        let kind = f.entities[i].kind()
+        if (kind == CALL || kind == REFERENCE) && i != d {
+            // Only a member can be used on something else, as in `other.name`. In `other.block()`, `block` can also
+            // be a parameter with a receiver.
+            let names = names_of(f.entities[i].name)
+            for n in 0..names.len() {
+                if !is_member && n > 0 && !(kind == CALL && n + 1 == names.len()) {
+                    continue
+                }
+                // Swift's `_a` is what holds the `@State` called `a`.
+                if (names[n] == declared.name || (f.lang == .Swift && names[n] == "_${declared.name}")) && !(n == 0 && f.is_hidden(d, i)) {
+                    return true
+                }
+            }
+        }
+    }
+    false
+}
+
+/// Whether something else with the name of `d` is declared closer to `i`: a variable, or what a lambda takes.
+priv fn SourceFile.is_hidden(f: SourceFile, d: u64, i: u64) -> bool {
+    let name = f.entities[d].name.clone()
+    for j in d + 1..i {
+        let one = f.entities[j]
+        if one.kind() == PROPERTY && one.name == name && one.is(LOCAL) && one.next() <= i {
+            // It isn't visible in its own starting value.
+            let block = f.block_of(j)
+            if block != NONE && i < f.entities[block].next() {
+                return true
+            }
+        } else if f.lang == .Kotlin && one.kind() == LAMBDA && i < one.next() && f.lambda_takes(j, name) {
+            return true
+        }
+    }
+    false
+}
+
+/// Whether a Kotlin lambda takes something with this name, as in `{ name -> … }` or `{ (a, name) -> … }`.
+priv fn SourceFile.lambda_takes(f: SourceFile, lambda: u64, name: str) -> bool {
+    let is_taken = false
+    let from = NONE
+    for i in f.entities[lambda].at() + 1..f.src.len() {
+        let c = f.src.byte(i)
+        if std.text.is_ascii_alpha(c) || std.text.is_ascii_digit(c) || c == '_' || c >= 128 {
+            if from == NONE {
+                from = i
+            }
+            continue
+        }
+        if from != NONE && f.src[from..i] == name {
+            is_taken = true
+        }
+        from = NONE
+        if c == '-' {
+            return is_taken && i + 1 < f.src.len() && f.src.byte(i + 1) == '>'
+        }
+        if !(c is ' ' | '\n' | '\r' | '\t' | ',' | ':' | '(' | ')' | '<' | '>' | '?' | '.' | '*') {
+            return false
+        }
+    }
+    false
+}
+
+/// The names in `a.b.c`. The first is empty in `.c`, which is used on something else. Swift's `$a` is about `a`.
+pub fn names_of(written: str) -> Vec<str> {
+    [(if n.starts_with("$") { n[1..] } else { n[..] }).clone() for n in std.text.split(written, ".")]
+}
+
+/// Whether a part of this kind is directly in `e`.
+pub fn SourceFile.has_part(f: SourceFile, e: u64, kind: u64) -> bool {
+    for i in e + 1..f.entities[e].next() {
+        if f.entities[i].kind() == kind && f.entities[i].inside() == e {
+            return true
+        }
+    }
+    false
+}
+
+/// Whether code can be said to be in this: a function, type, macro or property. Local properties and
+/// parameters don't count, only what they're in.
+pub fn Entity.is_owner(e: Entity) -> bool {
+    OWNER_MARKS.has(e.kind()) || (e.kind() == PROPERTY && !e.is(LOCAL))
+}
+
+pub struct Import {
+    pub path: str
+    /// The name it binds; empty for a wildcard or a whole module.
+    pub name: str
+}
+
+/// One branch of an `if` or `when`, and the entities in it.
+@derive(Copy)
+pub struct Arm {
+    /// Byte offset of the `if` or `when`, which its branches share.
+    pub group: u64
+    pub index: u64
+    pub from: u64
+    /// One past the last entity.
+    pub to: u64
+    /// It ends in `return` or `throw`, so what comes after the `if` doesn't run.
+    pub leaves: bool
+}
+
+pub fn Arm.holds(a: Arm, e: u64) -> bool {
+    e >= a.from && e < a.to
+}
+
+/// A type's name somewhere in Swift code, other than where it's declared or extended.
+pub struct Mention {
+    pub name: str
+    /// The closest declaration it's in, or `NONE`.
+    pub owner: u64
+}
+
+/// Whether two entities can both be reached in one run, instead of being in different branches.
+pub fn SourceFile.can_both_run(f: SourceFile, a: u64, b: u64) -> bool {
+    for one in f.arms {
+        if one.holds(a) == one.holds(b) {
+            continue
+        }
+        let outside = if one.holds(a) { b } else { a }
+        if one.leaves && outside >= one.to {
+            return false
+        }
+        for other in f.arms {
+            if other.group == one.group && other.index != one.index && other.holds(outside) {
+                return false
+            }
+        }
+    }
+    true
+}
+
+/// Whether call `c` is `name()` or `name.invoke()` for the parameter or property `d`, and not for
+/// one with the same name that is declared closer to the call.
+pub fn SourceFile.invokes(f: SourceFile, c: u64, d: u64) -> bool {
+    let name = f.entities[d].name.clone()
+    let called = f.entities[c].name.clone()
+    if f.entities[c].kind() != CALL || (called != name && called != "$name.invoke") {
+        return false
+    }
+    let closest = NONE
+    for i in 0..c {
+        let e = f.entities[i]
+        // A property isn't visible in its own initializer.
+        if e.name == name && (e.kind() == PARAMETER || (e.kind() == PROPERTY && e.next() <= c))
+            && (e.parent() == NONE || c < f.entities[e.parent()].next()) {
+            closest = i
+        }
+    }
+    closest == d
+}
+
+/// The closest thing around `e` that has statements in it: a function, type, lambda, branch or the like.
+pub fn SourceFile.block_of(f: SourceFile, e: u64) -> u64 {
+    let i = e
+    while i > 0 {
+        i -= 1
+        let one = f.entities[i]
+        if one.next() > e && (one.is_owner() || BLOCK_MARKS.has(one.kind())) {
+            return i
+        }
+    }
+    NONE
+}
+
+/// Code as it's written: an argument's or default's value, or a name with what's before it.
+pub fn SourceFile.written(f: SourceFile, e: u64) -> str {
+    let one = f.entities[e]
+    if TEXT_MARKS.has(one.kind()) {
+        comment_text(f.src[one.from.to_u64()..one.to.to_u64()].clone())
+    } else if one.to > 0 {
+        f.src[one.from.to_u64()..one.to.to_u64()].trim()
+    } else if one.kind() == RESULT {
+        // It's left out, as in `fun a() { }`.
+        ""
+    } else {
+        one.name.trim()
+    }
+}
+
+/// Everything from entity `at` outwards that code in it belongs to, closest first.
+pub fn SourceFile.owners(f: SourceFile, at: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let at = at
+    while at != NONE {
+        if f.entities[at].is_owner() {
+            out.push(at)
+        }
+        at = f.entities[at].parent()
+    }
+    out
+}
+
+pub fn last_segment(name: str) -> str {
+    let after = try { std.text.rfind(name, ".")? + 1 } catch { NotFound { .. } => 0 }
+    name[after..].clone()
+}
+
+/// What every Kotlin file can use without an import.
+const IMPLICIT_IMPORTS: str = " kotlin kotlin.annotation kotlin.collections kotlin.comparisons kotlin.io kotlin.ranges kotlin.sequences kotlin.text kotlin.jvm java.lang "
+
+/// Whether `whole` is `a` followed by `b`.
+fn is_joined(a: str, b: str, whole: str) -> bool {
+    whole.len() == a.len() + b.len() && whole.starts_with(a) && whole.ends_with(b)
+}
+
+/// Whether `whole` is `around.name`.
+fn is_member(around: str, name: str, whole: str) -> bool {
+    whole.len() == around.len() + 1 + name.len() && whole.byte(around.len()) == '.' && whole.starts_with(around) && whole.ends_with(name)
+}
+
+/// Whether `written`, as it appears in this file, names `wanted`.
+/// A `wanted` without a dot matches any type or function with that name.
+pub fn SourceFile.names(f: SourceFile, written: str, wanted: str) -> bool {
+    if written.is_empty() {
+        return false
+    }
+    if !wanted.contains(".") {
+        return written == wanted || (written.ends_with(wanted) && written.byte(written.len() - wanted.len() - 1) == '.')
+    }
+    if written == wanted {
+        return true
+    }
+    let dot = written.find(".") ?? written.len()
+    let head: view str = written[..dot]
+    let rest: view str = written[dot..]
+    for i in f.imports {
+        if i.name == head {
+            return is_joined(i.path, rest, wanted)
+        }
+    }
+    for i in f.imports {
+        if i.name.is_empty() && is_member(i.path, written, wanted) {
+            return true
+        }
+    }
+    if !f.package.is_empty() && is_member(f.package, written, wanted) {
+        return true
+    }
+    if f.lang == .Kotlin && IMPLICIT_IMPORTS.contains(" ${wanted[..std.text.rfind(wanted, ".") ?? 0]} ") && wanted.ends_with(".$written") {
+        return true
+    }
+    f.snippet && wanted.ends_with(".$written")
+}
+
+/// The last part of a name as it's declared, when an import gave it another one here.
+pub fn SourceFile.declared_name(f: SourceFile, written: str) -> str {
+    let last = last_segment(written)
+    for i in f.aliases {
+        if i.name == last {
+            return last_segment(i.path)
+        }
+    }
+    last
+}
+
+/// Whether the file imports `prefix` or anything below it.
+pub fn SourceFile.has_import(f: SourceFile, prefix: str) -> bool {
+    if f.snippet {
+        return true
+    }
+    for i in f.imports {
+        if i.path == prefix || i.path.starts_with("$prefix.") {
+            return true
+        }
+    }
+    false
+}
+
+/// A stable name for an entity: its path of enclosing names, plus `#n` when that repeats.
+pub fn SourceFile.anchor(f: SourceFile, e: u64) -> str {
+    let path = f.name_path(e)
+    let nth: u64 = 1
+    // Parts and references share names with what they're in, so they're only counted among themselves.
+    let is_apart = f.entities[e].is_counted_apart()
+    for i in 0..e {
+        if (is_apart || f.entities[i].is_counted_apart()) && f.entities[i].kind() != f.entities[e].kind() {
+            continue
+        }
+        if f.entities[i].name == f.entities[e].name && f.name_path(i) == path {
+            nth += 1
+        }
+    }
+    if nth == 1 { path } else { "$path#$nth" }
+}
+
+fn Entity.is_counted_apart(e: Entity) -> bool {
+    e.kind() == REFERENCE || PART_MARKS.has(e.kind())
+}
+
+/// What an entity is called in an ignore, on one line. What has no name goes by its kind, such as `comment`.
+priv fn Entity.label(e: Entity) -> str {
+    let words = std.text.split_whitespace(e.name)
+    if words.is_empty() { std.text.split_whitespace(KINDS)[e.kind()].clone() } else { std.text.join(words, " ") }
+}
+
+priv fn SourceFile.name_path(f: SourceFile, e: u64) -> str {
+    let out = f.entities[e].label()
+    let at = f.entities[e].parent()
+    while at != NONE {
+        out = "${f.entities[at].label()}.$out"
+        at = f.entities[at].parent()
+    }
+    out
+}
+
+/// One-based line and column of a byte offset.
+pub fn position(src: str, at: u64) -> (u64, u64) {
+    let line: u64 = 1
+    let start: u64 = 0
+    for i in 0..at {
+        if src.byte(i) == '\n' {
+            line += 1
+            start = i + 1
+        }
+    }
+    (line, at - start + 1)
+}
+
+/// The line of code at byte `at`, without the space around it.
+pub fn line_of(src: str, at: u64) -> str {
+    let from = at
+    while from > 0 && src.byte(from - 1) != '\n' {
+        from -= 1
+    }
+    let to = at
+    while to < src.len() && src.byte(to) != '\n' {
+        to += 1
+    }
+    src[from..to].trim()
+}

@@ -1,0 +1,82 @@
+namespace mop
+
+priv fn matcher(head: str, conditions: str) -> str {
+    "$head {\n  reason \"r\"\n  when kotlin {\n$conditions\n  }\n}\n"
+}
+
+/// Reads files that are each written as one text, called `0.mop`, `1.mop` and so on.
+priv fn read(texts: Vec<str>) -> Program fails { Stop } {
+    read_rules("team", [("team/$i.mop", texts[i].clone()) for i in 0..texts.len()], [])?
+}
+
+test "private matchers belong to their file" {
+    // The same name says something else in each, and wins over mop's own `typed` and `named`.
+    for name in ["later", "typed", "named"] {
+        let p = read([
+            "${matcher("private matcher $name(Code)", "Code calls \"post\"")}${matcher("matcher team.first(Code)", "$name(Code)")}"
+            "${matcher("private matcher $name(Code)", "Code calls \"thread\"")}${matcher("matcher team.second(Code)", "not { $name(Code) }\nCode is call")}"
+        ])?
+        let first = p.find("team.first") ?? 0
+        let second = p.find("team.second") ?? 0
+        assert p.dependencies(p.definitions[first]) == ["$name in 0.mop of team"]
+        assert p.dependencies(p.definitions[second]) == ["$name in 1.mop of team"]
+    }
+}
+
+test "what a private matcher can't be" {
+    let one = matcher("private matcher later(Code)", "Code is call")
+    let cases: Vec<(Vec<str>, str)> = [
+        ([one.clone(), matcher("matcher team.a(Code)", "later(Code)")], "`later` is private to 0.mop")
+        (["$one$one"], "`later` is already defined in")
+        (["$one${matcher("matcher team.a(Code)", "later(Code, \"a\")")}"], "`later` is used like this: later(Code)")
+        ([matcher("private matcher team.later(Code)", "Code is call")], "has no dot in its name, such as `private matcher later`")
+        ([matcher("private matcher any(Code)", "Code is call")], "already means something")
+        ([matcher("matcher later(Code)", "Code is call")], "needs a dot in its name")
+        (["private rule team.a {\n}\n"], "only a matcher can be `private`")
+    ]
+    for (files, expected) in cases {
+        let why = try {
+            let _ = read(files)?
+            "nothing"
+        } catch {
+            Stop { why, .. } => why
+        }
+        assert why.contains(expected)
+    }
+}
+
+test "matchers that say the same" {
+    let one = matcher("private matcher later(Code)", "any {\nCode calls \"post\"\nCode calls \"thread\"\n}")
+    let other_words = matcher("private matcher delayed(Call)", "any {\nCall calls \"thread\"\nCall calls \"post\"\n}")
+    let through_another = "${matcher("private matcher inner(Block)", "Block calls \"post\"")}${matcher("private matcher outer(Code)", "Code contains call Call\ninner(Call)")}"
+    let through_a_different_one = "${matcher("private matcher inner(Block)", "Block calls \"thread\"")}${matcher("private matcher outer(Code)", "Code contains call Call\ninner(Call)")}"
+    let shared = matcher("matcher team.later(Thing)", "any {\nThing calls \"post\"\nThing calls \"thread\"\n}")
+    let regex = matcher("private matcher later(Code)", "any {\nCode calls /post/\nCode calls \"thread\"\n}")
+    let cases: Vec<(Vec<str>, Vec<str>)> = [
+        ([one.clone(), other_words.clone()], [])
+        ([one.clone(), other_words.clone(), regex.clone()], [])
+        ([one.clone(), other_words.clone(), one.clone()], ["team/0.mop:1, team/1.mop:1, team/2.mop:1: these 3 private matchers say the same; make one of them shared, with a name such as `team.later`"])
+        ([other_words.clone(), shared.clone()], ["team/0.mop:1: `delayed` says the same as `team.later`; use that one"])
+        // Both `inner` and `outer`, or neither.
+        ([through_another.clone(), through_another.clone(), through_another.clone()], ["inner", "outer"])
+        ([through_another.clone(), through_another.clone(), through_a_different_one.clone()], [])
+    ]
+    for (files, expected) in cases {
+        let p = read(files)?
+        let found = p.repeats(p.authored())
+        assert found.len() == expected.len()
+        for i in 0..found.len() {
+            assert found[i].contains(expected[i])
+        }
+        assert p.repeats([]).is_empty()
+    }
+}
+
+test "private matchers survive the copy of shared rules" {
+    let p = read(["${matcher("private matcher later(Code)", "Code calls \"post\"")}${matcher("matcher team.first(Code)", "later(Code)")}", "${matcher("private matcher later(Code)", "Code calls \"thread\"")}${matcher("matcher team.second(Code)", "later(Code)")}"])?
+    let copy = definitions_in(copy_text("abc", p.authored()), "address")?
+    assert [d.name.clone() for d in copy] == ["later in 0.mop of address", "team.first", "later in 1.mop of address", "team.second"]
+    assert copy[3].uses() == ["later in 1.mop of address"]
+    // Saving it again gives the same text.
+    assert copy_text("abc", copy) == copy_text("abc", p.authored())
+}

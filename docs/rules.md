@@ -1,0 +1,421 @@
+# Writing rules
+
+A **matcher** describes a pattern and gives it a name. A **rule** combines matchers and conditions, and
+says what to report.
+
+Words that start with a capital letter, like `Fun` and `Modifier` below, are names you pick for a piece of
+code. Nothing about them is built in: `mop` looks for code that makes every line true, so `Fun` is a
+composable function only because a condition says so. A condition starts with such a name, followed by a verb:
+in `Fun has parameter Modifier`, `has` is the verb, and `Modifier` becomes the name of that parameter. Within
+one rule, the same name is the same piece of code on every line. Names and keywords from the code itself are
+always in quotes or a `/regex/`.
+
+```
+matcher compose.modifier-parameter(Fun, Modifier) {
+  reason "Callers style an element through its Modifier parameter."
+
+  when kotlin {
+    Fun has parameter Modifier
+    Modifier typed "androidx.compose.ui.Modifier"
+  }
+}
+
+rule compose.element-takes-modifier {
+  filed 2026-12-24
+  reason "Without it, callers have to wrap the element to position or style it."
+
+  when {
+    compose.unit-composable(Fun)
+    not compose.modifier-parameter(Fun, Modifier)
+  }
+  warning at Fun "`{Fun}` emits UI but has no modifier parameter"
+
+  kotlin {
+    bad """
+      @Composable
+      fun FancyButton(text: String) { Text(text) }
+    """
+  }
+}
+```
+
+## What code is made of
+
+`mop facts FILE` lists everything rules can see in a file. There are two kinds of things:
+
+- **Declarations and calls**, such as `function`, `class`, `struct`, `property`, `parameter`, `call` or `try`.
+- **Parts** of those:
+
+| Part | Of |
+|---|---|
+| `argument` | a call. Its name is its label, if it has one |
+| `lambda` | a call, an argument, or other code |
+| `receiver` | a call or reference, such as `scope` in `scope.launch { }`, or an extension |
+| `type` | a parameter, property, `catch`, `is` or `as` |
+| `input`, `result` | a function type. A function also has a `result` |
+| `type-argument` | a type or call, such as `Text` in `List<Text>` or `load<Text>()` |
+| `type-parameter` | a declaration, such as `T` in `class Box<T>` |
+| `default` | a parameter or property |
+| `annotation`, `supertype` | a declaration. Types have annotations too |
+| `doc` | a declaration |
+
+These verbs say how things are related:
+
+- `has`: it's one of its parts or members. `Fun has parameter Slot`, `Call has argument Click`,
+  `Click has lambda Block`, `Class has function Fun`
+- `contains`: it's anywhere inside it. Use this for code: `Block contains call Save`.
+- `contains-directly`: it's inside it, but not in a lambda, branch or other block in there.
+- `encloses`: the closest call or declaration around it, through arguments and lambdas. In
+  `Button(onClick = { save() })`, `Button encloses call Save`, but `Button` doesn't directly have it.
+
+This finds an icon without a description:
+
+```
+Icon calls "Icon"
+Icon has argument Description
+Description named "contentDescription"
+Description is null
+```
+
+## Statements
+
+`if`, `when`, `switch`, `guard`, `loop`, `return`, `throw`, `break`, `continue` and `assignment` are things too.
+Most have parts of their own:
+
+| Part | Of |
+|---|---|
+| `condition` | `if`, `guard`, `when`, `switch`, a `while` loop, a Swift `for … where` or `catch` |
+| `branch` | `if`, `when`, `switch`. The last one can be `else`. A `guard` only has an `else` |
+| `subject` | what a `when` or `switch` looks at, or what a `for` loop goes through |
+| `body` | a loop, a Kotlin `try` or a Swift `do` |
+| `catch`, `finally` | a Kotlin `try`. A Swift `do` has `catch` |
+| `value` | `return`, `throw` and `assignment` |
+| `target` | what an `assignment` changes. `a++` and `a += 1` are assignments too |
+
+An `else if` isn't an `if` of its own. It adds a condition and a branch to the first one, so
+`at-least 4 Branch { Choice has branch Branch }` finds long chains. A loop is named after its keyword, as in
+`Loop named "for"`.
+
+In Swift, `try` and `await` are the words in front of code. `try!` is `forced` and `try?` is `optional`.
+
+An assignment is named after what it changes: `Change named "text"` finds `view.text = "a"`.
+
+These words help with statements:
+
+- `empty`: there's no code in it.
+- `leaving`: a branch or body that ends with `return`, `throw`, `break` or `continue`.
+- `alone`: the only statement in its block, such as a call or an `if`.
+- `unused`: a call or `if` whose result nothing uses. In Swift this is only known in functions that return
+  nothing, because a result builder like SwiftUI's uses results that look unused.
+
+This finds loops that only do something under a condition, which could be a `where` instead:
+
+```
+Loop named "for"
+Loop has body Body
+Body contains-directly if Inner
+Inner is alone
+```
+
+This finds local variables that never change, so they could be `val`:
+
+```
+Fun contains-directly property Variable
+Variable is "var"
+Variable has-default
+not {
+  Fun contains assignment Change
+  Change named Variable
+}
+```
+
+Statements don't change what the code in them belongs to: in `Button(onClick = { if (ok) save() })`,
+`Button encloses call Save` is still true.
+
+## Operators
+
+Everything with an operator is an `operation`, named after it: `"=="`, `"&&"`, `"?:"`, `"!"`, `"!!"`, `"as?"`, `"is"`, or an
+infix function such as `"until"`. What it works on are its operands, which can be `left` or `right`:
+
+```
+Check is operation
+Check named "=="
+Check has operand Size
+Size written /\.size$/
+Check has operand Zero
+Zero written "0"
+```
+
+That finds both `a.size == 0` and `0 == a.size`. Add `Size is left` when the side matters. To compare the two sides, write
+`First written Second`.
+
+- `evaluates-to` says that all of an operand, condition, argument or value is one call or operation. In
+  `if (a.find { b } != null)`, `Side evaluates-to Call` finds `find`, and in `!(a == b)` it finds the `==`.
+- `is` and `as` have one operand and a `type`: `Cast has type Target`.
+- `forced` is what can crash: `a!!`, and Swift's `a!`, `as!` and `try!`. `as?` and `try?` are `optional`.
+- `a && b && c` is `(a && b) && c`, as in the languages themselves. `-1` is a number, not an operation.
+- Changing something is an `assignment`, also with `+=` or `++`.
+- Swift's `a ? b : c` is a `ternary`, with a `condition` and two branches.
+
+## Names
+
+A name that's used without calling it is a `reference`, together with the names before it. In
+`if (Build.VERSION.SDK_INT > 30)` that's one reference: it's `named "SDK_INT"`, and `written "Build.VERSION.SDK_INT"`.
+In `a.b.c()`, the call is `c` and `a.b` is a reference.
+
+What comes after a call, `?.`, `!!` or `[ ]` starts a new one. Its `receiver` says what it's used on, so this finds
+`list.filter { it.isNew }.size`:
+
+```
+Count is reference
+Count named "size"
+Count has receiver List
+List evaluates-to Filter
+Filter named "filter"
+```
+
+`uses` asks whether some code uses a parameter, variable or property, in any way. This finds parameters that nothing uses:
+
+```
+Fun has parameter Param
+not Fun uses Param
+```
+
+- In `Text(title = "a")`, `title` is a label, so it doesn't use a parameter called `title`.
+- Something private can be used anywhere in its file, also in an extension of its type: `not file uses State`.
+- `uses` also takes a name: `Content uses /^(maxWidth|maxHeight)$/`.
+- Types aren't references. For those there are `typed`, `extends` and similar words.
+- Kotlin's `::save` is a reference that is `callable`.
+
+## Modifiers
+
+Keywords before a declaration are in quotes, as they're written in the code:
+
+```
+Fun is "suspend"
+not Property is "private"
+Property is "private(set)"
+```
+
+- They're only what the code says. A Kotlin function without a modifier is public, but it isn't `"public"`.
+- `val`, `var` and `let` are included. For Kotlin's `private set`, use `State is "private set"`.
+- In Swift that also goes for `"async"` and `"throws"`, and for a parameter's `"inout"` or `"..."`.
+- Words without quotes are mop's own, such as `Property is local` or `Type is nullable`.
+- `mop verbs` lists the modifiers mop knows, but others work too.
+
+## Types
+
+A `type` is `named` without its type arguments, and `written` as it is in the code. `Param typed "List"` finds
+both `List<String>` and `List<Int>?`. This finds a list of things that can be null:
+
+```
+Param has type Type
+Type named "List"
+Type has type-argument Item
+Item is nullable
+```
+
+- Every function type is named `"function"`. It has an `input` for each parameter, a `result`, and in Kotlin
+  maybe a `receiver`, as in `RowScope.() -> Unit`.
+- Swift's `[Int]` is named `"Array"`, `[String: Int]` is `"Dictionary"`, `()` is `"Void"` and `(Int, Int)` is `"tuple"`. To
+  find only one way of writing it, use `written`: `Type written /^Array</`.
+- `some View` and `any View` are both named `"View"`, and are `"some"` and `"any"`. Swift's `View!` is `forced`.
+- A function that doesn't say what it returns still has a `result` named `"Unit"` or `"Void"`, but that isn't
+  `written` as anything.
+- A `type-parameter` has a `type` for each thing it has to be: `T` in `<T : Shape>` has the type `Shape`.
+- Rules only see types that are written down, so `val names = load()` has none.
+
+## Comments
+
+A `comment` can be anywhere in code. What kind it is goes in quotes, and `written` is what it says, without the
+`//` or `*`:
+
+```
+Note is comment
+Note is "//"
+Note written /^TODO\b/
+```
+
+- Lines of `//` right below each other, with the same indentation, are one comment.
+- A block with only a comment is still `empty`. `not Body contains comment Note` finds those without one.
+
+Documentation isn't a `comment` but a `doc`, which is part of what it documents. Entries such as `@param size` or
+`- Parameter size:` are its `tag`s, and a tag's `subject` is the name it's about. This finds documentation for parameters
+that are gone:
+
+```
+Fun has doc Doc
+Doc has tag Tag
+Tag named "param"
+Tag has subject Name
+not {
+  Fun has parameter Param
+  Param named Name
+}
+```
+
+- In Swift, tags are named `"Parameter"`, `"Returns"` and `"Throws"`. Items below `- Parameters:` count as `"Parameter"`.
+- A tag is `empty` when it says nothing after the name.
+- A `/** */` or `///` that documents nothing is a `comment`. That includes Kotlin's when it comes after an
+  annotation.
+
+## Conditions
+
+- `mop verbs` lists the verbs and the words they know. `any { }` and `all { }` combine conditions.
+- Blocks inside of blocks are hard to read. Before one goes three deep, move the inner part into a matcher with a name
+  that says what it means. It can be [private](#private-matchers).
+- `when swift { }` and `when kotlin { }` refuse words the language doesn't have, such as `when` in Swift. `mop verbs`
+  shows which those are.
+- `named` is a thing's own name: `named "launch"` finds `scope.launch { }` too. `written` compares how it's
+  written: `Wait written "it.await"`. Without quotes, `named` compares two names: `Type named Fun`, or
+  `file named Type`.
+- An argument or default can be `null` (also `nil`), `string`, `number` or `boolean`, when that's all it is:
+  `x ?: null` isn't `null`. For anything else, use `written`, as in `Color written /^0x/`. A lambda or function is
+  `empty` when it has no code in it. Comments don't count.
+- `calls` is for calls: `Blocking calls "runBlocking"`. A name with its package, such as
+  `Waiting calls "kotlin.coroutines.suspendCoroutine"`, only matches that one.
+- `First calls Slot` finds calls of a parameter or property, such as `content()`.
+- `calls` also takes a matcher: `Inner calls compose.drawing` is true when `Inner` calls something in
+  the project that `compose.drawing` finds, in any file. A matcher can use itself this way, which is how
+  `compose.drawing` finds composables that put something on screen, however many calls down.
+- `used-in` and `used-outside` look the other way, from a Kotlin function or Swift type to what uses it.
+  `Fun used-in compose.composable` is true when a composable anywhere in the project calls `Fun` or refers to
+  it as `::Fun`, and `used-outside` when something else does. For a Swift type every mention counts, such as
+  `Card()`, `Card.self` or `Host<Card>`, and code in an extension belongs to the type it extends. They only
+  compare names, so functions or types that share one share their uses. With `--changed`, rules that ask this
+  also report code that didn't change itself, when the change removed a use.
+- Swift macros are `macro`, named without the `#`: `Code is macro` and `Code named "Preview"` find `#Preview { }`.
+- Names with dots are resolved through the file's imports, so androidx's `Modifier` and another
+  library's are different.
+
+## What isn't there
+
+`not` means that nothing fits. Conditions that belong together go in one block:
+
+```
+# A test without any assert
+not {
+  Test contains call Assert
+  Assert calls /^assert/
+}
+```
+
+On separate lines they'd mean something else: `Test contains call Any` and then `not Any calls /^assert/` finds
+tests with *some* call that isn't an assert, which is nearly all of them. A name that's first used inside `not` can't
+be used outside it.
+
+`at-least` counts, and what it counts can't be used outside it either:
+
+```
+at-least 7 Param {
+  Fun has parameter Param
+  not Param has-default
+}
+```
+
+## Your own words
+
+A matcher can take texts, regexes and kinds as well as code. Those parameters start with a small letter:
+
+```
+matcher team.launches-in(Call, name) {
+  reason "The lambda given as this argument starts a coroutine."
+
+  when kotlin {
+    Call has argument Argument
+    Argument named name
+    Argument has lambda Block
+    Block contains call Launch
+    Launch calls "launch"
+  }
+}
+```
+
+Any matcher whose first parameter is code can be used like a verb: `Button team.launches-in "onClick"` is the same as
+`team.launches-in(Button, "onClick")`. Many of mop's own words are made this way, such as `typed`, `annotated` and
+`returns`, and `mop show typed` prints how. Names without a dot belong to mop, so that new words never clash with yours.
+
+### Private matchers
+
+A long condition is easier to read when its parts have names. When only one file needs such a part, make it private.
+Its name then has no dot, and nothing outside the file can use it:
+
+```
+private matcher callback(Callback) {
+  reason "Something whose code runs later, on its own."
+
+  when kotlin {
+    any {
+      Callback is object
+      Callback calls /(Listener|Callback)$/
+    }
+  }
+}
+
+matcher team.outside-callbacks(Outer, Call) {
+  reason "A call that isn't in a callback."
+
+  when kotlin {
+    Outer contains call Call
+    not {
+      Outer contains call Callback
+      callback(Callback)
+      Callback contains call Call
+    }
+  }
+}
+```
+
+- Two files can use the same private name for different things. In its own file it wins over a word from mop with
+  that name, so a newer mop can't change what it means.
+- `mop list` leaves them out, and `mop show` prints them below what uses them.
+- When three files write the same private matcher, `mop test` suggests sharing one of them. It also says when a
+  shared matcher already says the same. Those are only notes. They ignore the names of variables and the order of
+  conditions, but not other differences, such as another regex for the same names.
+- To share one, remove `private` and give it a name with a dot.
+
+## Files and names
+
+- There are no imports. Every `.mop` file under a rules folder is read together, so any of them can use
+  any matcher by its name, unless it's private, and names have to be unique. A project's rules can use the shared matchers too.
+- A matcher can have one `when` block per language, like expect/actual. `ui.element` in
+  `rules/matchers/ui.mop` is a composable in Kotlin and a `View` struct in Swift, and rules that use it
+  cover both.
+
+## What a rule needs
+
+- Every rule needs at least one `bad` example, and can have `good` ones, grouped in a `kotlin { }` or
+  `swift { }` block. `mop test` runs the rule on each: it has to report every bad one and none of the
+  good ones. For rules that look at `file path`, put a path before the code:
+  `bad "items/domain/Item.kt" """`.
+- Examples are there to teach the idea, and agents copy them. Keep each one to the point, and leave out special cases.
+  When the code doesn't show why it's good, say so in a comment in it. `mop test` mentions good examples that another
+  rule reports. That's only a note, because an example isn't a whole file.
+- `mop test` also refuses conditions that can never be true, such as a function that has an `argument`, and says why.
+- In each block, all `bad` examples come first, then the `good` ones. `mop test` checks that too.
+- A rule's `filed` is when it was added, and `source` can link to where it comes from. `author` can name the
+  person to ask when it doesn't make sense, which helps in a team.
+- Matchers only need a `reason`, saying what they find.
+- `optional` keeps a rule off until a project turns it on with `use`. A shared rule should be on only when it needs
+  nothing but the language and its UI toolkit, and either prevents a real problem or follows advice most people accept.
+- `needs app` keeps a rule out of projects whose config says `library`.
+- `needs kotlin "2.4"` keeps a rule out of projects that use an older version. It knows `kotlin`, `swift`
+  and `ios`, which is the oldest iOS the app supports.
+
+## Trying a change
+
+[`mop find`](finding.md) shows what some conditions find in a project, before there's a rule.
+
+To try shared rules before merging them, use `mop check PATH --rules FOLDER`. While changing rules,
+`mop compare main PATH` shows what that adds and removes in a project, compared with `main`.
+In a project, `mop compare main .` does the same for its own rules.
+
+## Requiring an author
+
+A team that wants a name on each of its rules adds `require author` to the `.mop/config` of the repository they
+are in. `mop test` then fails for a rule that has none. Projects that use the rules aren't affected:
+
+```
+rules .
+require author
+```

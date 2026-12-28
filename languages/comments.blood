@@ -1,0 +1,424 @@
+namespace mop
+
+// Comments aren't in what the parsers read, so they're collected first. Those that document a declaration become
+// part of it, and the others are put between the entities at the end.
+
+/// A comment, or several lines of `//` that belong together.
+pub struct Comment {
+    pub from: u64
+    pub to: u64
+    /// `//`, `///`, `/*` or `/**`.
+    pub opener: str
+    /// It documents something.
+    pub is_doc: bool = false
+}
+
+/// Adds the comment from byte `from` to `to`, which can go on with the last one.
+pub fn Reading.add_comment(mut f: Reading, from: u64, to: u64) {
+    let code: view str = f.src[from..to]
+    let is_block = code.starts_with("/*")
+    let is_doc = if is_block { code.starts_with("/**") && code.len() > 4 } else { f.lang == .Swift && code.starts_with("///") && !code.starts_with("////") }
+    let opener = if is_block { if is_doc { "/**" } else { "/*" } } else { if is_doc { "///" } else { "//" } }
+    let n = f.comments.len()
+    if n > 0 && !is_block && f.comments[n - 1].opener == opener && f.is_alone_on_line(f.comments[n - 1].from) && f.column(f.comments[n - 1].from) == f.column(from) {
+        let between = f.src[f.comments[n - 1].to..from].clone()
+        if between.trim().is_empty() && std.text.split(between, "\n").len() == 2 {
+            f.comments[n - 1].to = to
+            return
+        }
+    }
+    f.comments.push(Comment { from, to, opener })
+}
+
+/// Whether there's only space before `at` on its line.
+priv fn Reading.is_alone_on_line(f: Reading, at: u64) -> bool {
+    let i = at
+    while i > 0 && f.src.byte(i - 1) != '\n' {
+        i -= 1
+        if !std.text.is_ascii_space(f.src.byte(i)) {
+            return false
+        }
+    }
+    true
+}
+
+/// The grammar isn't clear about comments at the end of a `case`. They're in it when they're further to the right.
+pub fn Reading.end_cases(mut f: Reading) {
+    for i in 0..f.entities.len() {
+        let e = f.entities[i].clone()
+        if e.kind != "branch" || e.inside == NONE || f.entities[e.inside].kind != "switch" {
+            continue
+        }
+        let end = std.num.max(e.end, e.to)
+        for c in f.comments {
+            let is_right = f.column(c.from) > f.column(e.at)
+            if c.from < e.at || (c.from < end && (is_right || !f.is_alone_on_line(c.from))) {
+                continue
+            }
+            if c.from < end {
+                end = c.from
+                break
+            }
+            if !is_right || !f.src[end..c.from].trim().is_empty() {
+                break
+            }
+            end = c.to
+        }
+        f.entities[i].end = end
+        f.entities[i].to = std.num.min(e.to, end)
+    }
+}
+
+priv fn Reading.column(f: Reading, at: u64) -> u64 {
+    let i = at
+    while i > 0 && f.src.byte(i - 1) != '\n' {
+        i -= 1
+    }
+    at - i
+}
+
+/// Which comment documents the declaration that starts at byte `at`, or `NONE`.
+pub fn Reading.doc_before(f: Reading, at: u64) -> u64 {
+    let at = at
+    let i = f.comments.len()
+    while i > 0 {
+        i -= 1
+        let c = f.comments[i]
+        if c.to > at {
+            continue
+        }
+        if !f.src[c.to..at].trim().is_empty() {
+            return NONE
+        }
+        if c.opener is "///" | "/**" {
+            return i
+        }
+        if f.lang == .Swift {
+            return NONE
+        }
+        at = c.from
+    }
+    NONE
+}
+
+/// For declarations that aren't entities: what's documented there isn't a comment on its own.
+pub fn Reading.skip_doc(mut f: Reading, at: u64) {
+    let i = f.doc_before(at)
+    if i != NONE {
+        f.comments[i].is_doc = true
+    }
+}
+
+/// What a comment says, without `//`, `*` and the like.
+pub fn comment_text(code: str) -> str {
+    let out = ""
+    let lines = std.text.split(code, "\n")
+    for i in 0..lines.len() {
+        let line = lines[i].trim()
+        let from = decoration(line, i == 0)
+        if i > 0 {
+            out.push("\n")
+        }
+        out.push(line[from..])
+    }
+    let text = out.trim()
+    if !text.ends_with("*/") {
+        return text
+    }
+    // It can also end in `**/`.
+    let end = text.len() - 2
+    while end > 0 && text.byte(end - 1) == '*' {
+        end -= 1
+    }
+    text[..end].trim()
+}
+
+/// How long the `///` or `* ` is that a line of a comment starts with.
+priv fn decoration(line: str, is_first: bool) -> u64 {
+    let n: u64 = 0
+    if line.starts_with("///") {
+        n = 3
+    } else if line.starts_with("//") {
+        n = 2
+    } else if is_first && line.starts_with("/*") {
+        n = if line.starts_with("/**") && line != "/**/" { 3 } else { 2 }
+    } else if !is_first && line.starts_with("*") && !line.starts_with("*/") {
+        n = 1
+    }
+    if n > 0 && n < line.len() && line.byte(n) == ' ' { n + 1 } else { n }
+}
+
+/// `@param size How big it is` or `- Parameter size: How big it is`.
+priv struct DocTag {
+    name: str
+    from: u64
+    to: u64
+    /// What it's about, such as `size`. Both are 0 when it doesn't say.
+    about_from: u64 = 0
+    about_to: u64 = 0
+    /// Where the description starts.
+    text: u64
+}
+
+const KOTLIN_ABOUT: str = " param property throws exception see sample "
+
+/// The tags in the comment from byte `from` to `to`.
+priv fn Reading.doc_tags(f: Reading, from: u64, to: u64) -> Vec<DocTag> {
+    let out: Vec<DocTag> = []
+    let end = if f.src[from..to].ends_with("*/") { to - 2 } else { to }
+    let is_open = false
+    let is_code = false
+    // How far in Swift's `- Parameters:` is, whose items are parameters.
+    let list = NONE
+    let at = from
+    while at < end {
+        let stop = std.num.min(f.src.find_from("\n", at) ?? end, end)
+        let start = at
+        while start < stop && std.text.is_ascii_space(f.src.byte(start)) {
+            start += 1
+        }
+        start += decoration(f.src[start..stop].clone(), at == from)
+        let indent = start
+        while start < stop && std.text.is_ascii_space(f.src.byte(start)) {
+            start += 1
+        }
+        let indent = start - indent
+        let line = f.src[start..stop].trim()
+        at = stop + 1
+        if line.starts_with("```") {
+            is_code = !is_code
+        }
+        let found: Option<DocTag> = .None
+        if is_code {
+        } else if f.lang == .Kotlin {
+            found = f.kotlin_tag(line, start)
+        } else if line.starts_with("- ") {
+            if list != NONE && indent <= list {
+                list = NONE
+            }
+            if line.lower().starts_with("- parameters:") {
+                list = indent
+            } else {
+                found = swift_tag(line, start, list != NONE)
+            }
+            is_open = false
+        } else if line.is_empty() {
+            is_open = false
+        }
+        if found is .Some(t) {
+            let one = t.clone()
+            one.to = start + line.len()
+            out.push(one)
+            is_open = true
+        } else if is_open && !line.is_empty() {
+            out[out.len() - 1].to = start + line.len()
+        }
+    }
+    out
+}
+
+priv fn letters(s: str, from: u64) -> u64 {
+    let i = from
+    while i < s.len() && !std.text.is_ascii_space(s.byte(i)) {
+        i += 1
+    }
+    i
+}
+
+priv fn after_space(s: str, from: u64) -> u64 {
+    let i = from
+    while i < s.len() && std.text.is_ascii_space(s.byte(i)) {
+        i += 1
+    }
+    i
+}
+
+/// Reads `@param size How big it is` or `@param[size] How big it is`, which starts at byte `at`.
+priv fn Reading.kotlin_tag(f: Reading, line: str, at: u64) -> Option<DocTag> {
+    if !line.starts_with("@") || line.len() < 2 || !std.text.is_ascii_alpha(line.byte(1)) {
+        return .None
+    }
+    let end: u64 = 1
+    while end < line.len() && (std.text.is_ascii_alnum(line.byte(end)) || line.byte(end) == '_') {
+        end += 1
+    }
+    let t = DocTag { name: line[1..end].clone(), from: at, to: at, text: at + after_space(line, end) }
+    let from = after_space(line, end)
+    if KOTLIN_ABOUT.contains(" ${t.name} ") && from < line.len() && (line.byte(from) == '[' || line.byte(from) == '`' || line.byte(from) == '_' || std.text.is_ascii_alpha(line.byte(from))) {
+        let is_link = line.byte(from) == '['
+        let to = if is_link { line.find_from("]", from) ?? line.len() } else { letters(line, from) }
+        t.about_from = at + from + (if is_link { 1 } else { 0 })
+        t.about_to = at + to
+        t.text = at + after_space(line, std.num.min(to + (if is_link { 1 } else { 0 }), line.len()))
+    }
+    .Some(t)
+}
+
+/// Reads `- Parameter size: How big it is`, `- Returns: ..`, `- Throws: ..`, or an item in `- Parameters:`.
+priv fn swift_tag(line: str, at: u64, is_item: bool) -> Option<DocTag> {
+    let colon = line.find(":") ?? NONE
+    if colon == NONE {
+        return .None
+    }
+    let words = std.text.split_whitespace(line[2..colon])
+    let text = at + after_space(line, colon + 1)
+    if is_item && words.len() == 1 {
+        let from = after_space(line, 2)
+        return .Some(DocTag { name: "Parameter", from: at, to: at, about_from: at + from, about_to: at + letters(line[..colon].clone(), from), text })
+    }
+    if words.is_empty() {
+        return .None
+    }
+    let kind = words[0].lower()
+    if kind == "parameter" && words.len() == 2 {
+        let from = after_space(line, letters(line, after_space(line, 2)))
+        return .Some(DocTag { name: "Parameter", from: at, to: at, about_from: at + from, about_to: at + letters(line[..colon].clone(), from), text })
+    }
+    if words.len() == 1 && kind is "returns" | "throws" {
+        return .Some(DocTag { name: if kind == "returns" { "Returns" } else { "Throws" }, from: at, to: at, text })
+    }
+    .None
+}
+
+/// Adds the documentation of `e`, with its tags.
+pub fn Reading.doc_part(mut f: Reading, e: u64) {
+    let i = f.entities[e].doc
+    if i == NONE {
+        return
+    }
+    f.comments[i].is_doc = true
+    let c = f.comments[i].clone()
+    let doc = f.part(e, e, "doc", "")
+    f.entities[doc].at = c.from
+    f.entities[doc].from = c.from
+    f.entities[doc].to = c.to
+    f.entities[doc].modifiers = [c.opener]
+    for t in f.doc_tags(c.from, c.to) {
+        let tag = f.part(e, doc, "tag", t.name)
+        f.entities[tag].at = t.from
+        f.entities[tag].from = t.from
+        f.entities[tag].to = t.to
+        if t.text >= t.to && !(t.name is "see" | "sample") {
+            f.entities[tag].words = ["empty"]
+        }
+        if t.about_to > t.about_from {
+            let about = f.part(e, tag, "subject", f.src[t.about_from..t.about_to].clone())
+            f.entities[about].at = t.about_from
+            f.entities[about].from = t.about_from
+            f.entities[about].to = t.about_to
+            f.entities[tag].next = f.entities.len()
+        }
+    }
+    f.entities[doc].next = f.entities.len()
+}
+
+/// Whether comments can be in it, unlike in a type or a name.
+priv fn holds_code(kind: str) -> bool {
+    (!is_part(kind) && kind != "reference") || is_flow(kind) || kind is "argument" | "lambda"
+}
+
+/// Puts the comments that don't document anything between the entities, in the closest one around them.
+pub fn Reading.place_comments(mut f: Reading) {
+    // Where each goes: before entity `place`, inside entity `within`.
+    let places: Vec<(u64, u64, u64)> = []
+    if f.comments.all({ c => c.is_doc }) {
+        return
+    }
+    let holds = [holds_code(e.kind) for e in f.entities]
+    for i in 0..f.comments.len() {
+        if f.comments[i].is_doc {
+            continue
+        }
+        let c = f.comments[i]
+        let within = NONE
+        let size = NONE
+        for k in 0..f.entities.len() {
+            let e = f.entities[k]
+            let end = std.num.max(e.end, e.to)
+            if e.at <= c.from && end >= c.to && end - e.at <= size && holds[k] {
+                within = k
+                size = end - e.at
+            }
+        }
+        let place = if within == NONE { 0 } else { within + 1 }
+        let last = if within == NONE { f.entities.len() } else { f.entities[within].next }
+        while place < last && (f.entities[place].at < c.from || !holds[place]) {
+            place = f.entities[place].next
+        }
+        places.push((place, within, i))
+    }
+    // How many go before each entity, and before the end.
+    let before: Vec<u64> = [0 for _ in 0..f.entities.len() + 1]
+    for (place, _, _) in places {
+        before[place] += 1
+    }
+    for i in 1..before.len() {
+        before[i] += before[i - 1]
+    }
+    let count = f.entities.len()
+    let kinds = [(is_part(e.kind) || is_flow(e.kind), is_flow(e.kind), e.parent, e.inside) for e in f.entities]
+    for a in 0..f.arms.len() {
+        let arm = f.arms[a]
+        f.arms[a].to = moved_end(before, places, arm.from, arm.to)
+        f.arms[a].from = arm.from + before[arm.from]
+    }
+    for m in 0..f.mentions.len() {
+        f.mentions[m].owner = moved_to(before, f.mentions[m].owner)
+    }
+    for i in 0..count {
+        f.entities[i].next = moved_end(before, places, i, f.entities[i].next)
+        f.entities[i].parent = moved_to(before, f.entities[i].parent)
+        f.entities[i].inside = moved_to(before, f.entities[i].inside)
+    }
+    // The entities move back to make room, the last one first. A second list would take a lot of memory.
+    for _ in places {
+        f.entities.push(Draft { kind: "comment", name: "", at: 0, node: NONE, parent: NONE })
+    }
+    let left = count
+    while left > 0 && before[left - 1] > 0 {
+        left -= 1
+        f.entities.swap(left, left + before[left])
+    }
+    // Sorted by where they are, so those in something come before those after it.
+    let next: Vec<u64> = [if i == 0 { 0 } else { i + before[i - 1] } for i in 0..before.len()]
+    for (place, within, c) in places {
+        let (parent, inside) = (within, within)
+        while parent != NONE && kinds[parent].0 {
+            parent = kinds[parent].2
+        }
+        while inside != NONE && kinds[inside].1 {
+            inside = kinds[inside].3
+        }
+        let me = next[place]
+        next[place] += 1
+        f.entities[me].at = f.comments[c].from
+        f.entities[me].parent = moved_to(before, parent)
+        f.entities[me].inside = moved_to(before, inside)
+        f.entities[me].from = f.comments[c].from
+        f.entities[me].to = f.comments[c].to
+        f.entities[me].modifiers = [f.comments[c].opener.clone()]
+        f.entities[me].next = me + 1
+    }
+}
+
+/// Where entity `e` is once the comments are in.
+priv fn moved_to(before: Vec<u64>, e: u64) -> u64 {
+    if e == NONE { NONE } else { e + before[e] }
+}
+
+/// The new end of what starts at entity `from` and ended at `end_before`.
+priv fn moved_end(before: Vec<u64>, places: Vec<(u64, u64, u64)>, from: u64, end_before: u64) -> u64 {
+    // In broken code, something can end after the last entity.
+    let to = std.num.min(end_before, before.len() - 1)
+    let earlier = if to == 0 { 0 } else { before[to - 1] }
+    let end = to + earlier
+    if before[to] == earlier {
+        return end
+    }
+    for (place, within, _) in places {
+        if place == to && within != NONE && within >= from && within < to {
+            end += 1
+        }
+    }
+    end
+}

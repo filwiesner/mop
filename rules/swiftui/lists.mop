@@ -1,0 +1,39 @@
+# Lists.
+
+rule swiftui.no-work-in-for-each {
+  filed 2026-12-24
+  reason "SwiftUI runs `body` again whenever something it reads changes, even if the items stayed the same, so the whole list is sorted or filtered again each time. Prepare the items in the model."
+  source "https://developer.apple.com/documentation/xcode/understanding-and-improving-swiftui-performance"
+
+  when swift {
+    List is call
+    List named /^(ForEach|List)$/
+    ui.reshaped-list(List, Work)
+  }
+  warning at Work "prepare the items before `{List}`, instead of calling `{Work}` in it"
+
+  swift {
+    bad """
+      struct StopsView: View {
+          let stops: [Stop]
+          var body: some View {
+              ForEach(stops.sorted { $0.name < $1.name }) { stop in
+                  Text(stop.name)
+              }
+          }
+      }
+    """
+
+    good """
+      struct StopsView: View {
+          let model: StopsModel
+          var body: some View {
+              // Sorted once, when the stops change
+              ForEach(model.sortedStops) { stop in
+                  Text(stop.name)
+              }
+          }
+      }
+    """
+  }
+}

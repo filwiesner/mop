@@ -1,0 +1,75 @@
+# State and data.
+
+rule compose.collect-with-lifecycle {
+  filed 2026-12-24
+  optional
+  reason "`collectAsState` keeps collecting while the app is in the background, along with everything that feeds the flow. `collectAsStateWithLifecycle` pauses until the screen is visible again. It needs the `lifecycle-runtime-compose` library, which works in Compose Multiplatform too. Only composables that show something are checked, because others may run where there is no lifecycle."
+  source "https://developer.android.com/develop/ui/compose/state#use-other-types-of-state-in-jetpack-compose"
+
+  when kotlin {
+    compose.unit-composable(Fun)
+    Fun named /^[A-Z]/
+    Fun contains call Collect
+    Collect calls "collectAsState"
+    # The lifecycle itself
+    not Collect written /currentStateFlow\.collectAsState$/
+  }
+  warning at Collect "use `collectAsStateWithLifecycle`"
+
+  kotlin {
+    bad """
+      @Composable
+      fun StopsScreen(presenter: StopsPresenter) {
+          val state by presenter.state.collectAsState()
+          Stops(state)
+      }
+    """
+
+    good """
+      @Composable
+      fun StopsScreen(presenter: StopsPresenter, modifier: Modifier = Modifier) {
+          val state by presenter.state.collectAsStateWithLifecycle()
+          Stops(state, modifier)
+      }
+    """
+
+    good """
+      // Shows nothing, so it may run without a lifecycle
+      @Composable
+      fun stopsState(stops: Flow<List<Stop>>): StopsState {
+          val all by stops.collectAsState(emptyList())
+          return StopsState(all)
+      }
+    """
+  }
+}
+
+rule compose.remember-movable-content {
+  filed 2026-12-24
+  reason "Movable content keeps its state only as long as it is the same object. Without `remember`, every recomposition makes a new one and the state is lost."
+  source "https://mrmans0n.github.io/compose-rules/rules/#movable-content-should-be-remembered"
+
+  when kotlin {
+    compose.composable(Fun)
+    Fun contains property Content
+    Content evaluates-to Created
+    Created named /^movableContent(WithReceiver)?Of$/
+  }
+  warning at Content "wrap `{Content}` in `remember`"
+
+  kotlin {
+    bad """
+      @Composable
+      fun Panel(content: @Composable () -> Unit) {
+          val movable = movableContentOf { content() }
+      }
+    """
+
+    good """
+      @Composable
+      fun Panel(content: @Composable () -> Unit) {
+          val movable = remember { movableContentOf { content() } }
+      }
+    """
+  }
+}

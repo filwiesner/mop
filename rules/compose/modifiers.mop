@@ -1,0 +1,106 @@
+# Using and writing modifiers.
+
+rule compose.modifier-used-once {
+  filed 2026-12-24
+  reason "The caller's modifier is for the outermost layout. Used again further in, a padding is added twice and a click handler reacts twice. Start from a new `Modifier` inside."
+  source "https://slackhq.github.io/compose-lints/rules/#dont-re-use-modifiers"
+
+  when kotlin {
+    compose.composable(Fun)
+    compose.modifier-parameter(Fun, Modifier)
+    Fun contains call First
+    First named /^[A-Z][A-Za-z0-9]*$/
+    First mentions Modifier
+    Fun contains call Second
+    Second named /^[A-Z][A-Za-z0-9]*$/
+    Second mentions Modifier
+    First runs-before Second
+    # In `url?.let { Image(it, modifier) } ?: Box(modifier)`, only one of them runs
+    not {
+      Choice is operation
+      Choice named "?:"
+      Choice contains call First
+      Choice contains call Second
+    }
+  }
+  warning at Second "`{Fun}` already gave `{Modifier}` to `{First}`; use a new `Modifier` for `{Second}`"
+
+  kotlin {
+    bad """
+      @Composable
+      fun Chip(text: String, modifier: Modifier = Modifier) {
+          Surface(modifier) {
+              Row(modifier.padding(4.dp)) { Text(text) }
+          }
+      }
+    """
+
+    good """
+      @Composable
+      fun Chip(text: String, modifier: Modifier = Modifier) {
+          Surface(modifier) {
+              Row(Modifier.padding(4.dp)) { Text(text) }
+          }
+      }
+    """
+
+    good """
+      @Composable
+      fun Avatar(url: String?, modifier: Modifier = Modifier) {
+          if (url != null) Image(url, modifier) else Box(modifier)
+      }
+    """
+  }
+}
+
+rule compose.clip-before-clickable {
+  filed 2026-12-24
+  reason "Modifiers apply in order. A ripple added before `clip` isn't clipped, so it spills out of the shape."
+  source "https://mrmans0n.github.io/compose-rules/rules/#modifier-order-matters"
+
+  when kotlin {
+    Clip is call
+    Clip named "clip"
+    Clip has receiver Before
+    Before written /\b(clickable|combinedClickable|toggleable|selectable)\b/
+  }
+  warning at Clip "`clip` comes after what makes it clickable, so the ripple ignores the shape; swap them"
+
+  kotlin {
+    bad """
+      @Composable
+      fun Chip(onClick: () -> Unit) {
+          Box(Modifier.clickable(onClick = onClick).clip(CircleShape))
+      }
+    """
+
+    good """
+      @Composable
+      fun Chip(onClick: () -> Unit, modifier: Modifier = Modifier) {
+          Box(modifier.clip(CircleShape).clickable(onClick = onClick))
+      }
+    """
+  }
+}
+
+rule compose.no-composed-modifier {
+  filed 2026-12-24
+  reason "`composed` runs again for every element that uses it and can't be skipped. `Modifier.Node` does the same work far more cheaply."
+  source "https://developer.android.com/develop/ui/compose/custom-modifiers"
+
+  when kotlin {
+    Composed calls "composed"
+    file imports "androidx.compose.ui.composed"
+  }
+  warning at Composed "write this modifier with `Modifier.Node` instead of `composed`"
+
+  kotlin {
+    bad """
+      fun Modifier.navigationPadding() = this.composed { padding(rememberInsets()) }
+    """
+
+    good """
+      fun Modifier.navigationPadding(insets: Insets) = this then NavigationPaddingElement(insets)
+    """
+  }
+}

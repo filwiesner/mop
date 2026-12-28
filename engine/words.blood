@@ -1,0 +1,98 @@
+namespace mop
+
+/// The words rules can use that are written in the language itself. Names without a dot belong to mop,
+/// so adding one here can't break anyone's rules.
+const WORDS_TEXT: str = """
+    matcher annotated(Thing, name) {
+      reason "Has this annotation or attribute."
+      when {
+        Thing has annotation Annotation
+        Annotation named name
+      }
+    }
+
+    matcher extends(Thing, name) {
+      reason "Lists this supertype or protocol."
+      when {
+        Thing has supertype Parent
+        Parent named name
+      }
+    }
+
+    matcher typed(Thing, name) {
+      reason "Declared with this type."
+      when {
+        Thing has type Type
+        Type named name
+      }
+    }
+
+    matcher mentions(Call, Thing) {
+      reason "Passes this, or something made from it, to the call. What's in lambdas doesn't count."
+      when {
+        Call has argument Value
+        any {
+          all {
+            Value contains-directly reference Name
+            Name uses Thing
+          }
+          all {
+            Value contains-directly call Inner
+            Inner named Thing
+          }
+        }
+      }
+    }
+
+    matcher returns(Code, name) {
+      reason "Returns this type. For something with a function type, what that returns."
+      when {
+        any {
+          Code has result Result
+          all {
+            Code has type Type
+            Type has result Result
+          }
+        }
+        Result named name
+      }
+    }
+
+    matcher returns-value(Fun) {
+      reason "A function declared to return something."
+      when {
+        Fun is function
+        Fun has result Result
+        not Result named /^(Unit|Void)$/
+      }
+    }
+
+    matcher has-default(Thing) {
+      reason "Has a default or starting value."
+      when {
+        Thing has default Value
+      }
+    }
+
+    matcher takes(Call, kind, Work) {
+      reason "Has it in its arguments, not in a lambda."
+      when {
+        Call has argument Argument
+        Argument contains kind Work
+        Call encloses kind Work
+        not {
+          Argument contains lambda Block
+          Block contains kind Work
+        }
+      }
+    }
+    """
+
+/// Mop's own words. There's a test that they can be read.
+pub fn own_words() -> Vec<Definition> {
+    try {
+        parse_definitions(WORDS_TEXT)?
+    } catch {
+        Problem { .. } => []
+    }
+}

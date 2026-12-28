@@ -1,0 +1,342 @@
+# The `modifier` parameter of a composable.
+
+rule compose.element-takes-modifier {
+  filed 2026-12-24
+  reason "Without a modifier parameter, callers have to wrap the element in another layout to position or style it."
+  source "https://android.googlesource.com/platform/frameworks/support/+/androidx-main/compose/docs/compose-api-guidelines.md"
+
+  when kotlin {
+    # Not for files that only use the Compose runtime, such as Compose HTML
+    any {
+      file imports "androidx.compose.ui"
+      file imports "androidx.compose.foundation"
+      file imports "androidx.compose.material"
+      file imports "androidx.compose.material3"
+    }
+    compose.unit-composable(Fun)
+    not Fun is "private"
+    not Fun is local
+    # What it overrides decides on its parameters
+    not Fun is "override"
+    not Fun annotated /Previews?$/
+    not Fun named /Preview$/
+    not Fun named /Theme$/
+    compose.drawing(Fun)
+    not compose.modifier-parameter(Fun, Modifier)
+  }
+  warning at Fun "`{Fun}` emits UI but has no `modifier: Modifier = Modifier` parameter"
+
+  kotlin {
+    bad """
+      @Composable
+      fun FancyButton(text: String) {
+          Text(text)
+      }
+    """
+
+    bad """
+      @Composable
+      internal fun ShowMapButton(onClick: () -> Unit) {
+          Row(Modifier.clickable(onClick = onClick)) { Text("Show map") }
+      }
+    """
+
+    good """
+      @Composable
+      fun FancyButton(text: String, modifier: Modifier = Modifier) {
+          Text(text, modifier)
+      }
+    """
+
+    good """
+      @Composable
+      fun AppTheme(content: @Composable () -> Unit) {
+          // Only what's in `content` is on screen
+          MaterialTheme(colors, shapes = Shapes()) { content() }
+      }
+    """
+
+    good """
+      @Composable
+      internal fun Trip(trip: Trip, modifier: Modifier = Modifier) {
+          Column(modifier) { TripRow(trip) }
+      }
+
+      // Only this file can call it
+      @Composable
+      private fun TripRow(trip: Trip) {
+          Text(trip.name)
+      }
+    """
+  }
+}
+
+rule compose.modifier-name {
+  filed 2026-12-24
+  reason "Every element calls this parameter `modifier`, so callers never have to look it up."
+  source "https://android.googlesource.com/platform/frameworks/support/+/androidx-main/compose/docs/compose-api-guidelines.md"
+
+  when {
+    compose.composable(Fun)
+    compose.modifier-parameter(Fun, Modifier)
+    not Modifier named "modifier"
+    # With several, compose.single-modifier has better advice.
+    not {
+      compose.modifier-parameter(Fun, Other)
+      any {
+        Other before Modifier
+        Modifier before Other
+      }
+    }
+  }
+  warning at Modifier "`{Modifier}` should be called `modifier`"
+
+  kotlin {
+    bad """
+      @Composable
+      fun Avatar(url: String, imageModifier: Modifier = Modifier) {
+          Image(url, imageModifier)
+      }
+    """
+
+    good """
+      @Composable
+      fun Avatar(url: String, modifier: Modifier = Modifier) {
+          Image(url, modifier)
+      }
+    """
+  }
+}
+
+rule compose.modifier-first-optional {
+  filed 2026-12-24
+  reason "Callers can always pass the modifier positionally when it is the first optional parameter."
+  source "https://android.googlesource.com/platform/frameworks/support/+/androidx-main/compose/docs/compose-api-guidelines.md"
+
+  when {
+    compose.composable(Fun)
+    compose.modifier-parameter(Fun, Modifier)
+    Modifier named "modifier"
+    Modifier has-default
+    Fun has parameter Other
+    Other has-default
+    Other before Modifier
+  }
+  warning at Modifier "`modifier` should be the first optional parameter of `{Fun}`; `{Other}` comes before it"
+
+  kotlin {
+    bad """
+      @Composable
+      fun Badge(count: Int, max: Int = 99, modifier: Modifier = Modifier) {
+          Text("$count", modifier)
+      }
+    """
+
+    good """
+      @Composable
+      fun Badge(count: Int, modifier: Modifier = Modifier, max: Int = 99) {
+          Text("$count", modifier)
+      }
+    """
+  }
+}
+
+rule compose.single-modifier {
+  filed 2026-12-24
+  reason "A composable that needs a second modifier is a code smell. Callers are styling its insides, so it should be designed differently: give it slots, or split it in two. The one `modifier` is for the outside."
+  source "https://android.googlesource.com/platform/frameworks/support/+/androidx-main/compose/docs/compose-component-api-guidelines.md"
+
+  when kotlin {
+    compose.composable(Fun)
+    compose.modifier-parameter(Fun, Modifier)
+    compose.modifier-parameter(Fun, Other)
+    any {
+      all {
+        Other named "modifier"
+        not Modifier named "modifier"
+      }
+      all {
+        Other before Modifier
+        not Modifier named "modifier"
+      }
+    }
+  }
+  warning at Modifier "`{Fun}` takes more than one modifier; offer a slot instead of `{Modifier}`, or split it"
+
+  kotlin {
+    bad """
+      @Composable
+      fun SearchDock(
+          surfaceModifier: Modifier,
+          modifier: Modifier = Modifier,
+          content: @Composable () -> Unit,
+      ) {}
+    """
+
+    bad """
+      @Composable
+      fun CheckboxRow(rowModifier: Modifier = Modifier, checkboxModifier: Modifier = Modifier) {}
+    """
+
+    good """
+      @Composable
+      fun StackedCards(
+          frontCard: @Composable () -> Unit,
+          backCard: @Composable () -> Unit,
+          modifier: Modifier = Modifier,
+      ) {}
+    """
+  }
+}
+
+rule compose.no-modifier-lambda {
+  filed 2026-12-24
+  reason "A function that returns a modifier is a second modifier parameter in disguise. Callers are styling its insides, so it should be designed differently: give it slots, or split it in two. The one `modifier` is for the outside."
+  source "https://android.googlesource.com/platform/frameworks/support/+/androidx-main/compose/docs/compose-component-api-guidelines.md"
+
+  when kotlin {
+    compose.composable(Fun)
+    Fun has parameter Param
+    Param returns "androidx.compose.ui.Modifier"
+  }
+  warning at Param "`{Param}` lets callers of `{Fun}` style its insides; offer a slot, or split it"
+
+  kotlin {
+    bad """
+      @Composable
+      fun Tabs(tabModifier: (Int) -> Modifier, modifier: Modifier = Modifier) {}
+    """
+
+    bad """
+      @Composable
+      fun Card(title: String, titleStyle: (Modifier.() -> Modifier)? = null) {}
+    """
+
+    good """
+      @Composable
+      fun Tabs(tab: @Composable (Int) -> Unit, modifier: Modifier = Modifier) {}
+    """
+  }
+}
+
+private matcher first-slot(Fun, Slot) {
+  reason "The slot that comes before all others."
+
+  when kotlin {
+    Fun has parameter Slot
+    compose.slot(Slot)
+    not {
+      Fun has parameter Earlier
+      compose.slot(Earlier)
+      Earlier before Slot
+    }
+  }
+}
+
+private matcher main-content(Fun, Content) {
+  reason "The lambda with the body of a component, which goes last: one that's named after that, or the only slot."
+
+  when kotlin {
+    Fun has parameter Content
+    Content is last
+    Content typed "function"
+    any {
+      Content named /([cC]ontent|^onDraw)$/
+      first-slot(Fun, Content)
+    }
+  }
+}
+
+rule compose.required-before-modifier {
+  filed 2026-12-24
+  reason "Callers have to fill in required parameters, so those come first, then `modifier`, then the optional ones. Only the lambda with the main content, the body of the component, may come last. An icon or a header is a slot like any other, not the body."
+  source "https://android.googlesource.com/platform/frameworks/support/+/androidx-main/compose/docs/compose-component-api-guidelines.md"
+
+  when kotlin {
+    compose.composable(Fun)
+    Fun has parameter Modifier
+    Modifier named "modifier"
+    Modifier has-default
+    Fun has parameter Param
+    Modifier before Param
+    not Param has-default
+    not main-content(Fun, Param)
+  }
+  warning at Param "`{Param}` is required, so it goes before `modifier`; only the main content of `{Fun}` may come after"
+
+  kotlin {
+    bad """
+      @Composable
+      fun Divider(modifier: Modifier = Modifier, thickness: Dp) {}
+    """
+
+    bad """
+      @Composable
+      fun Banner(
+          title: @Composable () -> Unit,
+          modifier: Modifier = Modifier,
+          icon: @Composable () -> Unit,
+      ) {}
+    """
+
+    bad """
+      @Composable
+      fun Chip(text: String, modifier: Modifier = Modifier, onClick: () -> Unit) {}
+    """
+
+    good """
+      @Composable
+      fun Banner(
+          title: @Composable () -> Unit,
+          modifier: Modifier = Modifier,
+          isLarge: Boolean = false,
+          content: @Composable () -> Unit,
+      ) {}
+    """
+
+    good """
+      @Composable
+      fun Feed(modifier: Modifier = Modifier, content: LazyListScope.() -> Unit) {}
+    """
+  }
+}
+
+rule compose.modifier-has-default {
+  filed 2026-12-25
+  reason "Most callers have nothing to add to the modifier, and shouldn't have to pass an empty one."
+  source "https://mrmans0n.github.io/compose-rules/rules/#modifiers-should-have-default-parameters"
+
+  when kotlin {
+    compose.modifier-parameter(Fun, Modifier)
+    Modifier named "modifier"
+    not Modifier has-default
+    # Private and local ones have few callers, and the other two can't have a default
+    not Fun is "private"
+    not Fun is local
+    not Fun is "override"
+    not Fun is "actual"
+  }
+  warning at Modifier "give it a default: `modifier: Modifier = Modifier`"
+
+  kotlin {
+    bad """
+      @Composable
+      internal fun SelectedStop(stop: Stop, modifier: Modifier) {
+          Row(modifier) { Text(stop.name) }
+      }
+    """
+
+    good """
+      @Composable
+      internal fun SelectedStop(stop: Stop, modifier: Modifier = Modifier) {
+          Row(modifier) { StopName(stop, Modifier.weight(1f)) }
+      }
+
+      // Only this file can call it, and it always passes one
+      @Composable
+      private fun StopName(stop: Stop, modifier: Modifier) {
+          Text(stop.name, modifier)
+      }
+    """
+  }
+}

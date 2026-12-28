@@ -1,0 +1,61 @@
+# UI that nothing shows.
+
+rule compose.unused-element {
+  filed 2026-12-27
+  needs app
+  reason "A composable that nothing shows any more still has to be read, updated and kept compiling. They're often left behind when a screen changes. Uses in previews don't count, and neither do those in other unused composables. When something is only waiting for its first use, that's fine."
+
+  when kotlin {
+    compose.unit-composable(Fun)
+    Fun named /^[A-Z]/
+    not Fun annotated /Preview/
+    not Fun named /Preview/
+    not compose.reachable(Fun)
+    # It goes away with what uses it, or only helps previews
+    not {
+      Fun is "private"
+      Fun used-in compose.composable
+    }
+  }
+  info at Fun "`{Fun}` is never shown in the app; use it or delete it"
+
+  kotlin {
+    bad """
+      @Composable
+      fun Divider() {
+          Box(Modifier.height(1.dp))
+      }
+    """
+
+    bad """
+      @Composable
+      fun LegacyCard(title: String) {
+          Text(title)
+      }
+
+      @Preview
+      @Composable
+      private fun LegacyCardPreview() {
+          LegacyCard("Title")
+      }
+    """
+
+    good """
+      class MainActivity : ComponentActivity() {
+          override fun onCreate(savedInstanceState: Bundle?) {
+              setContent { App() }
+          }
+      }
+
+      @Composable
+      fun App(modifier: Modifier = Modifier) {
+          Column(modifier) { Footer() }
+      }
+
+      @Composable
+      fun Footer(modifier: Modifier = Modifier) {
+          Text("Bye", modifier)
+      }
+    """
+  }
+}

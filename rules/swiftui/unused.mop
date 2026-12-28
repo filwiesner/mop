@@ -1,0 +1,74 @@
+# Views that nothing shows.
+
+rule swiftui.unused-view {
+  filed 2026-12-27
+  needs app
+  reason "A view that nothing shows any more still has to be read, updated and kept compiling. They're often left behind when a screen changes. Uses in previews don't count, and neither do those in other unused views. When something is only waiting for its first use, that's fine."
+
+  when swift {
+    swiftui.view(View)
+    View named /^[A-Z]/
+    not View named /Preview|Example/
+    not swiftui.reachable(View)
+    # It goes away with what uses it, or only helps previews
+    not {
+      any {
+        View is "private"
+        View is "fileprivate"
+      }
+      View used-in swiftui.view-or-preview
+    }
+  }
+  info at View "`{View}` is never shown in the app; use it or delete it"
+
+  swift {
+    bad """
+      struct Separator: View {
+          var body: some View {
+              Rectangle().frame(height: 1)
+          }
+      }
+    """
+
+    bad """
+      struct LegacyCard: View {
+          let title: String
+
+          var body: some View {
+              Text(title)
+          }
+      }
+
+      extension LegacyCard {
+          static let sample = LegacyCard(title: "Title")
+      }
+
+      #Preview {
+          LegacyCard(title: "Title")
+      }
+    """
+
+    good """
+      @main
+      struct ShopApp: App {
+          var body: some Scene {
+              WindowGroup { Home() }
+          }
+      }
+
+      struct Home: View {
+          var body: some View {
+              VStack { header }
+          }
+      }
+
+      extension Home {
+          var header: some View { Header() }
+      }
+
+      struct Header: View {
+          var body: some View { Text("Hi") }
+      }
+    """
+  }
+}

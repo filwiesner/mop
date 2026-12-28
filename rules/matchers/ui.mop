@@ -1,0 +1,27 @@
+# What Compose and SwiftUI have in common.
+
+matcher ui.element(Element) {
+  reason "One name for a UI element in every toolkit, so shared rules are written once."
+
+  when kotlin {
+    compose.unit-composable(Element)
+  }
+  when swift {
+    Element is struct
+    Element extends "SwiftUI.View"
+  }
+}
+
+matcher ui.reshaped-list(Call, Work) {
+  reason "A list that is sorted, filtered or otherwise reshaped right in a call's arguments."
+
+  when kotlin {
+    Call takes call Work
+    Work calls /^(sorted\w*|filter\w*|map\w*|flatMap|groupBy|distinct\w*|shuffled|partition|chunked|reversed)$/
+  }
+
+  when swift {
+    Call takes call Work
+    Work calls /^(sorted|filter|map|compactMap|flatMap|shuffled)$/
+  }
+}

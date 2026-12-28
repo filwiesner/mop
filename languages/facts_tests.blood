@@ -1,0 +1,890 @@
+namespace mop
+
+/// A compact picture of a file's entities, one per line.
+priv fn outline(f: Reading) -> str {
+    let out = ""
+    for e in f.entities {
+        // Other tests are about names.
+        if (e.kind == "reference" && !e.words.contains("callable")) || is_part(e.kind) || (is_flow(e.kind) && !(e.kind is "try" | "catch")) {
+            continue
+        }
+        let at = e.parent
+        while at != NONE {
+            out.push("  ")
+            at = f.entities[at].parent
+        }
+        out.push("${e.kind} ${e.name}")
+        if !e.typed.is_empty() {
+            out.push(": ${e.type_name()}")
+        }
+        if !e.default.is_empty() {
+            out.push(" = ${e.default}")
+        }
+        for a in e.annotations {
+            out.push(" @$a")
+        }
+        for m in e.modifiers {
+            if !(m is "val" | "let") {
+                out.push(" $m")
+            }
+        }
+        for w in e.words {
+            // Those are about the code around it.
+            if !(w is "alone" | "unused") {
+                out.push(" $w")
+            }
+        }
+        out.push("\n")
+    }
+    out
+}
+
+priv fn rules_see(f: Reading) -> SourceFile {
+    let copy = f.clone()
+    (move copy).finish()
+}
+
+priv fn call(f: Reading, name: str) -> Draft {
+    f.entities.filter({ e => e.kind == "call" && e.name == name })[0].clone()
+}
+
+test "Kotlin declarations become entities" {
+    provide { TreeSitter } {
+        let g = Grammars.load()
+        let f = g.read_all(.Kotlin, "a.kt", """
+            package app.ui
+            import androidx.compose.runtime.*
+            import x.y.Z as Q
+
+            @Composable
+            internal fun <T> ColumnScope.Foo(a: List<T>?, b: Int = 3, slot: (@Composable () -> Unit)? = null) {
+                Text(a, modifier = m) { Inner() }
+            }
+            enum class S { Idle, BUSY }
+            """, false)?
+        assert f.package == "app.ui"
+        assert f.imports.len() == 2 && f.imports[1].name == "Q"
+        assert f.entities[2].extended[0].name == "ColumnScope"
+        assert rules_see(f).names("Composable", "androidx.compose.runtime.Composable")
+        assert !rules_see(f).names("Q", "a.b.Q")
+        assert call(f, "Text").passes.contains("modifier")
+        assert outline(f) == """
+            import androidx.compose.runtime.*
+            import x.y.Z
+            function Foo: Unit @Composable internal top-level
+              parameter a: List nullable
+              parameter b: Int = 3
+              parameter slot: function = null nullable
+              call Text
+                call Inner
+            enum S enum top-level
+              enum-entry Idle
+              enum-entry BUSY
+
+            """
+    }
+}
+
+test "a file with a syntax error is still read, and says so" {
+    let f = kotlin("fun a() {}\nfun ) {\nfun b() {}\n")
+    assert f.error_at is .Some(_)
+    assert f.entities[0].name == "a"
+}
+
+priv fn kotlin(code: str) -> Reading {
+    read_kotlin("a.kt", code.clone(), false)
+}
+
+test "a line break ends a call, unless a dot follows" {
+    let f = kotlin("fun f() {\n  a()\n    .b { c() }\n  d\n  (e())\n}\n")
+    assert f.error_at is .None
+    assert outline(f) == "function f: Unit top-level\n  call a\n  call b\n    call c\n  call e\n"
+}
+
+test "type arguments aren't comparisons" {
+    let f = kotlin("val a = make<T> { b() }\nval c = x < y\nfun d() {\n  t(a < b)\n  t(c > d)\n}\n")
+    assert f.error_at is .None
+    assert outline(f) == "property a top-level\n  call make\n    call b\nproperty c top-level\nfunction d: Unit top-level\n  call t\n  call t\n"
+}
+
+test "calls inside strings are found, and braces there don't end anything" {
+    let f = kotlin("fun f() = \"} $${g(\"$${h()}\")} \\$${i()}\"\nval a = 1\n")
+    assert f.error_at is .None
+    assert outline(f) == "function f top-level\n  call g\n    call h\nproperty a top-level\n"
+}
+
+test "an annotated function before a property with a getter is a function" {
+    let f = kotlin("@Preview\nprivate fun A() {\n}\n\nprivate var x: Int? = null\n\nval B.C.D: Int\n    get() {\n        return 1\n    }\n")
+    assert f.error_at is .None
+    assert outline(f) == "function A: Unit @Preview private top-level empty\nproperty x: Int private var top-level nullable\nproperty D: Int top-level\n"
+}
+
+test "a missing brace doesn't hide the declarations after it" {
+    let f = kotlin("fun a() {\n  if (x) {\n    b()\n}\n\nfun c() {}\n")
+    assert f.error_at is .Some(_)
+    assert outline(f) == "function a: Unit top-level\n  call b\nfunction c: Unit top-level empty\n"
+}
+
+/// Each of these once hung or crashed the parser. The first took all the memory there was.
+test "broken code never hangs or crashes the parser" {
+    for code in ["fun f(a: Int]) {}", "fun f() {\n x.y @f .{\n }\n}", "fun f(a: Int = ", "val a = \"\\", "val a = \"$$`b", "fun ."] {
+        assert kotlin(code).error_at is .Some(_)
+    }
+    // These crashed too, though the parser doesn't mind them.
+    let _ = kotlin("val a = e is T foo e.b in t")
+    let _ = kotlin("'t is a e(o=if//'")
+    let whole = "@A(1) class B<T : C>(val d: (E) -> F = { g -> h(g) }) : I by j {\n  val k = when (val l = m) { is N -> \"$${o[1]}\"; else -> p@{ q } }\n  fun <R> S.t(vararg u: V?) = try { w<X>(y!!) } catch (z: Y) { return }\n}\n"
+    assert kotlin(whole).error_at is .None
+    for end in 0..whole.len() {
+        let _ = kotlin(whole[..end])
+        let _ = kotlin(whole[end..])
+    }
+}
+
+/// `engine/sense.blood` keeps sets of kinds in the bits of one number.
+test "there are few enough kinds" {
+    assert KIND_COUNT <= 64
+}
+
+test "Kotlin can have any character in it" {
+    let mark = "\u{FEFF}"
+    let f = kotlin("${mark}package a.b\nimport x.y\nval timeµs = 0b1010\nfun é() { \"$$é … $${имя}\" }\n")
+    assert f.error_at is .None && f.package == "a.b" && f.imports.len() == 1
+    let names = [e.name.clone() for e in f.entities]
+    assert names.contains("timeµs") && names.contains("é") && names.contains("имя")
+    assert f.entities.any({ e => e.kind == "default" && e.words.contains("number") })
+    // A space that doesn't break and an emoji aren't code, but the rest is still read.
+    let odd = kotlin("val a\u{A0}= 1\nval 🙂 = 2\nfun after() {}\n")
+    assert odd.error_at is .Some(_) && odd.entities.any({ e => e.name == "after" })
+}
+
+test "assignments are seen after type arguments" {
+    let cases: Vec<(str, u64)> = [("find<A>(b).text = 1", 1), ("x<A, B>().y?.z += 1", 1), ("if (a < b) c = d", 1), ("a < b", 0)]
+    for (code, count) in cases {
+        let f = kotlin("fun f() {\n$code\n}")
+        let all: Vec<Draft> = f.entities.filter({ e => e.kind == "assignment" })
+        assert all.len() == count
+    }
+}
+
+test "a name declared again closer by is something else" {
+    let cases: Vec<(str, bool)> = [
+        ("b(a)", true)
+        ("b { a -> c(a) }", false)
+        ("b { x, (a, y): Pair<Int, Int> -> c(a) }", false)
+        ("b { x -> c(a) }", true)
+        ("b { c(a); x { a -> a } }", true)
+        ("val a = a + 1", true)
+        ("val a = 1; b(a)", false)
+        ("if (x) { val a = 1 }; b(a)", true)
+        ("b { val a = 1; c(a) }", false)
+        ("b(a); val a = 1", true)
+    ]
+    for (code, is_used) in cases {
+        let f = rules_see(kotlin("fun f(a: Int) { $code }"))
+        assert f.uses(0, f.entities.len(), 1) == is_used
+    }
+}
+
+/// Two places never have the same anchor, or an ignore would hide something nobody looked at.
+test "every place has its own anchor, on one line" {
+    let f = rules_see(kotlin("// TODO one\nval a = 1\n// TODO two\nclass C { fun s() { save(true); save(true)\n save(true, false)\n a\n .b() } }"))
+    let seen: Set<str> = Set.new()
+    for e in 0..f.entities.len() {
+        let anchor = f.anchor(e)
+        assert !anchor.is_empty() && !anchor.contains("\n")
+        // A part can share it with something else, such as the argument `a` with the reference `a`.
+        let group = if f.entities[e].is_counted_apart() { f.entities[e].kind() } else { NONE }
+        assert seen.insert("$group $anchor")
+    }
+}
+
+priv fn can_both(f: Reading, a: str, b: str) -> bool {
+    let (first, second) = (NONE, NONE)
+    for i in 0..f.entities.len() {
+        if f.entities[i].name == a {
+            first = i
+        } else if f.entities[i].name == b {
+            second = i
+        }
+    }
+    rules_see(f).can_both_run(first, second)
+}
+
+test "branches decide which calls can both run" {
+    let f = read_kotlin("a.kt", """
+        fun a(x: Int, slot: () -> Unit) {
+            if (x == 1) { one(); return } else two()
+            when (x) { 2 -> three(); else -> four() }
+            slot()
+            val slot = { five() }
+            slot()
+        }
+        """, true)
+    assert f.error_at is .None
+    let slots: Vec<u64> = []
+    for i in 0..f.entities.len() {
+        if f.entities[i].name == "slot" {
+            slots.push(i)
+        }
+    }
+    // Different branches, and code after a branch that returned.
+    assert !can_both(f, "one", "two") && !can_both(f, "three", "four") && !can_both(f, "one", "three")
+    assert can_both(f, "two", "three") && can_both(f, "two", "four")
+    // The parameter, its call, the property that hides it, and the property's call.
+    assert slots.len() == 4
+    assert rules_see(f).invokes(slots[1], slots[0]) && !rules_see(f).invokes(slots[3], slots[0])
+    assert rules_see(f).invokes(slots[3], slots[2])
+}
+
+/// The parts in a file, as "what it's in > kind name words".
+priv fn parts(f: Reading) -> str {
+    let out: Vec<str> = []
+    for i in 0..f.entities.len() {
+        let e = f.entities[i]
+        if is_part(e.kind) {
+            let words = if e.words.is_empty() { "" } else { " ${std.text.join(e.words, " ")}" }
+            out.push("${f.entities[e.inside].kind} > ${e.kind} ${f.written(i)}$words")
+        }
+    }
+    std.text.join(out, "\n")
+}
+
+test "parts of Kotlin code" {
+    let f = kotlin("@A fun B.c(d: @E (F) -> G = {}) { h.i(1, j = null) { k(\"ž\") } }")
+    assert f.error_at is .None
+    assert parts(f) == "parameter > lambda  empty\nparameter > type @E (F) -> G\ntype > annotation E\ntype > input F\ntype > result G\nparameter > default {}\ncall > argument 1 number\ncall > argument null null\ncall > lambda \ncall > argument \"ž\" string\ncall > receiver h\nfunction > annotation A\nfunction > receiver B\nfunction > result Unit"
+}
+
+test "a Kotlin property has what it starts with" {
+    assert parts(kotlin("val a = null")) == "property > default null null"
+}
+
+test "super and this are receivers" {
+    provide { TreeSitter } {
+        let k = kotlin("fun a() { super.b(1); this.c(); this.d.e(); super<F>.g(); h() }")
+        assert k.error_at is .None
+        let s = Grammars.load().read_all(.Swift, "a.swift", "func a() { super.b(1); self.c() }", false)?
+        for (name, receiver) in [("b", "super"), ("c", "this"), ("e", ""), ("g", "super"), ("h", "")] {
+            assert call(k, name).receiver == receiver
+        }
+        assert call(s, "b").receiver == "super"
+    }
+}
+
+test "parts of Swift code" {
+    provide { TreeSitter } {
+        let f = Grammars.load().read_all(.Swift, "a.swift", "let a = Button(\"b\") { }\nlet c = D(e: nil, f: { }) { g() }\n", false)?
+        assert parts(f) == "call > argument \"b\" string\ncall > lambda  empty\nproperty > default Button(\"b\") { }\ncall > argument nil null\ncall > argument { }\nargument > lambda  empty\ncall > lambda \nproperty > default D(e: nil, f: { }) { g() }"
+        assert outline(f) == "property a = Button(\"b\") { } top-level\n  call Button\nproperty c = D(e: nil, f: { }) { g() } top-level\n  call D\n    call g\n"
+    }
+}
+
+test "Swift defaults, generic calls and several properties at once" {
+    provide { TreeSitter } {
+        let f = Grammars.load().read_all(.Swift, "a.swift", "func a(b: Int = 1, c d: [E] = f()) { G<H>(i: 2) { j() }.k() }\nlet l = m(), n: O = 3\n", false)?
+        assert f.error_at is .None
+        assert outline(f) == "function a: Void top-level\n  parameter b: Int = 1\n  parameter d: Array = f()\n    call f\n  call G\n    call j\n  call k\nproperty l = m() top-level\n  call m\nproperty n: O = 3 top-level\n"
+        assert call(f, "G").passes == ["i"] && call(f, "k").modifies.contains(call(f, "G").node)
+        assert parts(f).contains("parameter > default 1 number")
+    }
+}
+
+const JUMPS: str = " return throw break continue assignment await target value "
+
+/// The branches and loops, or else the other statements and the calls. Each has what it's directly part of.
+priv fn flow(f: Reading, is_branches: bool) -> str {
+    let out: Vec<str> = []
+    for i in 0..f.entities.len() {
+        let e = f.entities[i]
+        let is_other = JUMPS.contains(" ${e.kind} ") || e.kind == "call" || (e.kind == "try" && f.lang == .Swift)
+        if is_other != is_branches && (is_flow(e.kind) || is_other) {
+            let of = if (is_part(e.kind) || e.kind == "catch") && e.inside != NONE { "${f.entities[e.inside].kind} > " } else { "" }
+            let written = if e.kind is "condition" | "subject" | "target" | "value" { " ${f.written(i)}" } else if is_other { " ${e.name}" } else { "" }
+            let said = e.words.filter({ w => !is_branches || w != "unused" })
+            let words = if said.is_empty() { "" } else { " (${std.text.join(said, " ")})" }
+            out.push("$of${if e.kind == "loop" { e.name.clone() } else { e.kind.clone() }}$written$words\n")
+        }
+    }
+    std.text.join(out, "")
+}
+
+test "branches and loops in Kotlin" {
+    let f = kotlin("""
+        fun a() {
+            if (b) { c() } else if (d) return else { }
+            when (val e = f()) { is G, 2 -> null; else if h -> i(); else -> { while (j) { if (k) l() } } }
+            for (m in n) { break }
+            do { } while (true)
+            try { o() } catch (p: Q) { throw p } finally { }
+            r.also { return }
+        }
+        """)
+    assert f.error_at is .None
+    assert flow(f, true) == """
+        if
+        if > condition b
+        if > branch
+        if > condition d
+        if > branch (leaving)
+        if > branch (empty else)
+        when
+        when > subject val e = f()
+        when > condition is G
+        when > condition 2 (number)
+        when > branch (null)
+        when > condition h
+        when > branch
+        when > branch (else)
+        while (alone)
+        loop > condition j
+        loop > body
+        if (alone)
+        if > condition k
+        if > branch
+        for
+        loop > subject n
+        loop > body (leaving)
+        do
+        loop > body (empty)
+        loop > condition true (boolean)
+        try
+        try > body
+        try > catch (leaving rethrows)
+        try > finally (empty)
+
+        """
+}
+
+test "branches and loops in Swift" {
+    provide { TreeSitter } {
+        let f = Grammars.load().read_all(.Swift, "a.swift", """
+            func a() {
+                if b, let c = d() { e() } else if #available(iOS 17, *) { return } else { }
+                guard let self else { return }
+                switch f { case .g(let h), .i: j(); case 1: fallthrough; default: break }
+                for k in l where k > 1 { if m { n() } }
+                while o, p { }
+                repeat { q() } while r
+                do { try s() } catch let t as U { throw t } catch { }
+            }
+            """, false)?
+        assert f.error_at is .None
+        assert flow(f, true) == """
+            if
+            if > condition b
+            if > condition let c = d()
+            if > branch
+            if > condition #available(iOS 17, *)
+            if > branch (leaving)
+            if > branch (empty else)
+            guard
+            guard > condition let self
+            guard > branch (leaving else)
+            switch
+            switch > subject f
+            switch > condition .g(let h)
+            switch > condition .i
+            switch > branch
+            switch > condition 1 (number)
+            switch > branch
+            switch > branch (leaving else)
+            for
+            loop > subject l
+            loop > condition k > 1
+            operation
+            operation > operand (left)
+            operation > operand (number right)
+            loop > body
+            if (alone)
+            if > condition m
+            if > branch
+            while
+            loop > condition o
+            loop > condition p
+            loop > body (empty)
+            repeat
+            loop > body
+            loop > condition r
+            do
+            do > body
+            do > catch (rethrows leaving)
+            catch > condition let t as U
+            do > catch (empty)
+
+            """
+        assert f.entities.filter({ e => e.kind == "catch" })[0].name == "t"
+    }
+}
+
+test "statements in Kotlin" {
+    let f = kotlin("""
+        fun a(): Int {
+            b.c = d()
+            e[f()] += 1
+            @G g = null
+            h++
+            i { return@i j() }
+            if (k) l() else { m(); n() }
+            val o = if (p) q() else r()
+            try { s() } finally { t() }
+            (val u, val v) = w
+            throw X()
+        }
+        """)
+    assert f.error_at is .None
+    assert flow(f, false) == """
+        assignment c
+        assignment > target b.c
+        assignment > value d()
+        call d
+        assignment e
+        assignment > target e[f()]
+        call f
+        assignment > value 1 (number)
+        assignment g
+        assignment > target g
+        assignment > value null (null)
+        assignment h
+        assignment > target h
+        call i (unused)
+        return return (labelled alone)
+        return > value j()
+        call j
+        call l (alone unused)
+        call m (unused)
+        call n (unused)
+        call q (alone)
+        call r (alone)
+        call s (alone unused)
+        call t (alone unused)
+        throw throw
+        throw > value X()
+        call X
+
+        """
+}
+
+test "statements in Swift" {
+    provide { TreeSitter } {
+        let f = Grammars.load().read_all(.Swift, "a.swift", """
+            func a() async throws {
+                b.c[0] += try! d()
+                try await e { f() }
+                if g { h() } else { i(); return }
+                let j = try? await k.l
+                outer: for await m in n { continue outer }
+                throw o
+            }
+            func p() -> Q { q() }
+            func r() -> some S { t(); u() }
+            """, false)?
+        assert f.error_at is .None
+        assert f.entities[0].modifiers == ["async", "throws"]
+        assert flow(f, false) == """
+            assignment c
+            assignment > target b.c[0]
+            call b.c
+            assignment > value try! d()
+            try try (forced)
+            call d
+            try try
+            await await
+            call e (unused)
+            call f (alone)
+            call h (alone unused)
+            call i (unused)
+            return return
+            try try (optional)
+            await await
+            await await
+            continue continue (labelled alone)
+            throw throw
+            throw > value o
+            call q (alone)
+            call t
+            call u
+
+            """
+    }
+}
+
+test "code in branches and loops belongs to what's around them" {
+    let f = kotlin("fun a() { b(c = { if (d) { try { e() } finally { } } }) }")
+    let e = call(f, "e")
+    assert f.entities[e.parent].name == "b" && f.entities[e.inside].kind == "lambda"
+}
+
+test "literals are only that" {
+    for (code, word) in [("null", "null"), ("nil", "null"), ("true", "boolean"), ("-1.5e-3f", "number"), ("0xFF_00uL", "number"), ("1_000L", "number"), ("\"a $${b(\"}\")} \\\" ž\"", "string"), ("\"\"\" \"a\" \"\"\"\"", "string"), ("\"\\(a(\")\"))\"", "string")] {
+        assert literal_words(code) == [word.clone()]
+    }
+    for code in ["", "a", "nullable", "16.dp", "1 + 2", "\"a\" + \"b\"", "\"a\".b()", "\"a", "\"$${\"$${\"", "-", "a ?: null", "{}"] {
+        assert literal_words(code).is_empty()
+    }
+}
+
+test "loops and context parameters" {
+    let f = read_kotlin("a.kt", """
+        context(scope: ColumnScope, _: a.RowScope)
+        fun a() {
+            for (x in once()) { many(); box { inner() } }
+            while (once()) many()
+            do { if (x) many() } while (once())
+            once()
+        }
+        context(BoxScope)
+        fun b() {}
+        """, true)
+    assert f.error_at is .None
+    let contexts: Vec<str> = []
+    for e in f.entities {
+        if e.kind == "context" {
+            contexts.push("${f.entities[e.parent].name}:${e.name}:${e.type_name()}")
+        }
+        if e.kind == "call" {
+            assert e.words.contains("repeated") == (e.name == "many" || e.name == "box")
+        }
+    }
+    assert std.text.join(contexts, " ") == "a:scope:ColumnScope a:_:a.RowScope b::BoxScope"
+}
+
+test "Swift code says which types it mentions, and where" {
+    provide { TreeSitter } {
+        let f = Grammars.load().read_all(.Swift, "a.swift", """
+            struct Home: View {
+                let row: Row?
+                var body: some View { Card.Header(title: "\\(Name())") }
+            }
+            extension Home { static let all = [Side.self, Host<Main>(Main.init)] }
+            #Preview { let x = Home() }
+            """, false)?
+        let found: Vec<str> = []
+        for m in f.mentions {
+            found.push("${if m.owner == NONE { "-" } else { f.entities[m.owner].name }}:${m.name}")
+        }
+        assert std.text.join(found, " ") == "Home:View row:Row body:View body:Card body:Header body:Name all:Side all:Host all:Main Preview:Home"
+        assert outline(f).ends_with("macro Preview\n  property x = Home() local\n    call Home\n")
+    }
+}
+
+test "Swift calls keep their receiver and argument names" {
+    provide { TreeSitter } {
+        let f = Grammars.load().read_all(.Swift, "a.swift", """
+            import SwiftUI
+            func load() {
+                DispatchQueue.main.async { self.items.add(item, at: 0) }
+                make().show(rows.map { $0.id }, id: name)
+            }
+            """, false)?
+        assert outline(f) == """
+            import SwiftUI
+            function load: Void top-level
+              call DispatchQueue.main.async
+                call self.items.add
+              call make
+              call show
+                call rows.map
+
+            """
+        assert call(f, "self.items.add").passes == ["at"]
+        assert call(f, "show").modifies == [call(f, "make").node]
+        assert call(f, "show").passes == ["id"]
+    }
+}
+
+/// How the operations in some code are nested, with parentheses around each.
+priv fn nested(f: Reading, e: u64) -> str {
+    let kind = f.entities[e].kind.clone()
+    let out = if kind == "operation" { "(${f.entities[e].name}" } else { "(?" }
+    for i in e + 1..f.entities[e].next {
+        let one = f.entities[i]
+        if one.inside != e {
+            continue
+        }
+        let inner = [k for k in i + 1..one.next if f.entities[k].kind is "operation" | "ternary" && one.values.contains(f.entities[k].node)]
+        let is_ternary = i + 1 < one.next && f.entities[i + 1].kind == "ternary"
+        out.push(if one.kind == "type" { " ${one.name}" } else if !inner.is_empty() { " ${nested(f, inner[0])}" } else if is_ternary { " ${nested(f, i + 1)}" } else { " ${f.written(i)}" })
+    }
+    "$out)"
+}
+
+/// The first operation in a file, as `nested` writes it.
+priv fn first_operation(f: Reading) -> str {
+    for i in 0..f.entities.len() {
+        if f.entities[i].kind is "operation" | "ternary" {
+            return nested(f, i)
+        }
+    }
+    ""
+}
+
+priv fn kotlin_operation(code: str) -> str {
+    first_operation(read_kotlin("a.kt", "fun a() { val b = $code }", false))
+}
+
+test "operators in Kotlin bind like the compiler says" {
+    assert kotlin_operation("a == null && !c || d as? E? != 1") == "(|| (&& (== a null) (! c)) (!= (as? d E) 1))"
+    assert kotlin_operation("a - b - c * d") == "(- (- a b) (* c d))"
+    assert kotlin_operation("a ?: b until c + 1") == "(?: a (until b (+ c 1)))"
+    assert kotlin_operation("a !in 0..<b || c is D") == "(|| (!in a (..< 0 b)) (is c D))"
+    assert kotlin_operation("!!a") == "(! (! a))"
+    assert kotlin_operation("!a.b()!!") == "(! (!! a.b()))"
+    assert kotlin_operation("!(a && b)") == "(! (&& a b))"
+    assert kotlin_operation("-1") == ""
+    assert kotlin_operation("-c") == "(- c)"
+}
+
+priv fn place_of(f: Reading, name: str) -> u64 {
+    [i for i in 0..f.entities.len() if f.entities[i].kind == "call" && f.entities[i].name == name][0]
+}
+
+test "code around Kotlin operators stays where it was" {
+    let f = read_kotlin("a.kt", "fun a() { b(x) { if (c) d() else { e() } } ?: f(!g()) }", false)
+    assert flow(f, true) == """
+        operation (alone)
+        operation > operand (left)
+        if (alone)
+        if > condition c
+        if > branch
+        if > branch (else)
+        operation > operand (right)
+        operation
+        operation > operand
+
+        """
+    let (d, e, g) = (place_of(f, "d"), place_of(f, "e"), place_of(f, "g"))
+    assert f.entities[f.entities[d].parent].name == "b" && f.entities[f.entities[g].parent].name == "f"
+    assert !rules_see(f).can_both_run(d, e) && rules_see(f).can_both_run(e, g)
+}
+
+priv fn swift_operation(g: Grammars, code: str) -> str needs { TreeSitter } fails { Unparsable } {
+    first_operation(g.read_all(.Swift, "a.swift", "func a() { let b = $code }", false)?)
+}
+
+test "operators in Swift bind like the compiler says" {
+    provide { TreeSitter } {
+        let g = Grammars.load()
+        assert swift_operation(g, "a == nil && !c || d as? E != 1")? == "(|| (&& (== a nil) (! c)) (!= (as? d E) 1))"
+        assert swift_operation(g, "a.b > 0 && c is D && e")? == "(&& (&& (> a.b 0) (is c D)) e)"
+        assert swift_operation(g, "a >= b || c")? == "(|| (>= a b) c)"
+        assert swift_operation(g, "a ?? b ?? c")? == "(?? a (?? b c))"
+        assert swift_operation(g, "a == b ? c : d + 1")? == "(? (== a b) c (+ d 1))"
+        assert swift_operation(g, "a ? b : c ? d : e")? == "(? a b (? c d e))"
+        assert swift_operation(g, "!a.b(c).d == e")? == "(== (! a.b(c).d) e)"
+        assert swift_operation(g, "!(a && b)")? == "(! (&& a b))"
+        assert swift_operation(g, "a!.b!")? == "(! a!.b)"
+        assert swift_operation(g, "-1")? == ""
+        assert swift_operation(g, "c(&d, .e)")? == ""
+    }
+}
+
+/// Every name that's used without a call, with what's before its last dot.
+priv fn references(f: Reading) -> str {
+    let out: Vec<str> = []
+    for i in 0..f.entities.len() {
+        if f.entities[i].kind == "reference" {
+            let before = [f.written(k) for k in i + 1..f.entities[i].next if f.entities[k].kind == "receiver"]
+            out.push(if before.is_empty() { f.entities[i].name.clone() } else { "${f.entities[i].name} <${before[0]}>" })
+        }
+    }
+    std.text.join(out, ", ")
+}
+
+priv fn kotlin_references(code: str) -> str {
+    references(read_kotlin("a.kt", "fun a() { $code }", false))
+}
+
+test "names used without a call in Kotlin" {
+    assert kotlin_references("a.b.c") == "a.b.c <a.b>"
+    assert kotlin_references("a.b.c()") == "a.b <a>"
+    assert kotlin_references("a?.b?.c()") == "a, .b <a>"
+    assert kotlin_references("a().b.c") == ".b.c <a().b>"
+    assert kotlin_references("a[b].c") == "a, b, .c <a[b]>"
+    assert kotlin_references("this.a; super.b(); this(c)") == "this.a <this>, c"
+    assert kotlin_references("a(b = c, ::d, E::f, G::class)") == "c, d, E, f <E>, G"
+    assert kotlin_references("val a: B = c; for (d in e) { }; f { g, h -> i }") == "c, e, i"
+    assert kotlin_references("\"$$a $${b.c} $$this d…\"; return@e") == "a, b.c <b>, this"
+    assert kotlin_references("a.b = c; d++") == "a.b <a>, c, d"
+    assert read_kotlin("a.kt", ".a()", true).error_at is .Some(_)
+}
+
+priv fn swift_references(g: Grammars, code: str) -> str needs { TreeSitter } fails { Unparsable } {
+    references(g.read_all(.Swift, "a.swift", "func a() { $code }", false)?)
+}
+
+test "names used without a call in Swift" {
+    provide { TreeSitter } {
+        let g = Grammars.load()
+        assert swift_references(g, "a.b.c")? == "a.b.c <a.b>"
+        assert swift_references(g, "a.b.c()")? == "a.b <a>"
+        assert swift_references(g, "a().b")? == ".b <a()>"
+        assert swift_references(g, "!a.b")? == "a.b <a>"
+        assert swift_references(g, "a(b: c, .d, \\.e)")? == "c, .d, .e <\\>"
+        assert swift_references(g, "let a: B = c; for d in e { }; f { g in h }")? == "c, e, h"
+        assert swift_references(g, "if let a { }; if let b = c { }; guard case .d = e else { return }")? == "a, c, e"
+        assert swift_references(g, "switch a { case .b(let c): d; case e: f }")? == "a, d, e, f"
+        assert swift_references(g, "(a: b, c); [d: e]; f { } g: { }; \"\\(h)\"")? == "b, c, d, e, h"
+    }
+}
+
+/// Whether function `a` uses the first thing called `b`.
+priv fn is_used_in(f: Reading) -> bool {
+    let seen = rules_see(f)
+    let (fun, declared) = (NONE, NONE)
+    for i in 0..seen.entities.len() {
+        if seen.entities[i].name == "a" && fun == NONE {
+            fun = i
+        } else if seen.entities[i].name == "b" && declared == NONE {
+            declared = i
+        }
+    }
+    seen.uses(fun, seen.entities[fun].next(), declared)
+}
+
+test "what uses a parameter or variable" {
+    for (code, is_used) in [
+        ("fun a(b: B) { c(b) }", true), ("fun a(b: B) { b.c() }", true), ("fun a(b: B) { b() }", true), ("fun a(b: B, c: C = b) { }", true),
+        ("fun a(b: B) { c { \"$${b.d}\" } }", true), ("fun a(b: B) { c.b }", false), ("fun a(b: C.() -> D) { c.d.b() }", true), ("fun a(b: B) { c(b = d) }", false), ("fun a(b: B) { \"b\" }", false),
+        ("fun a() { val b = c; d(b) }", true), ("fun a() { val b = c; d(e.b) }", false), ("class a { val b = c; fun d(e: a) = e.b }", true),
+    ] {
+        assert is_used_in(read_kotlin("a.kt", code.clone(), false)) == is_used
+    }
+    provide { TreeSitter } {
+        let g = Grammars.load()
+        for (code, is_used) in [("struct a { @State var b = c; init() { _b = d } }", true), ("struct a { @State var b = c; func d() { e($$b) } }", true), ("func a(b: B) { c(b: d) }", false), ("func a(b: B) { if let b { } }", true)] {
+            assert is_used_in(g.read_all(.Swift, "a.swift", code.clone(), false)?) == is_used
+        }
+    }
+}
+
+/// Every type and what's in it, as "kind written (words and modifiers)".
+priv fn types(f: Reading) -> str {
+    let out: Vec<str> = []
+    for i in 0..f.entities.len() {
+        let e = f.entities[i]
+        if e.kind is "type" | "type-argument" | "type-parameter" | "supertype" | "receiver" | "input" | "result" && e.to > 0 {
+            let said = std.text.join([w.clone() for w in e.words], " ")
+            let more = std.text.join([m.clone() for m in e.modifiers], " ")
+            let around = "$said $more".trim()
+            out.push("${e.kind} ${f.written(i)}${if around.is_empty() { "" } else { " ($around)" }}")
+        }
+    }
+    std.text.join(out, "; ")
+}
+
+priv fn kotlin_types(code: str) -> str {
+    types(kotlin(code))
+}
+
+test "types in Kotlin" {
+    assert kotlin_types("val a: B<in C, *>?") == "type B<in C, *>? (nullable); type-argument in C (in); type-argument *"
+    assert kotlin_types("fun a(b: suspend C?.(D) -> E) { }") == "type suspend C?.(D) -> E (suspend); receiver C? (nullable); input D; result E"
+    assert kotlin_types("fun <reified A : B> C<D>?.e() where A : F { }") == "type-parameter reified A : B (reified); type B; type F; receiver C<D>? (nullable); type-argument D"
+    assert kotlin_types("class A<out B>(c: (D)?) : E<B>()") == "type (D)? (nullable); type-parameter out B (out); supertype E<B>; type-argument B"
+    assert kotlin_types("val a = b<C<D>>() as E<F>") == "type-argument C<D>; type-argument D; type E<F>; type-argument F"
+}
+
+test "types in Swift" {
+    provide { TreeSitter } {
+        let g = Grammars.load()
+        for (code, expected) in [
+            ("let a: [B: C?]!", "type [B: C?]! (forced); type-argument B; type-argument C? (nullable)"),
+            ("func a(b: @escaping (inout C) async -> ()) { }", "type (inout C) async -> () (async); input C (inout); result ()"),
+            ("func a<B: C>() -> some D where B: E { }", "type-parameter B: C; type C; type E; result some D (some)"),
+            ("struct A: B<C> { let d: (any E)? }", "type (any E)? (nullable any); supertype B<C>; type-argument C"),
+        ] {
+            assert types(g.read_all(.Swift, "a.swift", code.clone(), false)?) == expected
+        }
+        let f = g.read_all(.Swift, "a.swift", "extension A<B> { }\nfinal class C { class func d(e: inout F, g: H...) { } }", false)?
+        assert outline(f) == "extension A top-level\nclass C final top-level\n  function d: Void class empty\n    parameter e: F inout\n    parameter g: H ...\n"
+        assert f.entities[0].type_arguments[0].name == "B"
+    }
+}
+
+test "modifiers in Kotlin" {
+    let f = kotlin("class A(private val b: C) {\n  var d = 1\n    private set\n  future inline fun e() { f to object : G { } }\n}\n")
+    assert f.error_at is .None
+    assert outline(f) == "class A top-level\n  parameter b: C private property\n  property d var private set\n  function e: Unit future inline\n"
+}
+
+/// Comments and documentation, as "kind words [what it's in]: text".
+priv fn notes(f: Reading) -> str {
+    let out: Vec<str> = []
+    for i in 0..f.entities.len() {
+        let e = f.entities[i]
+        if e.kind is "comment" | "doc" | "tag" || (e.kind == "subject" && f.entities[e.inside].kind == "tag") {
+            let kind = if e.kind is "tag" | "subject" { "${e.kind} ${e.name}" } else { e.modifiers[0].clone() }
+            let around = if e.inside == NONE { "" } else if f.entities[e.inside].name.is_empty() { f.entities[e.inside].kind.clone() } else { f.entities[e.inside].name.clone() }
+            let words = if e.words.is_empty() { "" } else { " empty" }
+            out.push("$kind$words [$around]${if e.kind == "subject" { "" } else { ": ${std.text.join(std.text.split(f.written(i), "\n"), "|")}" }}")
+        }
+    }
+    std.text.join(out, "\n")
+}
+
+test "comments are in the code around them" {
+    let f = kotlin("// a\n// b\n\n// c\nfun d() { // e\n  // f\n  g { /* h */ i() }\n  // j\n}\n// k")
+    assert notes(f) == "// []: a|b\n// []: c\n// [d]: e\n// [d]: f\n/* [lambda]: h\n// [d]: j\n// []: k"
+    let g = kotlin("fun a() = b + /* c */ d\nfun e() { when (f) { g -> { true // h\n } } }\nval i = \"// j\"")
+    assert notes(g) == "/* [a]: c\n// [e]: h"
+    // Everything still points at the right place.
+    for f in [f.clone(), g.clone()] {
+        for i in 0..f.entities.len() {
+            let e = f.entities[i]
+            assert e.next > i && e.next <= f.entities.len()
+            if e.inside != NONE {
+                assert e.inside < i && f.entities[e.inside].next >= e.next
+            }
+        }
+        for a in f.arms {
+            assert f.entities[a.from].kind == "branch" && f.entities[a.from].next == a.to
+        }
+    }
+}
+
+test "documentation in Kotlin" {
+    let f = kotlin("/** A **/\n@B\nclass C(\n  /** D */ val e: F,\n) {\n  /** G */\n  constructor() : this(1)\n  @H\n  /** I */\n  fun j() { }\n}\n/**\n * K\n * @param l M\n *   n\n * ```\n * @O\n * ```\n * @param[p]\n * @see q\n * @return r\n */\n// s\nfun t() { }")
+    assert notes(f) == "/** [e]: D\n/** [C]: I\n/** [C]: A\n// []: s\n/** [t]: K|@param l M|  n|```|@O|```|@param[p]|@see q|@return r\ntag param [doc]: @param l M|  n|```|@O|```\nsubject l [param]\ntag param empty [doc]: @param[p]\nsubject p [param]\ntag see [doc]: @see q\nsubject q [see]\ntag return [doc]: @return r"
+}
+
+test "comments and documentation in Swift" {
+    provide { TreeSitter } {
+        let g = Grammars.load()
+        let f = g.read_all(.Swift, "a.swift", """
+            /// A
+            ///
+            /// - Parameters:
+            ///   - b: C
+            ///   - d:
+            /// - Returns: E
+            /// - Note: F
+            @G func h(b: B, d: D) -> E { /* i */ j() }
+            struct K {
+                /// L
+                // m
+                let n = 1
+                /// O
+                init() { }
+            }
+            func p() {
+                switch q {
+                case .r:
+                    s()
+                    // t
+                // u
+                default: break // v
+                }
+            }
+            """, false)?
+        assert f.error_at is .None
+        assert notes(f) == "/* [h]: i\n/// [h]: A||- Parameters:|  - b: C|  - d:|- Returns: E|- Note: F\ntag Parameter [doc]: - b: C\nsubject b [Parameter]\ntag Parameter empty [doc]: - d:\nsubject d [Parameter]\ntag Returns [doc]: - Returns: E\n/// [K]: L\n// [K]: m\n// [p]: t\n// [p]: u\n// [p]: v"
+        let branches: Vec<str> = []
+        for i in 0..f.entities.len() {
+            if f.entities[i].kind == "comment" {
+                branches.push("${f.written(i)}${f.arms.filter({ a => a.holds(i) }).len()}")
+            }
+        }
+        assert std.text.join(branches, " ") == "i0 L0 m0 t1 u0 v1"
+    }
+}

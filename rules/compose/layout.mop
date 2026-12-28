@@ -1,0 +1,204 @@
+# What a composable puts on screen.
+
+rule compose.one-layout {
+  filed 2026-12-24
+  reason "A composable that puts several things side by side relies on where it is called: in a Row they line up, in a Box they overlap. Wrap them in one layout, or make it an extension on the scope it needs, such as `ColumnScope`."
+  source "https://slackhq.github.io/compose-lints/rules/#do-not-emit-multiple-pieces-of-content"
+
+  when kotlin {
+    compose.side-by-side(Fun, First, Second)
+  }
+  warning at Fun "`{Fun}` puts `{First}` and `{Second}` side by side; wrap them in one layout"
+
+  kotlin {
+    bad """
+      @Composable
+      fun InnerContent() {
+          Text("Title")
+          Button(onClick = {}) { Text("Open") }
+      }
+    """
+
+    bad """
+      @Composable
+      fun Tags(tags: List<Tag>) {
+          Text("Tags")
+          for (tag in tags) Text(tag.name)
+      }
+    """
+
+    good """
+      @Composable
+      fun InnerContent(modifier: Modifier = Modifier) {
+          Column(modifier) {
+              Text("Title")
+              Button(onClick = {}) { Text("Open") }
+          }
+      }
+    """
+
+    good """
+      @Composable
+      private fun ColumnScope.InnerContent() {
+          Text("Title")
+          Text("Subtitle")
+      }
+    """
+
+    good """
+      @Composable
+      fun Avatar(url: String?, modifier: Modifier = Modifier) {
+          // Only one of them is shown
+          if (url != null) Image(url, modifier) else Box(modifier.size(24.dp))
+      }
+    """
+  }
+}
+
+rule compose.no-loose-loop {
+  filed 2026-12-24
+  reason "A loop puts one thing on screen for each item, side by side, so how they line up depends on where the composable is called. Put the loop in a layout, or make the composable an extension on the scope it needs, such as `ColumnScope`."
+  source "https://slackhq.github.io/compose-lints/rules/#do-not-emit-multiple-pieces-of-content"
+
+  when kotlin {
+    compose.unit-composable(Fun)
+    not compose.scope(Fun)
+    not compose.not-for-layouts(Fun)
+    any {
+      all {
+        Fun encloses call Shown
+        Shown is repeated
+      }
+      all {
+        Fun encloses call Loop
+        kotlin.loop-function(Loop)
+        Loop encloses call Shown
+      }
+    }
+    compose.layout(Shown)
+    not compose.uses-context-scope(Fun, Shown)
+    # `compose.one-layout` reports these, and one layout around everything fixes both
+    not compose.side-by-side(Fun, First, Second)
+  }
+  warning at Fun "`{Fun}` puts a loose `{Shown}` on screen for each item; put the loop in a layout"
+
+  kotlin {
+    bad """
+      @Composable
+      fun Stops(stops: List<Stop>) {
+          for (stop in stops) {
+              Text(stop.name)
+          }
+      }
+    """
+
+    bad """
+      @Composable
+      fun Stops(stops: List<Stop>) {
+          stops.forEach { Text(it.name) }
+      }
+    """
+
+    good """
+      @Composable
+      fun Stops(stops: List<Stop>, modifier: Modifier = Modifier) {
+          Column(modifier) {
+              for (stop in stops) Text(stop.name)
+          }
+      }
+    """
+
+    good """
+      @Composable
+      private fun ColumnScope.Stops(stops: List<Stop>) {
+          for (stop in stops) Text(stop.name)
+      }
+    """
+  }
+}
+
+rule compose.emit-or-return {
+  filed 2026-12-24
+  reason "A composable either shows something or gives a value back. If callers need control over what it shows, let them pass a state object or callbacks in."
+  source "https://android.googlesource.com/platform/frameworks/support/+/androidx-main/compose/docs/compose-api-guidelines.md#emit-xor-return-a-value"
+
+  when kotlin {
+    compose.composable(Fun)
+    Fun returns-value
+    Fun encloses call Shown
+    any {
+      Shown calls compose.drawing
+      # A name such as `RippleConfiguration()` could be a value, so for libraries only the clear ones.
+      Shown named /^(Text|BasicText|TextField|BasicTextField|Image|Icon|Button|IconButton|Box|BoxWithConstraints|Row|Column|FlowRow|FlowColumn|LazyColumn|LazyRow|Layout|SubcomposeLayout|Surface|Scaffold|Card|Canvas|Spacer)$/
+    }
+    not Fun evaluates-to Shown
+  }
+  warning at Fun "`{Fun}` returns a value and also shows `{Shown}`; do one of the two"
+
+  kotlin {
+    bad """
+      @Composable
+      fun InputField(): InputState {
+          val state = remember { InputState() }
+          TextField(state.text)
+          return state
+      }
+    """
+
+    good """
+      @Composable
+      fun InputField(state: InputState, modifier: Modifier = Modifier) {
+          TextField(state.text, modifier)
+      }
+    """
+
+    good """
+      @Composable
+      fun rememberInputState(): InputState = remember { InputState() }
+    """
+  }
+}
+
+rule compose.avoid-subcomposition {
+  filed 2026-12-24
+  reason "`BoxWithConstraints` and `SubcomposeLayout` compose their content while measuring, which costs more and breaks intrinsic sizes. Try a custom `Layout` or a layout modifier first. To show something else when there is less space, compose both versions in a `Layout` and place the one that fits. Subcomposition is for what those can't solve: using the parent's constraints during composition, using the size of one child to compose another, or composing a long list lazily, only the items that are visible."
+  source "https://developer.android.com/reference/kotlin/androidx/compose/ui/layout/SubcomposeLayout.composable"
+
+  when kotlin {
+    Layout is call
+    any {
+      Layout calls "androidx.compose.foundation.layout.BoxWithConstraints"
+      Layout calls "androidx.compose.ui.layout.SubcomposeLayout"
+    }
+  }
+  info at Layout "`{Layout}` composes during measuring; check whether a custom layout or `Modifier.layout` would do"
+
+  kotlin {
+    bad """
+      @Composable
+      fun Strip(text: String, modifier: Modifier = Modifier) {
+          BoxWithConstraints(modifier) {
+              Text(text, Modifier.widthIn(max = maxWidth * 0.6f))
+          }
+      }
+    """
+
+    good """
+      @Composable
+      fun Strip(text: String, modifier: Modifier = Modifier) {
+          Box(modifier) { Text(text, Modifier.maxWidthFraction(0.6f)) }
+      }
+    """
+
+    good """
+      @Composable
+      fun Pill(status: Status, modifier: Modifier = Modifier) {
+          Layout(contents = listOf({ NamedPill(status) }, { IconPill(status) }), modifier) { (named, icon), constraints ->
+              val full = named.first().measure(Constraints())
+              val shown = if (full.width <= constraints.maxWidth) full else icon.first().measure(constraints)
+              layout(shown.width, shown.height) { shown.place(0, 0) }
+          }
+      }
+    """
+  }
+}

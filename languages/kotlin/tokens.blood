@@ -1,0 +1,472 @@
+namespace mop
+
+/// What a Kotlin token is. Words that are only sometimes keywords, such as `data`, are `Name`.
+@derive(Copy, Eq)
+pub enum K {
+    End
+    Name
+    /// Numbers, characters, `null`, `true` and `false`.
+    Literal
+    Quote
+    EndQuote
+    OpenHole
+    CloseHole
+    OpenParen
+    CloseParen
+    OpenBrace
+    CloseBrace
+    OpenBracket
+    CloseBracket
+    Comma
+    Semicolon
+    Colon
+    ColonColon
+    Dot
+    SafeDot
+    Question
+    Arrow
+    At
+    Less
+    Greater
+    Assign
+    Star
+    And
+    Bang
+    BangBang
+    IncDec
+    /// `+` and `-`, which can also come before an operand.
+    Sign
+    /// Every other operator that sits between two operands.
+    Operator
+    /// `&&`, `||` and `?:`, which may start a line.
+    LineOperator
+    Package
+    Fun
+    Val
+    Var
+    Class
+    Interface
+    Object
+    TypeAlias
+    If
+    Else
+    When
+    For
+    While
+    Do
+    Try
+    Return
+    Throw
+    Break
+    Continue
+    This
+    Super
+    Is
+    As
+    In
+    Unknown
+}
+
+@derive(Copy)
+pub struct KotlinToken {
+    pub kind: K
+    pub start: u64
+    pub end: u64
+    /// Whether a line break comes before it.
+    pub newline: bool
+    /// For an opening bracket or quote, the index of the one that closes it.
+    pub close: u64 = NONE
+}
+
+pub struct KotlinTokens {
+    pub all: Vec<KotlinToken>
+    /// Where a bracket or string is left open, or closed without being opened.
+    pub broken_at: Option<u64>
+    /// Where each comment starts and ends.
+    pub comments: Vec<(u64, u64)>
+}
+
+/// A string being read: how it ends, and how many braces are open in its current `${}`.
+@derive(Copy)
+priv struct OpenString {
+    raw: bool
+    dollars: u64
+    braces: u64
+}
+
+priv struct Lexer {
+    src: str
+    at: u64
+    newline: bool
+    out: Vec<KotlinToken>
+    strings: Vec<OpenString>
+    open: Vec<u64>
+    broken_at: Option<u64>
+    comments: Vec<(u64, u64)> = []
+}
+
+/// How many bytes the character that starts with `c` has in UTF-8.
+priv fn width(c: u8) -> u64 {
+    if c < 0xC0 { 1 } else if c < 0xE0 { 2 } else if c < 0xF0 { 3 } else { 4 }
+}
+
+/// Whether the character `n` bytes ahead can start a name.
+priv fn Lexer.is_name_start(l: Lexer, n: u64) -> bool {
+    let c = l.peek(n)
+    if c < 128 {
+        return std.text.is_ascii_alpha(c) || c == '_'
+    }
+    // Nearly everything else is a letter in some language. What starts with these two bytes is mostly punctuation,
+    // such as `…` and a space that doesn't break.
+    let second = l.peek(n + 1)
+    if c == 0xC2 {
+        second is 0xAA | 0xB5 | 0xBA
+    } else if c == 0xE2 {
+        second == 0x84 || second >= 0xB0
+    } else {
+        c > 0xC2 && !(c == 0xEF && second == 0xBB && l.peek(n + 2) == 0xBF)
+    }
+}
+
+priv fn Lexer.is_name_part(l: Lexer, n: u64) -> bool {
+    l.is_name_start(n) || std.text.is_ascii_digit(l.peek(n))
+}
+
+priv fn keyword(word: str) -> K {
+    match word {
+        "package" => .Package
+        "fun" => .Fun
+        "val" => .Val
+        "var" => .Var
+        "class" => .Class
+        "interface" => .Interface
+        "object" => .Object
+        "typealias" => .TypeAlias
+        "if" => .If
+        "else" => .Else
+        "when" => .When
+        "for" => .For
+        "while" => .While
+        "do" => .Do
+        "try" => .Try
+        "return" => .Return
+        "throw" => .Throw
+        "break" => .Break
+        "continue" => .Continue
+        "this" => .This
+        "super" => .Super
+        "is" => .Is
+        "as" => .As
+        "in" => .In
+        "null" => .Literal
+        "true" => .Literal
+        "false" => .Literal
+        _ => .Name
+    }
+}
+
+pub fn kotlin_tokens(src: str) -> KotlinTokens {
+    let l = Lexer { src: src.clone(), at: 0, newline: true, out: [], strings: [], open: [], broken_at: .None }
+    l.at = mark_length(src)
+    if l.peek(0) == '#' && l.peek(1) == '!' {
+        l.skip_line()
+    }
+    while l.at < src.len() {
+        l.next_token()
+    }
+    if !l.open.is_empty() {
+        l.break_at(l.out[l.open[0]].start)
+    }
+    l.push(.End, 0)
+    KotlinTokens { all: l.out.clone(), broken_at: l.broken_at, comments: l.comments.clone() }
+}
+
+/// The byte `n` places ahead, or 0 past the end.
+priv fn Lexer.peek(l: Lexer, n: u64) -> u8 {
+    if l.at + n < l.src.len() { l.src.byte(l.at + n) } else { 0 }
+}
+
+priv fn Lexer.break_at(mut l: Lexer, at: u64) {
+    if l.broken_at is .None {
+        l.broken_at = .Some(std.num.min(at, l.src.len()))
+    }
+}
+
+/// Adds a token of `len` bytes, pairing it up if it opens or closes something.
+priv fn Lexer.push(mut l: Lexer, kind: K, len: u64) {
+    let i = l.out.len()
+    if closes(kind) != .Unknown {
+        if !l.open.is_empty() && l.out[l.open[l.open.len() - 1]].kind == closes(kind) {
+            l.out[l.open[l.open.len() - 1]].close = i
+            l.open.truncate(l.open.len() - 1)
+        } else {
+            l.break_at(l.at)
+        }
+    }
+    if kind is .Quote | .OpenHole | .OpenParen | .OpenBrace | .OpenBracket {
+        l.open.push(i)
+    }
+    l.out.push(KotlinToken { kind, start: l.at, end: l.at + len, newline: l.newline })
+    l.at += len
+    l.newline = false
+}
+
+priv fn closes(kind: K) -> K {
+    match kind {
+        .EndQuote => .Quote
+        .CloseHole => .OpenHole
+        .CloseParen => .OpenParen
+        .CloseBrace => .OpenBrace
+        .CloseBracket => .OpenBracket
+        _ => .Unknown
+    }
+}
+
+priv fn Lexer.skip_line(mut l: Lexer) {
+    while l.at < l.src.len() && l.src.byte(l.at) != '\n' {
+        l.at += 1
+    }
+}
+
+/// Block comments nest in Kotlin.
+priv fn Lexer.skip_comment(mut l: Lexer) {
+    let start = l.at
+    let depth: u64 = 0
+    while l.at < l.src.len() {
+        if l.peek(0) == '/' && l.peek(1) == '*' {
+            depth += 1
+            l.at += 2
+        } else if l.peek(0) == '*' && l.peek(1) == '/' {
+            depth -= 1
+            l.at += 2
+            if depth == 0 {
+                return
+            }
+        } else {
+            if l.peek(0) == '\n' {
+                l.newline = true
+            }
+            l.at += 1
+        }
+    }
+    l.break_at(start)
+}
+
+priv fn Lexer.name_length(l: Lexer) -> u64 {
+    let n: u64 = 0
+    if l.peek(0) == '`' {
+        n = 1
+        while l.peek(n) != '`' && l.peek(n) != '\n' && l.peek(n) != 0 {
+            n += 1
+        }
+        return std.num.min(n + 1, l.src.len() - l.at)
+    }
+    while l.is_name_part(n) {
+        n += width(l.peek(n))
+    }
+    std.num.min(n, l.src.len() - l.at)
+}
+
+priv fn Lexer.push_name(mut l: Lexer) {
+    let n = l.name_length()
+    let kind = keyword(l.src[l.at..l.at + n])
+    l.push(kind, n)
+}
+
+priv fn Lexer.next_token(mut l: Lexer) {
+    let c = l.peek(0)
+    let d = l.peek(1)
+    if c == '\n' {
+        l.newline = true
+        l.at += 1
+    } else if std.text.is_ascii_space(c) {
+        l.at += 1
+    } else if c == '/' && d == '/' {
+        let start = l.at
+        l.skip_line()
+        l.comments.push((start, l.at))
+    } else if c == '/' && d == '*' {
+        let start = l.at
+        l.skip_comment()
+        l.comments.push((start, l.at))
+    } else if c == '`' || l.is_name_start(0) {
+        l.push_name()
+    } else if std.text.is_ascii_digit(c) || (c == '.' && std.text.is_ascii_digit(d)) {
+        l.number()
+    } else if c == '\'' {
+        l.character()
+    } else if c == '"' || c == '$' {
+        l.open_string()
+    } else {
+        l.punctuation(c, d)
+    }
+}
+
+priv fn Lexer.number(mut l: Lexer) {
+    let n: u64 = 0
+    let hex = l.peek(0) == '0' && (l.peek(1) == 'x' || l.peek(1) == 'X')
+    let seen_dot = false
+    loop {
+        let c = l.peek(n)
+        if c == '.' && !seen_dot && !hex && std.text.is_ascii_digit(l.peek(n + 1)) {
+            seen_dot = true
+        } else if (c == '+' || c == '-') && !hex && n > 0 && (l.peek(n - 1) == 'e' || l.peek(n - 1) == 'E') && std.text.is_ascii_digit(l.peek(n + 1)) {
+            seen_dot = true
+        } else if !std.text.is_ascii_alnum(c) && c != '_' {
+            break
+        }
+        n += 1
+    }
+    l.push(.Literal, n)
+}
+
+priv fn Lexer.character(mut l: Lexer) {
+    let n: u64 = 1
+    while l.peek(n) != '\'' && l.peek(n) != '\n' && l.peek(n) != 0 {
+        n += if l.peek(n) == '\\' { 2 } else { 1 }
+    }
+    if l.peek(n) == '\'' {
+        n += 1
+    } else {
+        l.break_at(l.at)
+    }
+    l.push(.Literal, std.num.min(n, l.src.len() - l.at))
+}
+
+priv fn Lexer.open_string(mut l: Lexer) {
+    // `$$"..."` needs two dollars for a template, and so on.
+    let dollars: u64 = 0
+    while l.peek(dollars) == '$' {
+        dollars += 1
+    }
+    if l.peek(dollars) != '"' {
+        l.break_at(l.at)
+        l.push(.Unknown, dollars)
+        return
+    }
+    let raw = l.peek(dollars + 1) == '"' && l.peek(dollars + 2) == '"'
+    l.push(.Quote, dollars + if raw { 3u64 } else { 1u64 })
+    l.strings.push(OpenString { raw, dollars: std.num.max(dollars, 1), braces: 0 })
+    l.string_text()
+}
+
+/// Reads string contents up to the closing quote or the next `${`.
+priv fn Lexer.string_text(mut l: Lexer) {
+    let s = l.strings[l.strings.len() - 1]
+    loop {
+        let c = l.peek(0)
+        if l.at >= l.src.len() || (c == '\n' && !s.raw) {
+            l.break_at(l.at)
+            l.end_string(0)
+            return
+        }
+        if c == '\\' && !s.raw {
+            l.at += 2
+        } else if c == '"' && !s.raw {
+            l.end_string(1)
+            return
+        } else if c == '"' && l.peek(1) == '"' && l.peek(2) == '"' {
+            // Of four or more quotes in a row, the last three close the string.
+            while l.peek(3) == '"' {
+                l.at += 1
+            }
+            l.end_string(3)
+            return
+        } else if c == '$' {
+            let n: u64 = 0
+            while l.peek(n) == '$' {
+                n += 1
+            }
+            let after = l.peek(n)
+            l.at += n
+            if n >= s.dollars && after == '{' {
+                l.push(.OpenHole, 1)
+                return
+            }
+            if n >= s.dollars && (l.is_name_start(0) || after == '`') {
+                let word = l.src[l.at..l.at + l.name_length()].clone()
+                if keyword(word) is .Name | .This {
+                    l.push_name()
+                }
+            }
+        } else {
+            l.at += 1
+        }
+    }
+}
+
+priv fn Lexer.end_string(mut l: Lexer, quotes: u64) {
+    l.at = std.num.min(l.at, l.src.len())
+    l.newline = false
+    l.push(.EndQuote, quotes)
+    l.strings.truncate(l.strings.len() - 1)
+}
+
+priv fn Lexer.brace(mut l: Lexer, open: bool) {
+    if l.strings.is_empty() {
+        l.push(if open { K.OpenBrace } else { K.CloseBrace }, 1)
+        return
+    }
+    let last = l.strings.len() - 1
+    if open {
+        l.strings[last].braces += 1
+        l.push(.OpenBrace, 1)
+    } else if l.strings[last].braces > 0 {
+        l.strings[last].braces -= 1
+        l.push(.CloseBrace, 1)
+    } else {
+        l.push(.CloseHole, 1)
+        l.string_text()
+    }
+}
+
+priv fn Lexer.punctuation(mut l: Lexer, c: u8, d: u8) {
+    let e = l.peek(2)
+    if c == '{' || c == '}' {
+        l.brace(c == '{')
+        return
+    }
+    let (kind, len): (K, u64) = match c {
+        '(' => (.OpenParen, 1)
+        ')' => (.CloseParen, 1)
+        '[' => (.OpenBracket, 1)
+        ']' => (.CloseBracket, 1)
+        ',' => (.Comma, 1)
+        ';' => (.Semicolon, 1)
+        '@' => (.At, 1)
+        ':' => if d == ':' { (.ColonColon, 2) } else { (.Colon, 1) }
+        '.' => if d == '.' { (.Operator, if e == '<' { 3 } else { 2 }) } else { (.Dot, 1) }
+        '?' => if d == '.' { (.SafeDot, 2) } else if d == ':' && e != ':' { (.LineOperator, 2) } else { (.Question, 1) }
+        '-' => if d == '>' { (.Arrow, 2) } else if d == '-' { (.IncDec, 2) } else if d == '=' { (.Operator, 2) } else { (.Sign, 1) }
+        '+' => if d == '+' { (.IncDec, 2) } else if d == '=' { (.Operator, 2) } else { (.Sign, 1) }
+        '&' => if d == '&' { (.LineOperator, 2) } else { (.And, 1) }
+        '|' => if d == '|' { (.LineOperator, 2) } else { (.Unknown, 1) }
+        '<' => if d == '=' { (.Operator, 2) } else { (.Less, 1) }
+        '>' => if d == '=' { (.Operator, 2) } else { (.Greater, 1) }
+        '=' => if d == '=' { (.Operator, if e == '=' { 3 } else { 2 }) } else { (.Assign, 1) }
+        '*' => if d == '=' { (.Operator, 2) } else { (.Star, 1) }
+        '/' => (.Operator, if d == '=' { 2 } else { 1 })
+        '%' => (.Operator, if d == '=' { 2 } else { 1 })
+        '!' => l.bang(d, e)
+        _ => (.Unknown, std.num.min(width(c), l.src.len() - l.at))
+    }
+    if kind == .Unknown {
+        l.break_at(l.at)
+    }
+    l.push(kind, len)
+}
+
+/// `!in` and `!is` are read as `in` and `is`, with the `!` in their text.
+priv fn Lexer.bang(l: Lexer, d: u8, e: u8) -> (K, u64) {
+    if d == '!' {
+        (.BangBang, 2)
+    } else if d == '=' {
+        (.Operator, if e == '=' { 3 } else { 2 })
+    } else if d == 'i' && e == 'n' && !l.is_name_part(3) {
+        (.In, 3)
+    } else if d == 'i' && e == 's' && !l.is_name_part(3) {
+        (.Is, 3)
+    } else {
+        (.Bang, 1)
+    }
+}

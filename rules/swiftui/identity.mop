@@ -1,0 +1,76 @@
+# What makes SwiftUI treat a view as a different one.
+
+rule swiftui.no-new-id {
+  filed 2026-12-24
+  reason "A new id on every update makes SwiftUI treat the view as a different one, so it loses its state, focus and animations. Create the id once, where the item is made."
+  source "https://developer.apple.com/videos/play/wwdc2021/10022/"
+
+  when swift {
+    View extends "View"
+    View contains call Id
+    Id named "id"
+    Id modifies Shown
+    Id takes call New
+    New named "UUID"
+  }
+  warning at New "this is a new id on every update; use one that stays with the item"
+
+  swift {
+    bad """
+      struct StopRow: View {
+          var body: some View {
+              Text("Stops").id(UUID())
+          }
+      }
+    """
+
+    good """
+      struct StopRow: View {
+          var body: some View {
+              Text(stop.name).id(stop.id)
+          }
+      }
+    """
+
+    good """
+      struct Stop: Identifiable {
+          // Made once, together with the stop
+          let id = UUID()
+      }
+    """
+  }
+}
+
+rule swiftui.no-conditional-modifier {
+  filed 2026-12-24
+  reason "The `if` puts the view in one of two branches, and SwiftUI sees those as different views. When the condition changes, the view loses its state and jumps instead of animating. Put the condition in the modifier's value instead: `.opacity(isActive ? 1 : 0.5)`."
+  source "https://developer.apple.com/videos/play/wwdc2021/10022/"
+
+  when swift {
+    Fun is function
+    Fun named /^`?if`?$/
+    Fun returns "View"
+    Fun has parameter Condition
+    Condition typed "Bool"
+  }
+  warning at Fun "`.if` resets the view's state when its condition changes"
+
+  swift {
+    bad """
+      extension View {
+          @ViewBuilder
+          func `if`<Content: View>(_ condition: Bool, transform: (Self) -> Content) -> some View {
+              if condition { transform(self) } else { self }
+          }
+      }
+    """
+
+    good """
+      extension View {
+          func dimmed(_ isDimmed: Bool) -> some View {
+              opacity(isDimmed ? 0.5 : 1)
+          }
+      }
+    """
+  }
+}

@@ -1,0 +1,89 @@
+# Code that does something other than it seems to.
+
+rule kotlin.no-mutable-collection-in-state {
+  filed 2026-12-24
+  reason "Changing the collection inside doesn't change the state, so nobody is told. Hold a read-only collection and assign a new one, or use `mutableStateListOf` in Compose."
+  source "https://github.com/JetBrains/intellij-community/blob/master/plugins/kotlin/code-insight/descriptions/resources-en/inspectionDescriptions/SuspiciousMutableCollectionInStateFlow.html"
+
+  when kotlin {
+    State calls /^(MutableStateFlow|mutableStateOf)$/
+    State encloses call Inner
+    Inner named /^(mutable(List|Map|Set)Of|arrayListOf|hashMapOf|hashSetOf|ArrayList|HashMap|HashSet)$/
+  }
+  warning at State "`{State}` won't notice changes inside `{Inner}()`; hold a read-only collection"
+
+  kotlin {
+    bad """
+      val stops = MutableStateFlow(mutableListOf<Stop>())
+    """
+
+    bad """
+      var stops by mutableStateOf(mutableListOf<Stop>())
+    """
+
+    good """
+      val stops = MutableStateFlow(listOf<Stop>())
+    """
+  }
+}
+
+rule kotlin.no-array-in-data-class {
+  filed 2026-12-24
+  reason "The generated `equals` compares arrays by reference, so two equal values look different. Use a List, or write `equals` and `hashCode`."
+  source "https://github.com/JetBrains/intellij-community/blob/master/plugins/kotlin/code-insight/descriptions/resources-en/inspectionDescriptions/ArrayInDataClass.html"
+
+  when kotlin {
+    Class is class
+    Class is "data"
+    Class has parameter Array
+    Array typed /^(Array|ByteArray|ShortArray|IntArray|LongArray|FloatArray|DoubleArray|BooleanArray|CharArray)$/
+    not {
+      Class has function Fun
+      Fun named "equals"
+    }
+  }
+  warning at Array "`{Class}` compares `{Array}` by reference; use a List, or write `equals` and `hashCode`"
+
+  kotlin {
+    bad """
+      data class Image(val name: String, val bytes: ByteArray)
+    """
+
+    good """
+      data class Route(val stops: List<Stop>)
+    """
+
+    good """
+      // Only data classes get a generated `equals`
+      class Image(val bytes: ByteArray)
+    """
+  }
+}
+
+rule kotlin.no-exception-object {
+  filed 2026-12-24
+  reason "An exception remembers where it was created. An object is created once, so every throw shows the stack trace of the first one, and suppressed exceptions pile up in it."
+  source "https://github.com/JetBrains/intellij-community/blob/master/plugins/kotlin/code-insight/descriptions/resources-en/inspectionDescriptions/ObjectInheritsException.html"
+
+  when kotlin {
+    Exception is object
+    kotlin.exception(Exception)
+  }
+  warning at Exception "make `{Exception}` a class, so each throw has its own stack trace"
+
+  kotlin {
+    bad """
+      object NotSignedIn : IllegalStateException("Sign in first")
+    """
+
+    bad """
+      sealed class AuthException(message: String) : Exception(message) {
+          object NotSignedIn : AuthException("Sign in first")
+      }
+    """
+
+    good """
+      class NotSignedIn : IllegalStateException("Sign in first")
+    """
+  }
+}

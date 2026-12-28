@@ -1,0 +1,157 @@
+# Names of composables and composition locals.
+
+rule compose.unit-composable-name {
+  filed 2026-12-24
+  reason "Composables that return Unit are entities that are present or absent in the composition, so they are named like classes."
+  source "https://android.googlesource.com/platform/frameworks/support/+/androidx-main/compose/docs/compose-api-guidelines.md"
+
+  when {
+    compose.unit-composable(Fun)
+    Fun named /^[a-z]/
+    not Fun is "override"
+    not Fun is "operator"
+  }
+  warning at Fun "`{Fun}` returns Unit, so its name should be a PascalCase noun"
+
+  kotlin {
+    bad """
+      @Composable
+      fun fancyButton(text: String, onClick: () -> Unit) {}
+    """
+
+    good """
+      @Composable
+      fun FancyButton(text: String, onClick: () -> Unit) {}
+    """
+
+    good """
+      @Composable
+      fun defaultStyle(): Style {
+          return LocalStyle.current
+      }
+    """
+  }
+}
+
+rule compose.value-composable-name {
+  filed 2026-12-24
+  reason "A PascalCase name makes a composable that returns a value look like a constructor or a UI element."
+  source "https://android.googlesource.com/platform/frameworks/support/+/androidx-main/compose/docs/compose-api-guidelines.md"
+
+  when {
+    compose.composable(Fun)
+    Fun returns-value
+    Fun named /^[A-Z]/
+  }
+  warning at Fun "`{Fun}` returns a value, so its name should start with a lowercase letter"
+
+  kotlin {
+    bad """
+      @Composable
+      fun Style(): Style {
+          return LocalStyle.current
+      }
+    """
+
+    good """
+      @Composable
+      fun defaultStyle(): Style {
+          return LocalStyle.current
+      }
+    """
+  }
+}
+
+rule compose.remember-prefix {
+  filed 2026-12-24
+  reason "The `remember` prefix tells callers the result survives recomposition, so they don't remember it again. The guideline is about factory functions that return a mutable object. Without types, that's read as a top-level function that remembers a new object. One that remembers a lambda is named the same way, as in `rememberLinkOpener`. It often doesn't need to be a composable at all: read the `CompositionLocal` where it's used, and pass it to a normal function. A method like a presenter's `getState()`, or a remembered computation, isn't a factory. Neither is `collectAsState`, which subscribes to something."
+  source "https://android.googlesource.com/platform/frameworks/support/+/androidx-main/compose/docs/compose-api-guidelines.md"
+
+  when {
+    compose.composable(Fun)
+    Fun is top-level
+    Fun evaluates-to Remember
+    Remember calls "androidx.compose.runtime.remember"
+    any {
+      Fun returns "function"
+      all {
+        Remember encloses call Created
+        Created named /^([A-Z][A-Za-z0-9]*|mutable[A-Za-z]*Of)$/
+      }
+    }
+    not Fun named /^(remember|collect|retain)/
+  }
+  warning at Fun "`{Fun}` returns something it remembers, so its name should start with `remember`"
+
+  kotlin {
+    bad """
+      @Composable
+      fun createSheetState(): SheetState {
+          return remember { SheetState() }
+      }
+    """
+
+    bad """
+      @Composable
+      fun sheetState() = remember { SheetState() }
+    """
+
+    bad """
+      @Composable
+      fun shareAction(): () -> Unit {
+          val context = LocalContext.current
+          return remember(context) { { context.startActivity(Intent("share")) } }
+      }
+    """
+
+    good """
+      @Composable
+      fun rememberSheetState() = remember { SheetState() }
+    """
+
+    good """
+      // Not a factory, but the state of this presenter
+      class CartPresenter {
+          @Composable
+          fun getState(): CartState {
+              return remember(items) { CartState(items) }
+          }
+      }
+    """
+
+    good """
+      @Composable
+      fun rememberShareAction(): () -> Unit {
+          val context = LocalContext.current
+          return remember(context) { { context.startActivity(Intent("share")) } }
+      }
+    """
+  }
+}
+
+rule compose.composition-local-name {
+  filed 2026-12-24
+  reason "A CompositionLocal key is named after its value. `Local` may be a prefix, never a suffix."
+  source "https://android.googlesource.com/platform/frameworks/support/+/androidx-main/compose/docs/compose-api-guidelines.md"
+
+  when kotlin {
+    Local is property
+    Local evaluates-to Created
+    any {
+      Created calls "androidx.compose.runtime.compositionLocalOf"
+      Created calls "androidx.compose.runtime.staticCompositionLocalOf"
+    }
+    Local named /(CompositionLocal|Local)$/
+  }
+  warning at Local "`{Local}` uses Local as a noun; name it after its value, such as `LocalTheme`"
+
+  kotlin {
+    bad """
+      val ThemeLocal = staticCompositionLocalOf<Theme> { error("No theme") }
+    """
+
+    good """
+      val LocalTheme = staticCompositionLocalOf<Theme> { error("No theme") }
+    """
+  }
+}
