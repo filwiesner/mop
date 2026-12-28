@@ -20,10 +20,18 @@ const WORDS_TEXT: str = """
     }
 
     matcher typed(Thing, name) {
-      reason "Declared with this type."
+      reason "Has this type: it says so, or it's clear from the rest of the file, as in `val state = Foo()`."
       when {
-        Thing has type Type
-        Type named name
+        any {
+          all {
+            Thing has type Type
+            Type named name
+          }
+          all {
+            Thing is property
+            Thing inferred name
+          }
+        }
       }
     }
 
@@ -45,16 +53,24 @@ const WORDS_TEXT: str = """
     }
 
     matcher returns(Code, name) {
-      reason "Returns this type. For something with a function type, what that returns."
+      reason "Returns this type: it says so, or it's clear from the rest of the file, as in `fun load() = Foo()`. For something with a function type, what that returns."
       when {
         any {
-          Code has result Result
           all {
-            Code has type Type
-            Type has result Result
+            any {
+              Code has result Result
+              all {
+                Code has type Type
+                Type has result Result
+              }
+            }
+            Result named name
+          }
+          all {
+            Code is function
+            Code inferred name
           }
         }
-        Result named name
       }
     }
 

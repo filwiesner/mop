@@ -108,8 +108,9 @@ not {
 As separate lines, `Test contains call Assert` and `not Assert calls /^assert/` find tests with *some* other call, which
 is nearly all of them. A name that's first used inside `not` or `at-least` can't be used outside it.
 
-**Types have to be written down.** `val names = load()` has no type for `mop`, and neither does a function without a
-declared result.
+**Many types aren't known.** `mop` knows those that are written down or clear from the same file, such as
+`val state = Foo()`. `val names = repository.load()` has none, and `not Names typed "List"` is true for it. So say which
+types are wrong, not which are right. `mop facts FILE | grep inferred` shows what it worked out.
 
 **`has` or `contains`.** Parts and members use `has`. Code inside a body uses `contains`.
 

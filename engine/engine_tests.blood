@@ -52,6 +52,19 @@ test "an inferred type satisfies neither a type condition nor its negation" {
     }
 }
 
+test "typed and returns know types that are clear" {
+    provide { TreeSitter } {
+        let code = "val a = Foo()\nval b: Foo = c()\nval d = c()\nfun e() = Foo()\nfun g(): Foo {}\nval h: () -> Foo = {}\n"
+        assert reported("Found is property\nFound typed \"Foo\"", code)? == "a b"
+        assert reported("Found typed /^F/", code)? == "b a"
+        assert reported("Found is function\nFound returns \"Foo\"", code)? == "e g"
+        assert reported("Found inferred \"Foo\"", code)? == "a e"
+        assert reported("Found is property\nnot Found has type Type", code)? == "a d"
+        assert reported("Found typed \"x.y.Foo\"", "import x.y.Foo\nval a = Foo()")? == "a"
+        assert reported("Found typed \"x.y.Foo\"", "import x.z.Foo\nval a = Foo()")? == ""
+    }
+}
+
 /// Why a rule with this body is refused, or nothing.
 priv fn refused(body: str) -> str needs { TreeSitter } {
     try {

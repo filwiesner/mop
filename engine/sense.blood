@@ -143,6 +143,7 @@ priv fn sides(a: Atom) -> (u64, u64) {
         .Contains => if a.hole != NONE { (all, all) } else { (all, if a.text == "property" { kinds(" property parameter ") } else { one_kind(a.text) }) }
         .ContainsDirectly => if a.hole != NONE { (all, all) } else { (all, if a.text == "property" { kinds(" property parameter ") } else { one_kind(a.text) }) }
         .Calls => (kinds(" call "), all)
+        .Inferred => (kinds(" function property "), all)
         .CallsMatching => (kinds(" call "), all)
         .UsedIn => (kinds("$TYPES function "), all)
         .UsedOutside => (kinds("$TYPES function "), all)

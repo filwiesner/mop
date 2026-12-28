@@ -109,9 +109,10 @@ A rule about one library fits better in the [project's or team's own rules](rule
 
 ## Limits
 
-- There is no type information, and libraries' code isn't read. A library's composable, for example, is
-  assumed to draw something unless its name ends in `Effect`, `Provider` or the like.
-- Rules only see types that are written down. One about functions that return something nullable misses
+- Types are only known when they're written down or [clear from the same file](rules.md#types), and libraries' code isn't
+  read. A library's composable, for example, is assumed to draw something unless its name ends in `Effect`, `Provider`
+  or the like.
+- Whether something can be null is only known when it's written down. A rule about that misses
   `fun state() = saved` and `fun state(): Saved` with `typealias Saved = String?`. Nothing says so when that happens:
   "not fully checked" is only about code that `mop` couldn't read, or where a rule had too many combinations to try.
 - Files with a part the parser didn't understand are listed as "not fully checked". The Swift grammar,

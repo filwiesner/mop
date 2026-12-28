@@ -5,6 +5,8 @@ namespace mop
 pub fn Reading.describe(f: Reading) -> str {
     let places = Places.new(f)
     let out = ""
+    let copy = f.clone()
+    let finished = (move copy).finish()
     let nodes: Map<u64, u64> = Map.new()
     for i in 0..f.entities.len() {
         if f.entities[i].kind is "call" | "operation" | "reference" {
@@ -41,6 +43,7 @@ pub fn Reading.describe(f: Reading) -> str {
             }
         }
         push_details(mut out, "evaluates-to", values)
+        push_detail(mut out, "inferred", finished.inferred_type(i))
         out.push("\n")
     }
     out
