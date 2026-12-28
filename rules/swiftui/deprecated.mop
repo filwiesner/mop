@@ -1,0 +1,67 @@
+# Newer SwiftUI for what's deprecated.
+
+rule swiftui.navigation-stack {
+  filed 2026-12-28
+  reason "`NavigationView` is deprecated. `NavigationStack` can open any screen from code, and `NavigationSplitView` has columns. Moving an existing screen can change how it navigates, so do that separately from other work."
+  source "https://developer.apple.com/documentation/swiftui/migrating-to-new-navigation-types"
+  needs ios "16"
+
+  when swift {
+    Navigation calls "NavigationView"
+  }
+  info at Navigation "use `NavigationStack`, or `NavigationSplitView` for columns"
+
+  swift {
+    bad """
+      struct UserScreen: View {
+          var body: some View {
+              NavigationView { UserList() }
+          }
+      }
+    """
+
+    good """
+      struct UserScreen: View {
+          var body: some View {
+              NavigationStack { UserList() }
+          }
+      }
+    """
+  }
+}
+
+rule swiftui.clip-shape {
+  filed 2026-12-28
+  reason "`cornerRadius` is deprecated. `clipShape` does the same with any shape."
+  source "https://developer.apple.com/documentation/swiftui/view/cornerradius(_:antialiased:)"
+
+  when swift {
+    Round is call
+    Round named "cornerRadius"
+    Round modifies Shown
+    # `cornerRadius(8, corners: .top)` is the project's own
+    not {
+      Round has argument Extra
+      Extra named /./
+    }
+  }
+  info at Round "use `clipShape(.rect(cornerRadius:))`"
+
+  swift {
+    bad """
+      struct Header: View {
+          var body: some View {
+              Image("cover").cornerRadius(8)
+          }
+      }
+    """
+
+    good """
+      struct Header: View {
+          var body: some View {
+              Image("cover").clipShape(.rect(cornerRadius: 8))
+          }
+      }
+    """
+  }
+}

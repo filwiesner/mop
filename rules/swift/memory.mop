@@ -1,0 +1,235 @@
+# What keeps objects alive.
+
+private matcher uses-members(Class, Code) {
+  reason "Code that uses `self`, or something of the class without writing `self`."
+
+  when swift {
+    any {
+      Code uses "self"
+      all {
+        Class has property Property
+        Property is "var"
+        not Property is "static"
+        Code uses Property
+      }
+      all {
+        Class has function Fun
+        not Fun is "static"
+        Code contains call Call
+        Call written Fun
+      }
+    }
+  }
+}
+
+private matcher waits-forever(Work, Loop) {
+  reason "A task with a loop that waits for values, which can go on as long as the app runs."
+
+  when swift {
+    Work named "Task"
+    Work contains loop Loop
+    Loop named "for"
+    Loop has body Body
+    Loop contains-directly await Wait
+    Wait before Body
+  }
+}
+
+private matcher keeps-self(Change, Loop) {
+  reason "A task that holds on to `self` while its loop runs."
+
+  when swift {
+    Change has value Value
+    any {
+      # No `[weak self]` or other capture list
+      not Value written /^Task[^{]*\{\s*(@MainActor\s*)?\[/
+      all {
+        Change contains guard Check
+        Check has condition Bind
+        Bind has property Me
+        Me named "self"
+        Check before Loop
+      }
+    }
+  }
+}
+
+rule swift.no-self-in-endless-task {
+  filed 2026-12-28
+  reason "The task keeps the object alive for as long as its loop runs. `deinit` is what should cancel it, but it never runs, so both stay forever. Capture `self` weakly, and unwrap it inside the loop."
+  source "https://github.com/AvdLee/Swift-Concurrency-Agent-Skill/blob/main/skills/swift-concurrency/references/memory-management.md"
+
+  when swift {
+    Class is class
+    Class has deinit End
+    End contains call Cancel
+    Cancel named "cancel"
+    Cancel has receiver Kept
+    Work is call
+    waits-forever(Work, Loop)
+    Change evaluates-to Work
+    Change named Kept
+    Class contains assignment Change
+    keeps-self(Change, Loop)
+    uses-members(Class, Loop)
+  }
+  warning at Loop "this keeps `self` alive, so `deinit` never cancels it; unwrap a weak `self` inside the loop"
+
+  swift {
+    bad """
+      final class UserList {
+          private var updates: Task<Void, Never>?
+
+          func start() {
+              updates = Task { [weak self] in
+                  guard let self else { return }
+                  for await user in store.newUsers { self.add(user) }
+              }
+          }
+
+          deinit { updates?.cancel() }
+      }
+    """
+
+    bad """
+      final class UserList {
+          private var updates: Task<Void, Never>?
+
+          func start() {
+              updates = Task {
+                  for await user in store.newUsers { add(user) }
+              }
+          }
+
+          func add(_ user: User) { users.append(user) }
+
+          deinit { updates?.cancel() }
+      }
+    """
+
+    good """
+      final class UserList {
+          private var updates: Task<Void, Never>?
+
+          func start() {
+              updates = Task { [weak self, store] in
+                  for await user in store.newUsers {
+                      // Only held while adding one user
+                      self?.add(user)
+                  }
+              }
+          }
+
+          deinit { updates?.cancel() }
+      }
+    """
+  }
+}
+
+private matcher works-on-self(Block) {
+  reason "Code that calls or changes something through `self`."
+
+  when swift {
+    any {
+      all {
+        Block contains call Call
+        Call written /^self\./
+      }
+      all {
+        Block contains assignment Change
+        Change has target Target
+        Target written /^self\./
+      }
+    }
+  }
+}
+
+rule swift.no-self-in-own-subscription {
+  filed 2026-12-28
+  reason "The object keeps the subscription, and the subscription keeps the object. Neither goes away until the publisher finishes, and most never do."
+  source "https://developer.apple.com/documentation/combine/publisher/assign(to:on:)"
+
+  when swift {
+    Store is call
+    Store named "store"
+    Store modifies Subscribe
+    Subscribe named /^(sink|assign)$/
+    Store has argument In
+    In written /^&/
+    Class contains call Store
+    Class is class
+    Class has property Kept
+    In uses Kept
+    any {
+      all {
+        Subscribe named "sink"
+        works-on-self(Subscribe)
+        not {
+          Class contains argument Outer
+          Outer written /^\{\s*\[unowned self/
+          Outer contains call Subscribe
+        }
+        # No `[weak self]` or other capture list
+        Store has receiver Chain
+        not Chain written /\{\s*(@MainActor\s*)?\[/
+      }
+      all {
+        Subscribe named "assign"
+        Subscribe has argument Target
+        Target named "on"
+        Target written "self"
+      }
+    }
+    not file path /(^|\/)[Tt]ests?|Tests?\b|[Mm]ock/
+  }
+  warning at Subscribe "`{Class}` and this subscription keep each other alive; capture `self` weakly, or use `assign(to:)`"
+
+  swift {
+    bad """
+      final class UserListModel {
+          private var subscriptions = Set<AnyCancellable>()
+
+          func start() {
+              store.users
+                  .sink { users in self.users = users }
+                  .store(in: &subscriptions)
+          }
+      }
+    """
+
+    bad """
+      final class UserListModel {
+          private var subscriptions = Set<AnyCancellable>()
+
+          func start() {
+              store.users
+                  .assign(to: \.users, on: self)
+                  .store(in: &subscriptions)
+          }
+      }
+    """
+
+    good """
+      final class UserListModel {
+          private var subscriptions = Set<AnyCancellable>()
+
+          func start() {
+              store.users
+                  .sink { [weak self] users in self?.users = users }
+                  .store(in: &subscriptions)
+          }
+      }
+    """
+
+    good """
+      final class UserListModel {
+          @Published private(set) var users: [User] = []
+
+          func start() {
+              // Ends together with the model
+              store.users.assign(to: &$users)
+          }
+      }
+    """
+  }
+}

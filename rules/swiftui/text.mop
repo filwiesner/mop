@@ -1,0 +1,119 @@
+# Text.
+
+private matcher words(Text) {
+  reason "A `Text` with words written right in it."
+
+  when swift {
+    Text calls "Text"
+    Text has argument Words
+    not Words named /./
+    Words is string
+    Words written /[A-Za-z]{2}/
+  }
+}
+
+private matcher joined-texts(Join) {
+  reason "Two texts joined with `+`."
+
+  when swift {
+    Join named "+"
+    Join has operand Left
+    Left is left
+    Left contains call First
+    words(First)
+    Join has operand Right
+    Right is right
+    Right contains call Second
+    words(Second)
+  }
+}
+
+rule swiftui.no-joined-texts {
+  filed 2026-12-28
+  reason "`+` fixes the order of the parts, and translators get each one on its own. Many languages need another order. It's also deprecated since iOS 26. A `Text` can be put inside another one, and keeps its style."
+  source "https://developer.apple.com/documentation/swiftui/text/+(_:_:)"
+  needs ios "14"
+
+  when swift {
+    Join is operation
+    joined-texts(Join)
+    # Only the whole of `a + b + c`
+    not {
+      Whole is operation
+      joined-texts(Whole)
+      Whole has operand Part
+      Part evaluates-to Join
+    }
+  }
+  warning at Join "put these in one `Text`, so it can be translated as a whole"
+
+  swift {
+    bad """
+      struct Header: View {
+          var body: some View {
+              Text("Welcome to ") + Text("your account").bold()
+          }
+      }
+    """
+
+    good """
+      struct Header: View {
+          var body: some View {
+              // Translated as "Welcome to %@"
+              Text("Welcome to \(Text("your account").bold())")
+          }
+      }
+    """
+  }
+}
+
+rule swiftui.no-formatter-in-view {
+  filed 2026-12-28
+  reason "Creating a formatter is slow, and this creates one each time the view updates. In a list, that's one for every row."
+  source "https://developer.apple.com/videos/play/wwdc2025/306/"
+  needs ios "15"
+
+  when swift {
+    swiftui.view(View)
+    View has property Shown
+    not Shown is "static"
+    not Shown is "lazy"
+    not Shown is "let"
+    not Shown annotated "State"
+    Shown contains call New
+    New calls /^(DateFormatter|NumberFormatter|ISO8601DateFormatter|RelativeDateTimeFormatter|DateComponentsFormatter|ByteCountFormatter|MeasurementFormatter)$/
+    # Only runs after a tap or another event
+    not {
+      Shown contains call Event
+      Event named /^(Button|Task|on[A-Z]\w*|task|refreshable)$/
+      Event contains call New
+    }
+  }
+  warning at New "this creates a `{New}` on every update; use `formatted()`, or keep one in a `static let`"
+
+  swift {
+    bad """
+      struct Header: View {
+          let date: Date
+
+          private var title: String {
+              let formatter = DateFormatter()
+              formatter.dateStyle = .short
+              return formatter.string(from: date)
+          }
+
+          var body: some View { Text(title) }
+      }
+    """
+
+    good """
+      struct Header: View {
+          let date: Date
+
+          var body: some View {
+              Text(date, format: .dateTime.day().month().year())
+          }
+      }
+    """
+  }
+}

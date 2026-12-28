@@ -1,0 +1,101 @@
+# People who don't see or touch the screen.
+
+private matcher label(Part) {
+  reason "Something VoiceOver may read. Views that only draw are left out."
+
+  when swift {
+    Part is call
+    Part named /^([A-Z]|accessibility|help$|tooltip$)/
+    not Part named /^(Image|[HVZ]Stack|Group|Spacer|Color|Circle|Capsule|Rectangle|RoundedRectangle|Task|EdgeInsets|CGSize|CGFloat|Animation)$/
+  }
+}
+
+private matcher labelled(Button) {
+  reason "A button with something to read in it or around it."
+
+  when swift {
+    any {
+      # `Button("Close", …)`
+      all {
+        Button has argument Title
+        not Title named /./
+      }
+      all {
+        Button contains call Part
+        label(Part)
+      }
+      all {
+        Label modifies Button
+        label(Label)
+      }
+      all {
+        Label is call
+        Label named /^accessibility/
+        Label modifies Whole
+        Whole contains call Button
+      }
+    }
+  }
+}
+
+rule swiftui.label-icon-button {
+  filed 2026-12-28
+  reason "VoiceOver reads the name of the image file instead, such as `cross white`. A button with a title can still show only its icon."
+  source "https://realm.github.io/SwiftLint/accessibility_label_for_image.html"
+
+  when swift {
+    Button calls "Button"
+    Button contains call Icon
+    Icon calls "Image"
+    # Apple's symbols have names VoiceOver can read
+    not {
+      Button contains argument Symbol
+      Symbol named /^(system(Name|Image|Symbol)|symbol)$/
+    }
+    not labelled(Button)
+    # A button of our own, which callers may label
+    not {
+      Body is property
+      Body named "body"
+      Body contains-directly call Button
+    }
+  }
+  warning at Button "this button only has an image; add an `accessibilityLabel`"
+
+  swift {
+    bad """
+      struct Header: View {
+          var body: some View {
+              HStack {
+                  Text("Users")
+                  Button(action: close) { Image("cross") }
+              }
+          }
+      }
+    """
+
+    good """
+      struct Header: View {
+          var body: some View {
+              HStack {
+                  Text("Users")
+                  Button(action: close) { Image("cross") }
+                      .accessibilityLabel("Close")
+              }
+          }
+      }
+    """
+
+    good """
+      struct Header: View {
+          var body: some View {
+              HStack {
+                  Text("Users")
+                  Button("Close", image: .cross, action: close)
+                      .labelStyle(.iconOnly)
+              }
+          }
+      }
+    """
+  }
+}

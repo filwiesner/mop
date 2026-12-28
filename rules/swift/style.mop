@@ -27,3 +27,34 @@ rule swift.sleep-for {
     """
   }
 }
+
+rule swift.style.short-if-let {
+  filed 2026-12-28
+  optional
+  reason "`if let user` does the same as `if let user = user`, without the repetition."
+  source "https://github.com/swiftlang/swift-evolution/blob/main/proposals/0345-if-let-shorthand.md"
+  needs swift "5.7"
+
+  when swift {
+    Check has condition Condition
+    Condition has property Bound
+    Bound has default Value
+    Value written Bound
+    Condition written /=/
+  }
+  info at Bound "write `if let {Bound}`"
+
+  swift {
+    bad """
+      func greet(_ user: User?) {
+          if let user = user { greet(user) }
+      }
+    """
+
+    good """
+      func greet(_ user: User?) {
+          if let user { greet(user) }
+      }
+    """
+  }
+}

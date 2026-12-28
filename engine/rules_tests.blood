@@ -33,6 +33,10 @@ test "Kotlin that rules leave alone" {
     provide { std.sys.Host } {
         let p = compile("rules", [])?
         let cases: Vec<(str, str)> = [
+            ("kotlin.strict.no-empty-catch", "fun a() { try { save() } catch (alreadySaved: IOException) { } }")
+            ("kotlin.strict.no-empty-catch", "fun a() { try { file.close() } catch (_: IOException) { } }")
+            ("kotlin.strict.no-empty-catch", "fun a(): Int { try { return text.toInt() } catch (_: NumberFormatException) { }; return 0 }")
+            ("kotlin.strict.no-empty-catch", "fun a() { try { save() } catch (e: IOException) { /* only a cache */ } }")
             ("compose.one-layout", """
             @Composable
             fun Stops() {
@@ -423,6 +427,32 @@ test "Swift that rules leave alone" {
                     ForEach(stops) { stop in
                         Lines(stop.lines.filter { $$0.isActive })
                     }
+                }
+            }
+            """)
+            ("swift.stop-at-first-match", "let admin = users.lazy.filter { $$0.isAdmin }.first")
+            ("swift.count-where", "let hasAdmin = users.filter { $$0.isAdmin }.count > 0")
+            ("swiftui.style.foreground", "let title = Text(name).foregroundColor(isActive ? .red : nil)")
+            ("swiftui.style.foreground", "let title = Text(name).foregroundColor(.red) + Text(user)")
+            ("swiftui.style.foreground", "func title() -> Text { Text(name).foregroundColor(.red) }")
+            ("swiftui.style.foreground", "var title: Text { Text(name).foregroundColor(.red) }")
+            ("swiftui.clip-shape", "let photo = Image(name).cornerRadius(8, corners: .top)")
+            ("swift.strict.no-empty-catch", "func a() -> User? { do { return try load() } catch {}; return nil }")
+            ("swift.strict.no-empty-catch", "func a() { do { try save() } catch is CancellationError { } catch { show(error) } }")
+            ("swiftui.label-icon-button", "let close = Button(action: close) { Image(systemName: \"xmark\") }")
+            ("swift.no-self-in-own-subscription", """
+            final class UserListModel {
+                private var subscriptions = Set<AnyCancellable>()
+                func start() {
+                    store.users.sink { users in print(users) }.store(in: &subscriptions)
+                }
+            }
+            """)
+            ("swift.no-main-actor-run-on-main-actor", """
+            @MainActor
+            final class UserListModel {
+                nonisolated func load() async {
+                    await MainActor.run { users = [] }
                 }
             }
             """)

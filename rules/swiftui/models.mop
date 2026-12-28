@@ -1,0 +1,120 @@
+# Objects that views show.
+
+private matcher observable-object(Class) {
+  reason "A class whose changes SwiftUI only sees through `@StateObject`, `@ObservedObject` or `@EnvironmentObject`."
+
+  when swift {
+    Class is class
+    Class extends "ObservableObject"
+  }
+}
+
+private matcher observable(Class) {
+  reason "A class with `@Observable`."
+
+  when swift {
+    Class is class
+    Class annotated "Observable"
+  }
+}
+
+rule swiftui.own-with-state {
+  filed 2026-12-28
+  reason "SwiftUI creates views again and again, and each one creates a new object. Its data is lost whenever the parent updates. `@State` keeps the first one."
+  source "https://developer.apple.com/documentation/swiftui/state"
+
+  when swift {
+    swiftui.view(View)
+    View has property Model
+    not Model annotated /./
+    not Model is "static"
+    Model evaluates-to New
+    any {
+      New calls observable
+      New calls observable-object
+    }
+  }
+  warning at Model "each `{View}` creates a new `{New}`; keep it with `@State`, or `@StateObject` for an `ObservableObject`"
+
+  swift {
+    bad """
+      @Observable
+      final class UserListModel {
+          var users: [User] = []
+      }
+
+      struct UserList: View {
+          private let model = UserListModel()
+
+          var body: some View {
+              Text(model.title)
+          }
+      }
+    """
+
+    good """
+      @Observable
+      final class UserListModel {
+          var users: [User] = []
+      }
+
+      struct UserList: View {
+          @State private var model = UserListModel()
+
+          var body: some View {
+              Text(model.title)
+          }
+      }
+    """
+
+    good """
+      @Observable
+      final class UserListModel {
+          var users: [User] = []
+      }
+
+      struct UserList: View {
+          // The parent keeps it
+          let model: UserListModel
+
+          var body: some View {
+              Text(model.title)
+          }
+      }
+    """
+  }
+}
+
+rule swiftui.strict.observable {
+  filed 2026-12-28
+  optional
+  reason "With `ObservableObject`, a view updates whenever anything in the object changes. With `@Observable`, it updates only for what it reads, and `@Published` isn't needed."
+  source "https://developer.apple.com/documentation/swiftui/migrating-from-the-observable-object-protocol-to-the-observable-macro"
+  needs ios "17"
+
+  when swift {
+    observable-object(Class)
+    not Class uses "objectWillChange"
+    # `$query.debounce(…)` has no counterpart in `@Observable`
+    not {
+      Class contains reference Publisher
+      Publisher written /^(self\.)?\$[a-z]/
+    }
+  }
+  info at Class "use `@Observable` instead of `ObservableObject`"
+
+  swift {
+    bad """
+      final class UserListModel: ObservableObject {
+          @Published var users: [User] = []
+      }
+    """
+
+    good """
+      @Observable
+      final class UserListModel {
+          var users: [User] = []
+      }
+    """
+  }
+}
