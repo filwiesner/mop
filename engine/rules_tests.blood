@@ -440,6 +440,49 @@ test "Swift that rules leave alone" {
             ("swift.strict.no-empty-catch", "func a() -> User? { do { return try load() } catch {}; return nil }")
             ("swift.strict.no-empty-catch", "func a() { do { try save() } catch is CancellationError { } catch { show(error) } }")
             ("swiftui.label-icon-button", "let close = Button(action: close) { Image(systemName: \"xmark\") }")
+            ("swift.no-self-in-endless-task", """
+            final class ImageList {
+                func start() {
+                    work = Task { for image in await store.all() { self.add(image) } }
+                    work = Task {
+                        await withTaskGroup(of: Image.self) { group in
+                            for await image in group { self.add(image) }
+                        }
+                    }
+                }
+                deinit { work?.cancel() }
+            }
+            """)
+            ("swift.no-self-in-own-subscription", "final class A { func a() { session.dataTaskPublisher(for: url).sink { self.b = $$0 }.store(in: &all) }; var all: Set<AnyCancellable> = [] }")
+            ("swift.stop-loop-when-cancelled", "func a() async { while true { count += 1; if count == 3 { return }; try? await Task.sleep(for: .seconds(1)) } }")
+            ("swift.style.short-if-let", "func a() { if var user = user { user.b() } }")
+            ("swiftui.clip-shape", "let chart = BarMark(x: a, y: b).cornerRadius(4)")
+            ("swiftui.style.foreground", "let text = Text(\"Hello \\(Text(name).foregroundColor(.red))\")")
+            ("swiftui.no-formatter-in-view", """
+            struct Header: View {
+                var body: some View {
+                    PrimaryButton("Export") { save(ISO8601DateFormatter().string(from: date)) }
+                    Editor(onSave: { save(ISO8601DateFormatter().string(from: date)) })
+                }
+            }
+            """)
+            ("swiftui.label-icon-button", """
+            struct Header: View {
+                var body: some View {
+                    VStack {
+                        Button(action: open) { HStack { Image("pin"); title } }
+                        Button(action: open) { HStack { Image("pin"); subtitle() } }
+                    }
+                }
+            }
+            """)
+            ("swift.no-main-actor-run-on-main-actor", """
+            @MainActor
+            final class UserList {
+                @concurrent func a() async { await MainActor.run { b = c } }
+                @StoreActor func b() async { await MainActor.run { b = c } }
+            }
+            """)
             ("swift.no-self-in-own-subscription", """
             final class UserListModel {
                 private var subscriptions = Set<AnyCancellable>()

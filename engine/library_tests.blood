@@ -118,7 +118,7 @@ test "pinned rules stay the same until the line changes" {
         let url = if repo.starts_with("/") { "file://$repo" } else { "file:///$repo" }
         let _ = git(["init", "-q", repo.clone()], 10, false)?
         commit(repo, definition("one", "is"))?
-        let first = newest_commit(url, false)?
+        let first = newest_commit(url, portable(dir.path()), false)?
         commit(repo, definition("two", "is"))?
 
         let pinned = "$url at $first"
@@ -132,7 +132,7 @@ test "pinned rules stay the same until the line changes" {
         // One that isn't on the default branch, such as from someone's fork.
         let _ = git(["-C", repo.clone(), "checkout", "-q", "-b", "other"], 10, false)?
         commit(repo, definition("three", "is"))?
-        let elsewhere = newest_commit(url, false)?
+        let elsewhere = newest_commit(url, portable(dir.path()), false)?
         let _ = git(["-C", repo.clone(), "checkout", "-q", "-"], 10, false)?
         let why = try {
             let _ = fetch_rules("$url at $elsewhere", cache, false)?
@@ -245,11 +245,40 @@ test "the hook is a real file, and never replaces another one" {
         std.sys.Fs.make_dir_all(project)?
         let _ = git(["init", "-q", repo.clone()], 10, false)?
         let path = install_hook(project)?
-        assert std.sys.Fs.read_text(path)?.contains("cd 'app/'")
+        assert std.sys.Fs.read_text(path)?.contains("cd './app/'")
         assert install_hook(project)? == path
         std.sys.write_text(path, "mine")?
         let refused: Option<str> = try install_hook(project)
         assert refused is .None
         assert std.sys.Fs.read_text(path)? == "mine"
+    }
+}
+
+test "a diff can have any file name" {
+    let c = parse_diff("+++ \"a\\\"b\\001\\\\\\n.kt\"\n@@ -1 +1 @@\n+a\n")
+    assert c.touch("a\"b\u{1}\\\n.kt", 1, 1)
+}
+
+test "Git doesn't get options from a version" {
+    assert (try check_version("--output=a.kt")).is_err()
+    assert (try check_version("origin/main")).is_ok()
+}
+
+test "a folder in the project can't stand in for an address" {
+    for address in ["https://host/a.git", "https://host/a.git at 0123456789abcdef0123456789abcdef01234567", "git@host:a.git", "host:a.git"] {
+        assert is_address(address)
+    }
+    for folder in [".mop/rules", "rules", "../rules at home", "a/b:c"] {
+        assert !is_address(folder)
+    }
+}
+
+test "a folder that looks like a repository isn't used as one" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("mop")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let repo = std.path.join(portable(dir.path()), "repo")
+        let _ = git(["init", "-q", "--bare", repo.clone()], 10, false)?
+        assert (try git(["-C", repo, "rev-parse", "--git-dir"], 10, false)).is_err()
     }
 }

@@ -45,6 +45,14 @@ rule swift.stop-loop-when-cancelled {
       Body contains assignment Step
       Step named Read
     }
+    # `attempts += 1` and `if attempts == 3 { return }`
+    not {
+      Body contains condition Limit
+      Limit contains reference Count
+      Body contains assignment More
+      More named Count
+      More written /[+-]=/
+    }
     # Tasks in tests are hardly ever cancelled
     not file path /(^|\/)[Tt]ests?|Tests?\b|[Mm]ock/
     # Nothing can cancel a task that nobody keeps
@@ -90,10 +98,14 @@ private matcher on-main-actor(Fun) {
   when swift {
     Fun is function
     not Fun is "nonisolated"
+    not Fun is "nonisolated(nonsending)"
+    not Fun annotated "concurrent"
     any {
       Fun annotated "MainActor"
       all {
         Type has function Fun
+        # `@DatabaseActor func`
+        not Fun annotated /Actor$/
         not Type is "nonisolated"
         any {
           Type annotated "MainActor"

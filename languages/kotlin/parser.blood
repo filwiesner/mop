@@ -32,6 +32,8 @@ pub struct KotlinParser {
     /// The same for every branch, `catch` and body of a `try`.
     tails: Map<u64, u64> = Map.new()
     depth: u64 = 0
+    /// Where the rest of the file was left out, if it was.
+    gave_up_at: Option<u64> = .None
     troubles: u64 = 0
 }
 
@@ -58,6 +60,10 @@ pub fn read_kotlin(path: str, move src: str, snippet: bool) -> Reading {
             p.at += 1
         }
     }
+    // Trying something else forgets what was wrong before, but not this.
+    if p.file.error_at is .None {
+        p.file.error_at = p.gave_up_at
+    }
     p.file.place_comments()
     std.mem.replace(mut p.file, Reading { path: "", lang: .Kotlin })
 }
@@ -82,10 +88,27 @@ priv fn KotlinParser.skip(mut p: KotlinParser, n: u64) {
     p.at = std.num.min(p.at + n, p.tokens.len() - 1)
 }
 
+/// Counts how deeply nested the code is, and gives up on the file when it's too much for the stack.
+priv fn KotlinParser.deeper(mut p: KotlinParser) {
+    p.depth += 1
+    if p.depth > MAX_DEPTH {
+        p.give_up()
+    }
+}
+
+/// Leaves out the rest of the file.
+priv fn KotlinParser.give_up(mut p: KotlinParser) {
+    p.trouble()
+    if p.gave_up_at is .None {
+        p.gave_up_at = .Some(p.tokens[p.at].start)
+    }
+    p.at = p.tokens.len() - 1
+}
+
 /// A token's text, without the backticks around a quoted name.
 priv fn KotlinParser.text(p: KotlinParser, i: u64) -> str {
     let t = p.tokens[i]
-    if t.kind == .Name && p.file.src.byte(t.start) == '`' && t.end - t.start >= 2 {
+    if t.kind == .Name && p.file.src.byte(t.start) == '`' && t.end - t.start >= 2 && p.file.src.byte(t.end - 1) == '`' {
         return p.file.src[t.start + 1..t.end - 1].clone()
     }
     p.file.src[t.start..t.end].clone()
@@ -450,6 +473,13 @@ priv fn KotlinParser.type_parameters(mut p: KotlinParser, mut e: Draft) {
 }
 
 priv fn KotlinParser.type_form(mut p: KotlinParser) -> TypeForm {
+    p.deeper()
+    let out = p.type_itself()
+    p.depth -= 1
+    out
+}
+
+priv fn KotlinParser.type_itself(mut p: KotlinParser) -> TypeForm {
     let start = p.at
     // These belong to all of it, also when it's `@A B.() -> C`.
     let annotations: Vec<str> = []
@@ -1002,6 +1032,12 @@ priv fn KotlinParser.supertypes(mut p: KotlinParser, parent: u64, record: bool) 
 }
 
 priv fn KotlinParser.members(mut p: KotlinParser, parent: u64, is_enum: bool) {
+    p.deeper()
+    p.all_members(parent, is_enum)
+    p.depth -= 1
+}
+
+priv fn KotlinParser.all_members(mut p: KotlinParser, parent: u64, is_enum: bool) {
     let flat = p.flat
     let no_lambda = p.no_lambda
     p.flat = false
@@ -1094,6 +1130,12 @@ priv fn KotlinParser.enum_entries(mut p: KotlinParser, parent: u64) {
 
 /// Reads statements up to a closing brace or the end of the file.
 priv fn KotlinParser.statements(mut p: KotlinParser, parent: u64) {
+    p.deeper()
+    p.all_statements(parent)
+    p.depth -= 1
+}
+
+priv fn KotlinParser.all_statements(mut p: KotlinParser, parent: u64) {
     let count: u64 = 0
     let is_leaving = false
     let tail = NONE
@@ -1301,11 +1343,7 @@ priv fn KotlinParser.lambda_parameters(mut p: KotlinParser) -> bool {
 
 /// Reads an expression. If all of it is one call or operation, returns its node, otherwise `NONE`.
 priv fn KotlinParser.expression(mut p: KotlinParser, parent: u64) -> u64 {
-    p.depth += 1
-    if p.depth > MAX_DEPTH {
-        p.trouble()
-        p.at = p.tokens.len() - 1
-    }
+    p.deeper()
     let start = p.at
     let first = p.file.entities.len()
     let arms = p.file.arms.len()
@@ -1360,6 +1398,9 @@ priv fn KotlinParser.expression(mut p: KotlinParser, parent: u64) -> u64 {
 }
 
 const MAX_OPERATORS: u64 = 200
+
+/// How many calls and members can follow each other, as in `a.b().c()`.
+const MAX_CHAIN: u64 = 2000
 
 /// How tightly an operator binds, or 0 for assignments, which aren't in expressions.
 priv fn kotlin_rank(name: str, is_infix: bool) -> u64 {
@@ -1452,6 +1493,10 @@ priv fn KotlinParser.operand(mut p: KotlinParser, parent: u64) -> u64 {
                 }
             }
             p.advance()
+            if signs.len() > MAX_OPERATORS {
+                p.give_up()
+                return NONE
+            }
         } else if p.kind() == .At {
             let ignored: Vec<str> = []
             p.annotation(mut ignored)
@@ -1565,7 +1610,12 @@ priv fn KotlinParser.postfix(mut p: KotlinParser, parent: u64) -> u64 {
     } else {
         value = p.primary(parent)
     }
+    let steps: u64 = 0
     loop {
+        steps += 1
+        if steps > MAX_CHAIN {
+            p.give_up()
+        }
         if p.at_newline() && !(p.kind() is .Dot | .SafeDot) {
             break
         }

@@ -38,6 +38,7 @@ rule swift.style.short-if-let {
   when swift {
     Check has condition Condition
     Condition has property Bound
+    Bound is "let"
     Bound has default Value
     Value written Bound
     Condition written /=/
