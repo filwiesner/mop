@@ -33,8 +33,9 @@ test "Kotlin that rules leave alone" {
     provide { std.sys.Host } {
         let p = compile("rules", [])?
         let cases: Vec<(str, str)> = [
-            ("kotlin.strict.no-empty-catch", "fun a() { try { save() } catch (_: IOException) { } }")
-            ("kotlin.strict.no-empty-catch", "fun a() { try { close() } catch (alreadyClosed: IOException) { } }")
+            ("kotlin.strict.no-empty-catch", "fun a() { try { save() } catch (alreadySaved: IOException) { } }")
+            ("kotlin.strict.no-empty-catch", "fun a() { try { file.close() } catch (_: IOException) { } }")
+            ("kotlin.strict.no-empty-catch", "fun a(): Int { try { return text.toInt() } catch (_: NumberFormatException) { }; return 0 }")
             ("kotlin.strict.no-empty-catch", "fun a() { try { save() } catch (e: IOException) { /* only a cache */ } }")
             ("compose.one-layout", """
             @Composable
@@ -436,6 +437,7 @@ test "Swift that rules leave alone" {
             ("swiftui.style.foreground", "func title() -> Text { Text(name).foregroundColor(.red) }")
             ("swiftui.style.foreground", "var title: Text { Text(name).foregroundColor(.red) }")
             ("swiftui.clip-shape", "let photo = Image(name).cornerRadius(8, corners: .top)")
+            ("swift.strict.no-empty-catch", "func a() -> User? { do { return try load() } catch {}; return nil }")
             ("swift.strict.no-empty-catch", "func a() { do { try save() } catch is CancellationError { } catch { show(error) } }")
             ("swiftui.label-icon-button", "let close = Button(action: close) { Image(systemName: \"xmark\") }")
             ("swift.no-self-in-own-subscription", """

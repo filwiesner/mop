@@ -9,9 +9,17 @@ rule kotlin.strict.no-empty-catch {
   when kotlin {
     Catch is catch
     Catch is empty
-    # Other names say that it's on purpose, such as `_`, `ignored` or `alreadyClosed`
-    Catch named /^(e|ex|exc|exception|t|th|throwable|err|error|cause)$/
     not Catch contains comment Why
+    # `_` and `ignored` don't say why it's fine. A name such as `alreadyClosed` does.
+    Catch named /^(_|e|ex|exc|exception|t|th|throwable|err|error|cause|ignored?|expected)$/
+    Try has catch Catch
+    # What comes after it handles the failure
+    not Try contains return Result
+    # Nothing is left to do when cleaning up fails
+    not {
+      Try contains call Clean
+      Clean named /^(close|cancel|abort|delete|shutdown)/
+    }
     not file path /(^|\/)[Tt]ests?|Tests?\b|[Mm]ock/
   }
   warning at Catch "this ignores the exception; handle it, or say in a comment why it's fine"
@@ -21,7 +29,7 @@ rule kotlin.strict.no-empty-catch {
       fun save(user: User) {
           try {
               store.save(user)
-          } catch (e: IOException) {
+          } catch (_: IOException) {
           }
       }
     """

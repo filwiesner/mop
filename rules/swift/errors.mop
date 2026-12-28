@@ -18,6 +18,8 @@ rule swift.strict.no-empty-catch {
     }
     # May only throw because the task was cancelled
     not Do contains await Wait
+    # What comes after it handles the failure
+    not Do contains return Result
     # Fails when there's nothing to do, which is fine
     not {
       Do contains call Prepare
