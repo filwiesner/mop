@@ -36,7 +36,8 @@ step 3 describes, and whether they want the Git hook. Then do steps 3 and 6, run
 
 Otherwise ask all of this in one message, with what you'd suggest, and wait for the answers:
 
-1. **Is it fine to install these?** The program goes to `~/.local/bin`, and a skill for agents to `~/.agents/skills`,
+1. **Is it fine to install these?** The program goes to `~/.local/bin`, or comes from Homebrew if they
+   have it, and a skill for agents to `~/.agents/skills`,
    with a link in `~/.claude/skills` if they use Claude Code. In the project, you'll add `.mop/config` and a few lines
    to `AGENTS.md`, which everyone's agents will read.
 2. **Does the team have a repository with its own rules?** If so, you need its Git address.
@@ -60,7 +61,14 @@ Otherwise ask all of this in one message, with what you'd suggest, and wait for 
 
 ## 3. Install the program and the skill
 
-Skip the program if `mop version` prints 0.2.0 or newer. On macOS and Linux, with the right file name in the first line:
+Skip the program if `mop version` prints 0.2.0 or newer. If `mop` is installed but older, update it the way it
+was installed, so that there aren't two. Otherwise, if there's Homebrew on macOS or Linux:
+
+```sh
+brew install filwiesner/tap/mop
+```
+
+Without Homebrew, with the right file name in the first line:
 
 ```sh
 file=mop-macos-arm64.tar.gz
