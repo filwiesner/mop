@@ -322,6 +322,34 @@ test "a function type shows what it takes" {
     assert reported("Found returns \"Unit\"\nFound is parameter", code)? == "a b c d e"
 }
 
+test "who gives a Swift property its value is known across files" {
+    let text = """
+        rule x {
+        filed 2026-12-28
+        reason "r"
+        when swift { View is struct
+        View has property State
+        not State is passed }
+        info at State "m"
+        swift { bad "x" }
+        }
+        """
+    let p = Program.link(parse_definitions(text)?)?
+    assert p.is_about_uses(0)
+    let files: Vec<SourceFile> = [
+        read_code(.Swift, "a.swift", "struct A { var b = c; var d = e; var f = g; var h = i; var j = k; var l = m }", false)
+        read_code(.Swift, "b.swift", "struct B { var b = c }\nlet a = A(b: 1)\nlet d: A = .init(d: 1)\nfunc f() -> A { .init(f: 1) }\nlet h = n.A.init(h: 1)\no(.init(j: 1)); a(l: 1)", false)
+    ]
+    p.learn(files)
+    let names: Vec<str> = []
+    for f in files {
+        for found in p.run(0, f) {
+            names.push(f.entities[found.entity].name.clone())
+        }
+    }
+    assert std.text.join(names, " ") == "j l b"
+}
+
 test "what uses a function is followed across files" {
     let text = """
         matcher ui(Fun) {

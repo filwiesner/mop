@@ -3,7 +3,7 @@ namespace mop
 // Types that aren't written down but are clear from the rest of the file, as in `val state = Foo()`. A rule says
 // that code is wrong because of these, so there's no type whenever there's doubt.
 
-const TYPE: u64 = term("type")
+pub const TYPE: u64 = term("type")
 const DEFAULT: u64 = term("default")
 const ARGUMENT: u64 = term("argument")
 const ANNOTATION: u64 = term("annotation")
@@ -276,7 +276,7 @@ priv fn SourceFile.is_closer(f: SourceFile, a: u64, b: u64) -> bool {
 }
 
 /// The first part of this kind that's directly in `e`, or `NONE`.
-priv fn SourceFile.part_of(f: SourceFile, e: u64, kind: u64) -> u64 {
+pub fn SourceFile.part_of(f: SourceFile, e: u64, kind: u64) -> u64 {
     for i in e + 1..f.entities[e].next() {
         if f.entities[i].kind() == kind && f.entities[i].inside() == e {
             return i

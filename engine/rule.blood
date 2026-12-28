@@ -57,7 +57,7 @@ pub struct VerbSpec {
 pub const KINDS: str = " function init deinit parameter property context class interface object enum enum-entry struct protocol actor extension type-declaration import comment call reference macro if guard when switch loop do defer try catch await return throw break continue assignment operation ternary branch condition subject body finally target value operand doc tag type type-argument type-parameter annotation supertype receiver input result argument lambda default "
 
 /// What `is` can ask about besides kinds. The languages' own modifiers are in quotes: `Fun is "suspend"`.
-pub const WORDS: str = " top-level local last nullable delegated safe-call callable repeated rethrows null string number boolean empty else alone leaving unused left right forced optional labelled "
+pub const WORDS: str = " top-level local last nullable delegated safe-call callable repeated passed rethrows null string number boolean empty else alone leaving unused left right forced optional labelled "
 
 /// Modifiers that mop knows of. Others work too, so these are only for finding mistakes.
 pub const KOTLIN_MODIFIERS: str = " public private protected internal open final abstract sealed enum annotation data inner value companion fun override suspend inline noinline crossinline infix operator tailrec external const lateinit vararg reified expect actual val var in out // /* /** "
@@ -112,7 +112,7 @@ priv fn not_in(word: str, lang: Lang) -> str {
 
 /// Kinds and words that mop only finds in one of the languages.
 const ONLY_KOTLIN: str = " context interface object when finally delegated safe-call callable "
-const ONLY_SWIFT: str = " struct protocol actor extension init deinit macro guard switch do defer await ternary "
+const ONLY_SWIFT: str = " struct protocol actor extension init deinit macro guard switch do defer await ternary passed "
 
 /// The only language with this kind or word, if it isn't in both.
 pub fn only_in(word: str) -> Option<Lang> {

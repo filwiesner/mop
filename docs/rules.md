@@ -313,6 +313,8 @@ not {
   `Card()`, `Card.self` or `Host<Card>`, and code in an extension belongs to the type it extends. They only
   compare names, so functions or types that share one share their uses. With `--changed`, rules that ask this
   also report code that didn't change itself, when the change removed a use.
+- `State is passed` is true when a call anywhere in the project gives a Swift type's property its value by name, as in
+  `Row(isOpen: true)` or `let row: Row = .init(isOpen: true)`. It's for finding properties that could be private.
 - Swift macros are `macro`, named without the `#`: `Code is macro` and `Code named "Preview"` find `#Preview { }`.
 - Names with dots are resolved through the file's imports, so androidx's `Modifier` and another
   library's are different.

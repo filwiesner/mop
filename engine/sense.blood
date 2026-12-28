@@ -94,6 +94,7 @@ priv fn word_kinds(word: str) -> u64 {
         "safe-call" => kinds(" call reference ")
         "callable" => kinds(" reference ")
         "repeated" => kinds(" call ")
+        "passed" => kinds(" property ")
         "rethrows" => kinds(" catch ")
         "last" => any_kind()
         _ => kinds("$TYPES extension enum-entry function init deinit parameter property ")
@@ -140,7 +141,7 @@ priv fn sides(a: Atom) -> (u64, u64) {
         }
         .HasModifier => (kinds("$TYPES comment doc extension function init deinit parameter property type-parameter$FORMS"), all)
         .Has => if a.hole != NONE { (any_kind(), all) } else { (holders(a.text), if a.text == "property" { kinds(" property parameter ") } else { one_kind(a.text) }) }
-        .Encloses => if a.hole != NONE { (all, all) } else { (kinds("$TYPES extension enum-entry function parameter property call macro "), if a.text == "property" { kinds(" property parameter ") } else { one_kind(a.text) }) }
+        .Encloses => if a.hole != NONE { (all, all) } else { (kinds("$TYPES extension enum-entry function init deinit parameter property call macro "), if a.text == "property" { kinds(" property parameter ") } else { one_kind(a.text) }) }
         .Written => (kinds(" comment doc tag reference operation ternary operand branch condition subject body finally target value try await return throw assignment call argument default receiver type type-argument type-parameter input result annotation supertype import "), all)
         .Contains => if a.hole != NONE { (all, all) } else { (all, if a.text == "property" { kinds(" property parameter ") } else { one_kind(a.text) }) }
         .ContainsDirectly => if a.hole != NONE { (all, all) } else { (all, if a.text == "property" { kinds(" property parameter ") } else { one_kind(a.text) }) }

@@ -2,7 +2,7 @@
 
 rule swiftui.private-state {
   filed 2026-12-24
-  reason "`@State` belongs to the view that declares it. Without `private`, a parent can pass its own value in, and SwiftUI uses only the first one and ignores every later change. State without a starting value isn't reported, because it's meant to come from the parent."
+  reason "`@State` belongs to the view that declares it. Without `private`, a parent can pass its own value in, and SwiftUI uses only the first one and ignores every later change. State that a parent does set isn't reported, or that has no starting value, because it's meant to come from there."
   source "https://developer.apple.com/documentation/swiftui/state"
 
   when swift {
@@ -13,6 +13,7 @@ rule swiftui.private-state {
     not State is "fileprivate"
     # Without a starting value, it comes from the parent
     State has-default
+    not State is passed
   }
   warning at State "make `{State}` private, since only this view sets it"
 
@@ -36,6 +37,20 @@ rule swiftui.private-state {
           var body: some View {
               Text(draft.name)
           }
+      }
+    """
+
+    good """
+      struct StopRow: View {
+          @State var isExpanded = false
+
+          var body: some View {
+              Text(stop.name)
+          }
+      }
+
+      #Preview {
+          StopRow(isExpanded: true)
       }
     """
 
