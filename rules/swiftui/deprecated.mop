@@ -68,6 +68,7 @@ rule swiftui.clip-shape {
 
 rule swiftui.foreground-style {
   filed 2026-12-28
+  optional
   reason "`foregroundColor` is deprecated. `foregroundStyle` also takes gradients and styles such as `.secondary`."
   source "https://developer.apple.com/documentation/swiftui/view/foregroundcolor(_:)"
   needs ios "15"
