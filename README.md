@@ -76,7 +76,7 @@ You don't have to write these yourself: show your agent some code you don't like
 
 ## Speed
 
-`mop` checks 1.1 million lines of Kotlin in 0.44 seconds on an Apple M5 Pro, so it can run on every commit.
+`mop` checks 1.1 million lines of Kotlin in 0.45 seconds on an Apple M5 Pro, so it can run on every commit.
 [More measurements](docs/speed.md)
 
 ## Documentation
