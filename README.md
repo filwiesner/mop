@@ -1,6 +1,8 @@
 # mop
 
 <p><picture>
+  <source media="(prefers-color-scheme: dark) and (prefers-reduced-motion: reduce)" srcset="docs/images/header-dark.svg">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/header-dark.gif">
   <source media="(prefers-reduced-motion: reduce)" srcset="docs/images/header.svg">
   <img alt="mop: Checks what coding agents write against your rules." src="docs/images/header.gif">
 </picture></p>
@@ -9,58 +11,40 @@
 When someone finds code they don't like in a review, an agent turns it into a rule and a person approves it.
 From then on, every project is checked for it.
 
-<p><picture>
-  <source media="(max-width: 600px)" srcset="docs/images/how-it-works-phone.svg">
-  <img alt="How mop works: someone finds a mistake in review. An agent writes a rule, and a person approves it. mop checks every project and says why. The agent fixes it." src="docs/images/how-it-works.svg">
-</picture></p>
-
 ```
 $ mop check .
-app/Stops.kt:8:5: warning: `StopName` emits UI but has no `modifier: Modifier = Modifier` parameter [compose.element-takes-modifier]
-    why: Without a modifier parameter, callers have to wrap the element in another layout to position or style it.
-app/Stops.kt:13:5: warning: `refresh` is a suspend function, so it doesn't need `runBlocking` [kotlin.no-run-blocking-in-suspend]
-    why: `runBlocking` holds the thread until it is done, which other coroutines may be waiting for. A suspend function can call the code directly.
+app/Stops.kt:13:5: warning: `refresh` is a suspend function, so it doesn't need
+`runBlocking` [kotlin.no-run-blocking-in-suspend]
+    why: `runBlocking` holds the thread until it is done, which other coroutines may be
+    waiting for. A suspend function can call the code directly.
 ```
 
 It comes with [general rules](rules) for Kotlin, Compose, Swift and SwiftUI. Teams and projects can add their own.
-
-This is a prototype, written in [Blood](https://github.com/anomalyco/blood).
 
 ## Install
 
 Paste this to your coding agent, in the root of your project:
 
 ```
-Set up mop in this project. Read https://raw.githubusercontent.com/filwiesner/mop/main/docs/install.md
-and follow it.
+Set up mop in this project. Read this page and follow it:
+https://raw.githubusercontent.com/filwiesner/mop/main/docs/install.md
 ```
 
 It asks what you want first. Then it installs `mop` and a [skill](skills/mop-code-guidelines/SKILL.md) for writing rules,
-and sets up `AGENTS.md` and a Git hook. It doesn't touch your code. You can [read what it's told](docs/install.md) first.
+and sets up `AGENTS.md` and a Git hook. It doesn't touch your code.
 
-### By hand
+You can [read what it's told](docs/install.md) first, or [install it by hand](docs/install-by-hand.md).
 
-On a Mac with Apple silicon and macOS 15 or newer:
+`mop` is still a prototype. It's written in [Blood](https://github.com/anomalyco/blood).
 
-```sh
-mkdir -p ~/.local/bin
-curl -fsSL https://github.com/filwiesner/mop/releases/latest/download/mop-macos-arm64.tar.gz | tar xz -C ~/.local/bin mop
-```
+## How it works
 
-`~/.local/bin` has to be on your `PATH`; any other folder that is works too. For Linux and Windows, get
-`mop-linux-x86_64.tar.gz` or `mop-windows-x86_64.zip` from the
-[latest release](https://github.com/filwiesner/mop/releases/latest). Both need a processor with AVX2.
-
-Then choose rules for your project, and check it:
-
-```sh
-mkdir -p .mop && echo 'rules https://github.com/filwiesner/mop.git' > .mop/config
-mop check .
-```
-
-To have agents check their own work, [add a few lines to `AGENTS.md` and a Git hook](docs/agents.md).
-
-## Rules and matchers
+<p><picture>
+  <source media="(prefers-color-scheme: dark) and (max-width: 600px)" srcset="docs/images/how-it-works-phone-dark.svg">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/how-it-works-dark.svg">
+  <source media="(max-width: 600px)" srcset="docs/images/how-it-works-phone.svg">
+  <img alt="How mop works: someone finds a mistake in review. An agent writes a rule, and a person approves it. mop checks every project and says why. The agent fixes it." src="docs/images/how-it-works.svg">
+</picture></p>
 
 A rule describes code in small conditions, and says what to do about it. Its examples are its tests:
 
@@ -87,25 +71,17 @@ rule kotlin.no-run-blocking-in-suspend {
 }
 ```
 
-Conditions that several rules need go into a matcher, such as `compose.composable`.
-[Writing rules](docs/rules.md) explains both.
+You don't have to write these yourself: show your agent some code you don't like, and say "write a rule for this".
+[Writing rules](docs/rules.md) explains the language.
 
 ## Speed
 
-A full check with mop 0.1.4 and the general rules, on an Apple M5 Pro:
-
-| Project | Language | Lines | Time | Memory |
-|---|---|---|---|---|
-| [Now in Android](https://github.com/android/nowinandroid) | Kotlin | 31,000 | 0.04 s | 19 MB |
-| [Ice Cubes](https://github.com/Dimillian/IceCubesApp) | Swift | 45,000 | 0.09 s | 31 MB |
-| [Wikipedia for iOS](https://github.com/wikimedia/wikipedia-ios) | Swift | 283,000 | 0.36 s | 74 MB |
-| [DuckDuckGo for Android](https://github.com/duckduckgo/Android) | Kotlin | 1,112,000 | 0.44 s | 193 MB |
-
-These are medians of 11 runs, without the time to fetch the rules, which happens at most once an hour. `mop` uses up to
-six cores. On a small CI machine with two, the largest one takes 2.1 s.
+`mop` checks 1.1 million lines of Kotlin in 0.44 seconds on an Apple M5 Pro, so it can run on every commit.
+[More measurements](docs/speed.md)
 
 ## Documentation
 
+- [Installing by hand](docs/install-by-hand.md): commands for macOS, Linux and Windows
 - [Using mop in a project](docs/projects.md): choosing rules, checking only new code, ignoring findings, and what
   `mop` can't see
 - [Setting up agents](docs/agents.md): `AGENTS.md` and the Git hook

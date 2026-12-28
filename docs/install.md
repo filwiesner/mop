@@ -3,8 +3,8 @@
 These are instructions for a coding agent. A person pastes this, from the root of their project:
 
 ```
-Set up mop in this project. Read https://raw.githubusercontent.com/filwiesner/mop/main/docs/install.md
-and follow it.
+Set up mop in this project. Read this page and follow it:
+https://raw.githubusercontent.com/filwiesner/mop/main/docs/install.md
 ```
 
 You are that agent. `mop` checks Kotlin and Swift code against written guidelines. Go through the steps in order.
