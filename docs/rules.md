@@ -10,7 +10,10 @@ in `Fun has parameter Modifier`, `has` is the verb, and `Modifier` becomes the n
 one rule, the same name is the same piece of code on every line. Names and keywords from the code itself are
 always in quotes or a `/regex/`.
 
-![Three conditions, each connected to the code that makes it true: Fun is "suspend" to the word suspend, Fun contains call Block to the whole call, and Block calls "runBlocking" to its name.](images/matching.svg)
+<p><picture>
+  <source media="(prefers-color-scheme: dark)" srcset="images/matching-dark.svg">
+  <img alt="Three conditions, each connected to the code that makes it true: Fun is &quot;suspend&quot; to the word suspend, Fun contains call Block to the whole call, and Block calls &quot;runBlocking&quot; to its name." src="images/matching.svg">
+</picture></p>
 
 ```
 matcher compose.modifier-parameter(Fun, Modifier) {
@@ -72,7 +75,10 @@ These verbs say how things are related:
 - `encloses`: the closest call or declaration around it, through arguments and lambdas. In
   `Button(onClick = { save() })`, `Button encloses call Save`, but `Button` doesn't directly have it.
 
-![Three conditions and the code each new name stands for. Click is the argument onClick = { save() }, Block is the lambda { save() }, and Save is the call save().](images/names.svg)
+<p><picture>
+  <source media="(prefers-color-scheme: dark)" srcset="images/names-dark.svg">
+  <img alt="Three conditions and the code each new name stands for. Click is the argument onClick = { save() }, Block is the lambda { save() }, and Save is the call save()." src="images/names.svg">
+</picture></p>
 
 This finds an icon without a description:
 
