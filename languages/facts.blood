@@ -96,7 +96,7 @@ fn marks(list: str) -> Marks {
 /// Kinds that are any class, interface and so on.
 pub const TYPES: str = " class interface object enum struct protocol actor "
 pub const TYPE_MARKS: Marks = marks(TYPES)
-const OWNER_MARKS: Marks = marks(" function init deinit macro extension class interface object enum struct protocol actor ")
+const OWNER_MARKS: Marks = marks(" function init deinit constructor macro extension class interface object enum struct protocol actor ")
 const BLOCK_MARKS: Marks = marks(" lambda branch body catch finally ")
 /// Kinds whose names are types.
 pub const TYPE_NAME_MARKS: Marks = marks(" type type-argument annotation supertype receiver input result ")

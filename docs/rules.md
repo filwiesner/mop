@@ -43,8 +43,9 @@ rule compose.element-takes-modifier {
 
 `mop facts FILE` lists everything rules can see in a file. There are two kinds of things:
 
-- **Declarations and calls**, such as `function`, `class`, `struct`, `property`, `parameter`, `call` or `try`. Swift's
-  `init` and `deinit` are kinds of their own, not functions.
+- **Declarations and calls**, such as `function`, `class`, `struct`, `property`, `parameter`, `call` or `try`. `init`,
+  Swift's `deinit` and Kotlin's `constructor` are kinds of their own, not functions. A primary constructor's parameters
+  belong to the class.
 - **Parts** of those:
 
 | Part | Of |

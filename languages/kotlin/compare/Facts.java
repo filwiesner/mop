@@ -68,7 +68,7 @@ public class Facts {
     var documented = new HashSet<PsiElement>();
     for (var d : PsiTreeUtil.findChildrenOfType(file, KtDeclaration.class)) {
       var doc = d.getDocComment();
-      if (doc == null || d instanceof KtAnonymousInitializer) continue;
+      if (doc == null) continue;
       documented.add(doc);
       var name = owners.get(d);
       if (name == null) continue;
@@ -76,6 +76,7 @@ public class Facts {
       line(pos, "doc", "", detail("in", name), branches(d), "modifiers=/**");
       for (var t : PsiTreeUtil.findChildrenOfType(doc, KDocTag.class)) {
         // Some start a section, which has the same tag in it again.
+        if (Arrays.stream(t.getChildren()).anyMatch(c -> c instanceof KDocTag && c.getTextOffset() == t.getTextOffset())) continue;
         if (t.getName() == null || t.getSubjectName() != null && t.getSubjectLink() == null) continue;
         var where = at(t.getTextRange().getStartOffset());
         line(where, "tag", t.getName(), detail("in", "doc @" + pos), branches(d));
@@ -178,6 +179,8 @@ public class Facts {
     }
     if (e instanceof KtAnnotationEntry || e instanceof KtTypeReference || e instanceof KtPackageDirective
         || e instanceof KtFileAnnotationList) return;
+    // In `(val a = name)`, the name is a property of what's taken apart, not code.
+    if (e.getParent() instanceof KtDestructuringDeclarationEntry && e instanceof KtNameReferenceExpression) return;
     var inside = parent;
     if (e instanceof KtNamedFunction f && f.getNameIdentifier() != null) inside = function(f, parent);
     else if (e instanceof KtEnumEntry x && x.getNameIdentifier() != null) inside = simple("enum-entry", x, parent);
@@ -194,6 +197,7 @@ public class Facts {
       form("type", type, "context " + name + "@" + pos, e);
       return;
     }
+    else if (e instanceof KtClassInitializer || e instanceof KtSecondaryConstructor) inside = initializer((KtDeclaration) e, parent);
     else if (e instanceof KtCallExpression c) inside = call(c, parent);
     else if (e instanceof KtCallableReferenceExpression r && r.getCallableReference() != null)
       line(at(r.getCallableReference().getTextOffset()), "reference", r.getCallableReference().getReferencedName(), detail("in", parent), branches(e), "words=callable");
@@ -335,8 +339,14 @@ public class Facts {
     return e;
   }
 
+  /** With the annotation on the line before it. */
+  static PsiElement annotated(PsiElement e) {
+    if (e.getParent() instanceof KtAnnotatedExpression a && a.getBaseExpression() == e && a.getText().substring(0, e.getStartOffsetInParent()).contains("\n")) return a;
+    return e;
+  }
+
   static boolean isAlone(PsiElement e) {
-    e = whole(e);
+    e = annotated(whole(e));
     if (e.getParent() instanceof KtBlockExpression b) return b.getStatements().size() == 1;
     return isBranch(e);
   }
@@ -348,7 +358,7 @@ public class Facts {
 
   /** Whether nothing uses what an expression gives. */
   static boolean isUnused(PsiElement e) {
-    e = whole(e);
+    e = annotated(whole(e));
     var around = e.getParent();
     if (around instanceof KtScriptInitializer) return true;
     if (around instanceof KtBlockExpression b) {
@@ -393,7 +403,7 @@ public class Facts {
       }
       if (at instanceof KtSafeQualifiedExpression s) {
         if (name.isEmpty()) words.add("safe-call");
-        name = "." + s.getSelectorExpression().getText() + name;
+        name = "." + (s.getSelectorExpression() instanceof KtNameReferenceExpression n ? n.getReferencedName() : s.getSelectorExpression().getText()) + name;
       }
     }
     if (isAlone(one)) words.add("alone");
@@ -448,7 +458,7 @@ public class Facts {
     else {
       var last = statements.get(statements.size() - 1);
       if (last instanceof KtReturnExpression || last instanceof KtThrowExpression || last instanceof KtBreakExpression || last instanceof KtContinueExpression) words.add("leaving");
-      if (statements.size() == 1) words.addAll(literal(last));
+      if (statements.size() == 1 && !(e instanceof KtLambdaExpression l && l.getFunctionLiteral().getArrow() != null)) words.addAll(literal(last));
     }
     line(at(e.getTextRange().getStartOffset()), kind, "", detail("in", owner), branches(e), details("words", words));
   }
@@ -464,7 +474,7 @@ public class Facts {
   static boolean isEntity(KtParameter p) {
     if (p.getNameIdentifier() == null || !(p.getParent() instanceof KtParameterList list)) return false;
     return list.getParent() instanceof KtNamedFunction f && f.getNameIdentifier() != null
-        || list.getParent() instanceof KtPrimaryConstructor;
+        || list.getParent() instanceof KtConstructor<?>;
   }
 
   static String simple(String kind, KtNamedDeclaration d, String parent) {
@@ -598,6 +608,14 @@ public class Facts {
     if (f.getTypeReference() == null && f.getEqualsToken() == null) line(pos, "result", "Unit", detail("in", me), branches(f));
     form("result", f.getTypeReference(), me, f);
     return me;
+  }
+
+  /** An `init` block or a secondary constructor. */
+  static String initializer(KtDeclaration d, String parent) {
+    var kind = d instanceof KtSecondaryConstructor ? "constructor" : "init";
+    var pos = at(d.getNode().findChildByType(d instanceof KtSecondaryConstructor ? KtTokens.CONSTRUCTOR_KEYWORD : KtTokens.INIT_KEYWORD).getStartOffset());
+    line(pos, kind, kind, detail("in", parent), branches(d), details("modifiers", modifiers(d)), details("annotations", annotations(d.getAnnotationEntries())));
+    return kind + " " + kind + "@" + pos;
   }
 
   static PsiElement returnTarget(PsiElement e) {

@@ -54,7 +54,7 @@ pub struct VerbSpec {
 }
 
 /// What a variable can be. `type` is any of class, interface, object, enum, struct, protocol and actor.
-pub const KINDS: str = " function init deinit parameter property context class interface object enum enum-entry struct protocol actor extension type-declaration import comment call reference macro if guard when switch loop do defer try catch await return throw break continue assignment operation ternary branch condition subject body finally target value operand doc tag type type-argument type-parameter annotation supertype receiver input result argument lambda default "
+pub const KINDS: str = " function init deinit constructor parameter property context class interface object enum enum-entry struct protocol actor extension type-declaration import comment call reference macro if guard when switch loop do defer try catch await return throw break continue assignment operation ternary branch condition subject body finally target value operand doc tag type type-argument type-parameter annotation supertype receiver input result argument lambda default "
 
 /// What `is` can ask about besides kinds. The languages' own modifiers are in quotes: `Fun is "suspend"`.
 pub const WORDS: str = " top-level local last nullable delegated safe-call callable repeated passed rethrows null string number boolean empty else alone leaving unused left right forced optional labelled "
@@ -111,8 +111,8 @@ priv fn not_in(word: str, lang: Lang) -> str {
 }
 
 /// Kinds and words that mop only finds in one of the languages.
-const ONLY_KOTLIN: str = " context interface object when finally delegated safe-call callable "
-const ONLY_SWIFT: str = " struct protocol actor extension init deinit macro guard switch do defer await ternary passed "
+const ONLY_KOTLIN: str = " context constructor interface object when finally delegated safe-call callable "
+const ONLY_SWIFT: str = " struct protocol actor extension deinit macro guard switch do defer await ternary passed "
 
 /// The only language with this kind or word, if it isn't in both.
 pub fn only_in(word: str) -> Option<Lang> {

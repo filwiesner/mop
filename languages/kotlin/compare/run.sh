@@ -3,6 +3,9 @@
 # Usage: run.sh PATH_TO_GIT_REPO     Needs Java 17 or later. Writes to out/ next to this script.
 # Lines starting with < are the compiler's and lines starting with > are mop's.
 set -eu
+# Both sides have to be sorted the same way.
+unset LC_ALL
+export LC_COLLATE=C
 here=$(cd "$(dirname "$0")" && pwd)
 repo=$(cd "$1" && pwd)
 kotlin=2.3.21
@@ -27,7 +30,7 @@ done
   awk -F'\t' '$3 !~ /^(argument|lambda|default)$/ && !($3 == "receiver" && $5 ~ /^in=(call|reference) /) && !($3 == "annotation" && $5 !~ /^in=(type|type-argument|type-parameter|supertype|receiver|input|result) /)' |
   sed -E 's/	inferred=[^	]*$//
   /	(comment|doc|tag)	|	in=tag /s/	written=[^	]*//
-  /	(function|catch|tag)	/{
+  /	(function|init|constructor|catch|tag)	/{
     s/	words=empty(	|$)/\1/
     s/(	words=[^	]*),empty/\1/
     s/(	words=)empty,/\1/
