@@ -41,3 +41,6 @@ version of Blood changes, copy its `THIRD-PARTY-NOTICES.md` into `THIRD-PARTY.tx
   every distribution. It needs LLVM's Clang and `ld.lld` (`BLOOD_CC`), and a folder with Alpine's
   `musl-dev`, `gcc` and `linux-headers` packages (`BLOOD_MUSL_SYSROOT`).
 - **Windows** has to be built on Windows, with Clang and Visual Studio's build tools.
+
+Then run `./update.sh` in [homebrew-tap](https://github.com/filwiesner/homebrew-tap), and commit and push what it changes.
+Until then, Homebrew keeps installing the version before.

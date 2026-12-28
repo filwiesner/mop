@@ -4,7 +4,13 @@ An agent can do all of this for you: paste [these lines](install.md) to it.
 
 ## macOS
 
-You need a Mac with Apple silicon and macOS 15 or newer.
+You need a Mac with Apple silicon and macOS 15 or newer. With [Homebrew](https://brew.sh):
+
+```sh
+brew install filwiesner/tap/mop
+```
+
+`brew upgrade mop` updates it later. Without Homebrew:
 
 ```sh
 mkdir -p ~/.local/bin
@@ -15,7 +21,8 @@ curl -fsSL https://github.com/filwiesner/mop/releases/latest/download/mop-macos-
 
 ## Linux
 
-You need an x86-64 processor with AVX2. The same file works on every distribution.
+You need an x86-64 processor with AVX2. The same file works on every distribution. If you use Homebrew,
+`brew install filwiesner/tap/mop` works here too.
 
 ```sh
 mkdir -p ~/.local/bin
