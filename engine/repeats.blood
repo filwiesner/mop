@@ -9,14 +9,14 @@ pub fn Program.repeats(p: Program, tested: Vec<Definition>) -> Vec<str> {
     let all = [d.clone() for d in p.authored() if d.report is .None]
     let groups: Map<str, Vec<u64>> = Map.new()
     for i in 0..all.len() {
-        let shape = p.shape(all[i])
+        let shape = p.shape(all[i], 0)
         let group = groups.lookup(shape) ?? []
         group.push(i)
         groups.insert(shape, move group)
     }
     let out: Vec<str> = []
     for i in 0..all.len() {
-        let group = groups.lookup(p.shape(all[i])) ?? []
+        let group = groups.lookup(p.shape(all[i], 0)) ?? []
         // Each group once, at its first matcher.
         if group.len() < 2 || group[0] != i || !group.any({ k => tested.any({ t => t.name == all[k].name }) }) {
             continue
@@ -50,7 +50,7 @@ pub fn plain(name: str) -> str {
 }
 
 /// The conditions of a matcher, written the same way for all that say the same.
-priv fn Program.shape(p: Program, d: Definition) -> str {
+priv fn Program.shape(p: Program, d: Definition, depth: u64) -> str {
     let tokens = try { tokenize(d.text)? } catch {
         Problem { .. } => return d.name.clone()
     }
@@ -59,11 +59,11 @@ priv fn Program.shape(p: Program, d: Definition) -> str {
     while at < tokens.len() && !(tokens[at].kind == .Word && tokens[at].text == "when" && at > 0 && tokens[at - 1].kind == .Newline) {
         at += 1
     }
-    "${d.params} ${d.takes_text.len()} ${p.block_shape(d, tokens, mut at)}"
+    "${d.params} ${d.takes_text.len()} ${p.block_shape(d, tokens, mut at, depth)}"
 }
 
 /// Reads up to the end of a block. `at` is after its `{`.
-priv fn Program.block_shape(p: Program, d: Definition, tokens: Vec<Token>, mut at: u64) -> str {
+priv fn Program.block_shape(p: Program, d: Definition, tokens: Vec<Token>, mut at: u64, depth: u64) -> str {
     let lines: Vec<str> = []
     let line = ""
     while at < tokens.len() {
@@ -78,9 +78,9 @@ priv fn Program.block_shape(p: Program, d: Definition, tokens: Vec<Token>, mut a
                 line = ""
             }
         } else if t.kind == .Punct && t.text == "{" {
-            line.push("{${p.block_shape(d, tokens, mut at)}}")
+            line.push("{${p.block_shape(d, tokens, mut at, depth)}}")
         } else if t.kind == .Word {
-            line.push(" ${p.word_shape(d, t.text)}")
+            line.push(" ${p.word_shape(d, t.text, depth)}")
         } else {
             line.push(if t.kind == .Regex { " /${t.text}/" } else if t.kind == .Text { " \"${t.text}\"" } else { " ${t.text}" })
         }
@@ -93,7 +93,7 @@ priv fn Program.block_shape(p: Program, d: Definition, tokens: Vec<Token>, mut a
 }
 
 /// Variables become numbers, and private matchers what they say.
-priv fn Program.word_shape(p: Program, d: Definition, word: str) -> str {
+priv fn Program.word_shape(p: Program, d: Definition, word: str, depth: u64) -> str {
     for i in 0..d.variables.len() {
         if d.variables[i] == word {
             return "#$i"
@@ -106,8 +106,8 @@ priv fn Program.word_shape(p: Program, d: Definition, word: str) -> str {
     }
     for name in d.names() {
         if plain(name) == word && name != word && p.find(name) is .Some(k) && p.definitions[k].is_private {
-            // One that follows calls can go through itself.
-            return if p.behind(name).contains(d.name) { name.clone() } else { "(${p.shape(p.definitions[k])})" }
+            // Written out, unless that would go on: matchers can use each other many times over.
+            return if depth >= 3 { name.clone() } else { "(${p.shape(p.definitions[k], depth + 1)})" }
         }
     }
     word.clone()

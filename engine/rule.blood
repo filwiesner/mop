@@ -380,7 +380,12 @@ priv struct Parser {
     at: u64
     /// The names of this file's private matchers, which count more than mop's own words.
     privates: Vec<str> = []
+    /// How many conditions the current one is inside.
+    depth: u64 = 0
 }
+
+/// Far more than anyone can read, and few enough not to run out of stack.
+const DEEPEST: u64 = 50
 
 priv fn is_word_byte(c: u8) -> bool {
     std.text.is_ascii_alnum(c) || c == '-' || c == '_' || c == '.'
@@ -806,6 +811,16 @@ priv fn Parser.block(mut p: Parser, mut d: Definition) -> Vec<Condition> fails {
 }
 
 priv fn Parser.condition(mut p: Parser, mut d: Definition) -> Condition fails { Problem } {
+    p.depth += 1
+    if p.depth > DEEPEST {
+        fail Problem { line: p.line(), why: "this is inside more than $DEEPEST other conditions; give the inner part a name with a matcher" }
+    }
+    let c = p.one_condition(mut d)?
+    p.depth -= 1
+    c
+}
+
+priv fn Parser.one_condition(mut p: Parser, mut d: Definition) -> Condition fails { Problem } {
     let line = p.line()
     let first = p.take(.Word, "a condition")?
     if first == "not" {

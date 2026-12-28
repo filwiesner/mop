@@ -10,7 +10,7 @@ priv fn hook_text(folder: str) -> str {
     # From `mop install-hook`. Stops commits when mop finds something in the changed code.
     # When mop or the shared rules aren't there, it lets them through.
     command -v mop >/dev/null || exit 0
-    cd "$folder" 2>/dev/null && [ -f .mop/config ] || exit 0
+    cd ${shell_word(folder)} 2>/dev/null && [ -f .mop/config ] || exit 0
     mop check . --changed --strict
     code=$?
     if [ $$code -eq 0 ] || [ $$code -eq 2 ]; then exit 0; fi

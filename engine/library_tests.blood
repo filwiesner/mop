@@ -195,7 +195,7 @@ test "the hook is a real file, and never replaces another one" {
         std.sys.Fs.make_dir_all(project)?
         let _ = git(["init", "-q", repo.clone()], 10, false)?
         let path = install_hook(project)?
-        assert std.sys.Fs.read_text(path)?.contains("cd \"app/\"")
+        assert std.sys.Fs.read_text(path)?.contains("cd 'app/'")
         assert install_hook(project)? == path
         std.sys.write_text(path, "mine")?
         let refused: Option<str> = try install_hook(project)

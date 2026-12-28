@@ -20,6 +20,9 @@ at most once an hour; `mop update` looks right away. When the newest ones can't 
 work, it says so and keeps using the last ones that did. That includes shared rules that no longer fit the
 project's own, because both define the same name or a matcher the project uses is gone.
 
+Agents do what rules say, so only use repositories where you trust everyone who can merge.
+[Security](../SECURITY.md#what-rules-can-do) has more about what rules can and can't do.
+
 A project can have rules of its own too. Add a line for a folder in the project:
 
 ```

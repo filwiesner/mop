@@ -141,7 +141,7 @@ pub fn Program.link(move definitions: Vec<Definition>) -> Program fails { BadDef
                 }
             }
         }
-        if p.reaches(d, d.name, 0) {
+        if p.dependencies(d).contains(d.name) {
             fail BadDefinition { name: d.name.clone(), problem: Problem { line: d.line, why: "this matcher uses itself" } }
         }
     }
@@ -208,6 +208,9 @@ priv fn compile_all(mut conditions: Vec<Condition>, mut patterns: Vec<regex.Matc
     }
 }
 
+/// Each text a matcher is used with makes a copy, and copies can make more, which multiplies.
+const MOST_COPIES: u64 = 20000
+
 /// Matchers that take text get a copy for each text they're used with, so that running them costs
 /// no more than writing them out.
 priv fn fill_in(mut all: Vec<Definition>) fails { BadDefinition } {
@@ -268,6 +271,9 @@ priv fn fill_uses(mut conditions: Vec<Condition>, all: Vec<Definition>, mut know
                     let name = matcher.clone()
                     for t in texts {
                         name.push(if t.is_regex { " /${t.text}/" } else { " \"${t.text}\"" })
+                    }
+                    if all.len() + added.len() > MOST_COPIES {
+                        fail BadDefinition { name: d.name.clone(), problem: Problem { line, why: "matchers are used with too many different texts" } }
                     }
                     if !known.contains(name) {
                         let copy = all[k].clone()
@@ -1085,18 +1091,6 @@ pub fn Program.dependencies(p: Program, d: Definition) -> Vec<str> {
     out
 }
 
-priv fn Program.reaches(p: Program, d: Definition, name: str, depth: u64) -> bool {
-    for used in d.uses() {
-        if used == name || depth > p.definitions.len() {
-            return true
-        }
-        if p.find(used) is .Some(k) && p.reaches(p.definitions[k], name, depth + 1) {
-            return true
-        }
-    }
-    false
-}
-
 /// Runs one rule over a file, reporting each entity once.
 pub fn Program.run(p: Program, rule: u64, f: SourceFile) -> Vec<Finding> {
     let answers = Answers.new()
@@ -1139,6 +1133,8 @@ pub struct Answers {
     known: Map<(u64, u64, u64), Vec<Vec<u64>>>
     /// Whether what's being worked out has too many combinations, so that nothing can be said about it.
     gave_up: bool
+    /// Conditions tried for the current question.
+    steps: u64
     /// Whether that happened to anything in this file.
     pub is_partial: bool
 }
@@ -1147,11 +1143,14 @@ pub struct Answers {
 /// ten parameters of the same function have billions.
 const MOST_MATCHES: u64 = 200000
 
+/// How many conditions to try for one rule in one file. Matchers that use others twice also multiply.
+const MOST_STEPS: u64 = 2000000
+
 /// With fewer than this it's quicker to leave them as they are.
 const MANY_MATCHES: u64 = 100
 
 pub fn Answers.new() -> Answers {
-    Answers { known: Map.new(), gave_up: false, is_partial: false }
+    Answers { known: Map.new(), gave_up: false, steps: 0, is_partial: false }
 }
 
 /// Whether that was too much to work out. The next question starts afresh.
@@ -1159,6 +1158,7 @@ priv fn Answers.has_given_up(mut a: Answers) -> bool {
     let was_too_much = a.gave_up
     a.is_partial = a.is_partial || was_too_much
     a.gave_up = false
+    a.steps = 0
     was_too_much
 }
 
@@ -1208,6 +1208,13 @@ priv fn Program.solve(p: Program, conditions: Vec<Condition>, f: SourceFile, mov
 }
 
 priv fn Program.step(p: Program, c: Condition, f: SourceFile, m: Vec<u64>, mut out: Vec<Vec<u64>>, mut answers: Answers) {
+    answers.steps += 1
+    if answers.steps > MOST_STEPS {
+        answers.gave_up = true
+    }
+    if answers.gave_up {
+        return
+    }
     match c {
         .Test(a) => {
             if !a.follows() {

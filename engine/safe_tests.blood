@@ -1,0 +1,70 @@
+namespace mop
+
+test "control characters don't reach the terminal" {
+    let cases: Vec<(str, str)> = [
+        ("plain\n\ttext, žluťoučký kůň, 日本語 and 👍", "plain\n\ttext, žluťoučký kůň, 日本語 and 👍")
+        ("a\u{1b}[2Kb\r\u{7}", "a?[2Kb??")
+        ("\u{9b}31m, \u{202e}abc\u{2066}", "?31m, ?abc?")
+        ("‘quotes’ … — stay", "‘quotes’ … — stay")
+    ]
+    for (text, expected) in cases {
+        assert printable(text) == expected
+    }
+}
+
+test "a folder's name can't run anything in the hook" {
+    assert shell_word("app") == "'app'"
+    assert shell_word("a$$(touch x)`y`\"") == "'a$$(touch x)`y`\"'"
+    assert shell_word("it's") == "'it'\\''s'"
+    assert hook_text("a$$(touch x)/").contains("cd 'a$$(touch x)/' ")
+}
+
+priv fn problem_with(text: str) -> str {
+    try {
+        let _ = read_rules("team", [("team/a.mop", text.clone())], [])?
+        "nothing"
+    } catch {
+        Stop { why, .. } => why
+    }
+}
+
+test "rules can't use up the stack or the memory" {
+    let deep = "Code is call"
+    for _ in 0..5000 {
+        deep = "not {\n$deep\n}"
+    }
+    assert problem_with("matcher team.deep(Code) {\nreason \"r\"\nwhen kotlin {\n$deep\n}\n}\n").contains("inside more than 50 other conditions")
+
+    // Each uses the next with two different texts, so there would be four million copies of the last one.
+    let names: Vec<str> = ["first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth", "ninth", "tenth", "eleventh", "twelfth", "aa", "bb", "cc", "dd", "ee", "ff", "gg", "hh", "ii", "jj"]
+    let all = std.text.join(names, ", ")
+    let text = "matcher team.m${names.len()}(Code, $all) {\nreason \"r\"\nwhen kotlin {\nCode named aa\n}\n}\n"
+    for i in 0..names.len() {
+        let uses = ""
+        for letter in ["x", "y"] {
+            let given = std.text.join([if j == i { "\"$letter\"" } else { names[j].clone() } for j in 0..names.len()], ", ")
+            uses.push("team.m${i + 1}(Code, $given)\n")
+        }
+        text.push("matcher team.m$i(Code, $all) {\nreason \"r\"\nwhen kotlin {\nany {\n$uses}\n}\n}\n")
+    }
+    let start = std.text.join(["\"z\"" for _ in names], ", ")
+    text.push("matcher team.start(Code) {\nreason \"r\"\nwhen kotlin {\nteam.m0(Code, $start)\n}\n}\n")
+    assert problem_with(text).contains("too many different texts")
+}
+
+test "rules can't take forever" {
+    // Each uses the next twice, so the last one would be tried a billion times.
+    let text = "private matcher p30(Code, Other, Third) {\nreason \"r\"\nwhen kotlin {\nCode calls \"a\"\nOther calls \"b\"\nThird calls \"c\"\n}\n}\n"
+    for i in 0..30 {
+        text.push("private matcher p$i(Code, Other, Third) {\nreason \"r\"\nwhen kotlin {\nany {\np${i + 1}(Code, Other, Third)\np${i + 1}(Other, Code, Third)\n}\n}\n}\n")
+    }
+    text.push("rule team.slow {\nfiled 2026-12-28\nreason \"r\"\nwhen kotlin {\np0(First, Second, Last)\n}\ninfo at First \"m\"\nkotlin {\nbad \"fun x() { z() }\"\n}\n}\n")
+    let p = read_rules("team", [("team/a.mop", text)], [])?
+    let f = read_kotlin("a.kt", "fun x() { z() }", true).finish()
+    let rule = p.find("team.slow") ?? 0
+    let answers = Answers.new()
+    assert p.run_sharing(rule, f, mut answers).is_empty()
+    assert answers.is_partial
+    // Neither does looking for matchers that say the same.
+    assert p.repeats(p.authored()).is_empty()
+}

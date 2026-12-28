@@ -1,7 +1,7 @@
 namespace mop
 
 /// Matches `package.blood` and the release's tag.
-const VERSION: str = "0.1.3"
+const VERSION: str = "0.1.4"
 
 const USAGE: str = """
     mop: shared code guidelines for Kotlin and Swift
@@ -109,7 +109,11 @@ priv fn Args.word(a: Args, i: u64, what: str) -> str fails { Stop } {
 }
 
 priv fn say(s: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
-    std.sys.Stdio.write_out(s)?
+    std.sys.Stdio.write_out(printable(s))?
+}
+
+priv fn warn(s: str) needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln(printable(s))
 }
 
 priv fn timestamp() -> str needs { std.sys.Clock } {
@@ -128,7 +132,7 @@ pub fn main() -> u8 {
                 if !is_in_project {
                     return code
                 }
-                std.sys.Stdio.eprintln("Nothing in this project is checked until that's fixed. If it was written for a newer mop, update mop.")
+                warn("Nothing in this project is checked until that's fixed. If it was written for a newer mop, update mop.")
                 1
             }
             std.sys.IoError { path, .. } => complain("can't read or write $path")
@@ -138,7 +142,7 @@ pub fn main() -> u8 {
 }
 
 priv fn complain(why: str) -> u8 needs { std.sys.Stdio } {
-    std.sys.Stdio.eprintln("mop: $why")
+    warn("mop: $why")
     2
 }
 
@@ -236,7 +240,7 @@ priv fn Args.rules(a: Args, place: Place) -> Program needs { std.sys.Fs, std.sys
     let (program, sources) = a.library(place, false)?
     for s in sources {
         if !s.problem.is_empty() {
-            std.sys.Stdio.eprintln("mop: using the rules from commit ${short(s.commit)}, because newer ones can't be used: ${s.problem}")
+            warn("mop: using the rules from commit ${short(s.commit)}, because newer ones can't be used: ${s.problem}")
         }
     }
     program
@@ -807,7 +811,7 @@ priv fn find(a: Args) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.
     }
     // Not among the results, so that those can be counted or passed on.
     let missed = if s.partial.is_empty() { "" } else { "; ${s.partial.len()} couldn't be searched completely, such as ${s.partial[0].place}" }
-    std.sys.Stdio.eprintln("${s.hits.len()} found in $searched$missed")
+    warn("${s.hits.len()} found in $searched$missed")
     0
 }
 
@@ -821,7 +825,7 @@ priv fn Args.matchers(a: Args, place: Place) -> Vec<Definition> needs { std.sys.
     }
     try { a.rules(place)?.authored() } catch {
         Stop { why, .. } => {
-            std.sys.Stdio.eprintln("mop: searching without this project's matchers: $why")
+            warn("mop: searching without this project's matchers: $why")
             []
         }
         e => fail e

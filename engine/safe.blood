@@ -1,0 +1,48 @@
+namespace mop
+
+/// Text that's safe to show in a terminal. Rules, file names and code come from others, and control characters in
+/// them could hide findings or change the clipboard. Those that reverse the direction of text go too.
+pub fn printable(text: str) -> str {
+    let out = ""
+    let from: u64 = 0
+    let i: u64 = 0
+    while i < text.len() {
+        let length = hidden_length(text, i)
+        if length > 0 {
+            out.push(text[from..i])
+            out.push("?")
+            i += length
+            from = i
+        } else {
+            i += 1
+        }
+    }
+    if from == 0 {
+        return text.clone()
+    }
+    out.push(text[from..])
+    out
+}
+
+/// How many bytes the control character at `i` takes, or 0 when there's none.
+priv fn hidden_length(text: str, i: u64) -> u64 {
+    let c = text.byte(i)
+    if (c < 32 && c != '\n' && c != '\t') || c == 127 {
+        return 1
+    }
+    if c == 0xC2 && i + 1 < text.len() && text.byte(i + 1) < 0xA0 {
+        return 2
+    }
+    if c == 0xE2 && i + 2 < text.len() {
+        let (b, last) = (text.byte(i + 1), text.byte(i + 2))
+        if (b == 0x80 && last >= 0xAA && last <= 0xAE) || (b == 0x81 && last >= 0xA6 && last <= 0xA9) {
+            return 3
+        }
+    }
+    0
+}
+
+/// Text as one word in a shell script, whatever is in it.
+pub fn shell_word(text: str) -> str {
+    "'${text.replace("'", "'\\''")}'"
+}
