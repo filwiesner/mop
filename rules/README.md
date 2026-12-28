@@ -30,4 +30,7 @@ Many of these rules follow guidance that others worked out first, and link to it
 - [Slack's Compose lints](https://slackhq.github.io/compose-lints/)
 - [Compose Rules](https://mrmans0n.github.io/compose-rules/)
 - [JetBrains' Kotlin inspections](https://github.com/JetBrains/intellij-community)
-- [SwiftUI Agent Skill](https://github.com/twostraws/SwiftUI-Agent-Skill) and Apple's documentation
+- [SwiftLint](https://realm.github.io/SwiftLint/)
+- Agent skills for [SwiftUI](https://github.com/twostraws/SwiftUI-Agent-Skill) by Paul Hudson and
+  [Swift concurrency](https://github.com/AvdLee/Swift-Concurrency-Agent-Skill) by Antoine van der Lee
+- Apple's documentation and Swift Evolution

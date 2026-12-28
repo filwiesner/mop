@@ -1,0 +1,57 @@
+# Errors.
+
+rule swift.no-empty-catch {
+  filed 2026-12-28
+  optional
+  reason "When this fails, nobody finds out. Handle the error or log it. When it really doesn't matter, say why in a comment."
+  source "https://realm.github.io/SwiftLint/no_empty_block.html"
+
+  when swift {
+    Catch is catch
+    Catch is empty
+    not Catch contains comment Why
+    Do has catch Catch
+    # `catch is CancellationError { }` ignores one thing on purpose
+    not {
+      Do has catch Other
+      Other has condition Only
+    }
+    # May only throw because the task was cancelled
+    not Do contains await Wait
+    # Fails when there's nothing to do, which is fine
+    not {
+      Do contains call Prepare
+      Prepare named /^(removeItem|createDirectory)$/
+    }
+    not file path /(^|\/)[Tt]ests?|Tests?\b|[Mm]ock/
+  }
+  warning at Catch "this ignores every error; handle it, or say in a comment why it's fine"
+
+  swift {
+    bad """
+      func save(_ user: User) {
+          do { try store.save(user) } catch {}
+      }
+    """
+
+    good """
+      func save(_ user: User) {
+          do {
+              try store.save(user)
+          } catch {
+              logger.error("Couldn't save the user: \(error)")
+          }
+      }
+    """
+
+    good """
+      func save(_ user: User) {
+          do {
+              try store.save(user)
+          } catch {
+              // Saved again with the next change
+          }
+      }
+    """
+  }
+}

@@ -1,0 +1,111 @@
+# Work that views start.
+
+private matcher shows-error(Catch) {
+  reason "Puts the error where a view shows it."
+
+  when swift {
+    Catch contains assignment Change
+    Change named /[eE]rror(Message)?$/
+  }
+}
+
+private matcher view-task(Work) {
+  reason "Work that SwiftUI cancels, such as when the view goes away."
+
+  when swift {
+    Work is call
+    Work named /^(task|refreshable)$/
+    Work modifies Shown
+  }
+}
+
+rule swiftui.no-cancel-as-error {
+  filed 2026-12-28
+  optional
+  reason "SwiftUI cancels this when the view goes away or its `id` changes, and the code in it then throws. Nothing went wrong, but people can see an error, for example when they come back."
+  source "https://developer.apple.com/documentation/swiftui/view/task(name:priority:file:line:_:)"
+
+  when swift {
+    view-task(Work)
+    Work contains do Do
+    Do has catch Catch
+    not Catch has condition Only
+    shows-error(Catch)
+    not Work uses "isCancelled"
+    not {
+      Do has catch Cancelled
+      Cancelled typed "CancellationError"
+    }
+  }
+  warning at Catch "this also shows an error when SwiftUI cancels the task; check `Task.isCancelled` first"
+
+  swift {
+    bad """
+      struct UserList: View {
+          var body: some View {
+              List(users) { user in Text(user.name) }
+                  .task {
+                      do { users = try await store.users() } catch { self.error = error }
+                  }
+          }
+      }
+    """
+
+    good """
+      struct UserList: View {
+          var body: some View {
+              List(users) { user in Text(user.name) }
+                  .task {
+                      do {
+                          users = try await store.users()
+                      } catch {
+                          guard !Task.isCancelled else { return }
+                          self.error = error
+                      }
+                  }
+          }
+      }
+    """
+  }
+}
+
+rule swiftui.task-over-on-appear {
+  filed 2026-12-28
+  optional
+  reason "`.task` cancels its work when the view goes away. A `Task` started in `onAppear` keeps going, and starts once more each time the view comes back. Keep `onAppear` for work that has to finish."
+  source "https://developer.apple.com/documentation/swiftui/view/task(name:priority:file:line:_:)"
+  needs ios "15"
+
+  when swift {
+    Appear is call
+    Appear named "onAppear"
+    Appear modifies Shown
+    Appear has lambda Block
+    Block contains-directly call Work
+    Work named "Task"
+    Work is alone
+    # Often says why it isn't `.task`
+    not Appear contains comment Why
+  }
+  info at Appear "use `.task`, which stops when the view goes away"
+
+  swift {
+    bad """
+      struct UserList: View {
+          var body: some View {
+              List(users) { user in Text(user.name) }
+                  .onAppear { Task { await load() } }
+          }
+      }
+    """
+
+    good """
+      struct UserList: View {
+          var body: some View {
+              List(users) { user in Text(user.name) }
+                  .task { await load() }
+          }
+      }
+    """
+  }
+}

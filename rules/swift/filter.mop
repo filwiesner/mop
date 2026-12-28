@@ -1,0 +1,101 @@
+# Shorter ways than `filter`.
+
+private matcher filtered(Result, Filter) {
+  reason "Something read from what `filter` returns, as in `users.filter { $0.isNew }.first`."
+
+  when swift {
+    Result is reference
+    Result has receiver Items
+    Items evaluates-to Filter
+    Filter named "filter"
+    # `users.lazy.filter { … }` builds no array
+    not Items written /\.lazy\b/
+    any {
+      Filter has lambda Block
+      all {
+        Filter has argument Test
+        Test has lambda Block
+      }
+    }
+  }
+}
+
+private matcher against-none(Count) {
+  reason "Only asks whether there is one, as in `users.filter { $0.isNew }.count > 0`."
+
+  when swift {
+    Compare is operation
+    Compare named /^(==|!=|>|<)$/
+    Compare has operand Side
+    Side evaluates-to Count
+    Compare has operand Zero
+    Zero written "0"
+  }
+}
+
+rule swift.stop-at-first-match {
+  filed 2026-12-28
+  reason "`filter` goes through everything and builds a new array, only to look at one item or whether there is one. `first(where:)`, `last(where:)` and `contains(where:)` stop at the first match."
+  source "https://realm.github.io/SwiftLint/first_where.html"
+
+  when swift {
+    filtered(Result, Filter)
+    any {
+      Result named /^(first|last|isEmpty)$/
+      all {
+        Result named "count"
+        against-none(Result)
+      }
+    }
+    not file path /(^|\/)[Tt]ests?|Tests?\b|[Mm]ock/
+  }
+  info at Filter "use `first(where:)` or `last(where:)`, or `contains(where:)` to ask whether there is one"
+
+  swift {
+    bad """
+      let admin = users.filter { $0.isAdmin }.first
+    """
+
+    bad """
+      let hasAdmin = !users.filter { $0.isAdmin }.isEmpty
+    """
+
+    bad """
+      let hasAdmin = users.filter { $0.isAdmin }.count > 0
+    """
+
+    good """
+      let admin = users.first { $0.isAdmin }
+    """
+
+    good """
+      let hasAdmin = users.contains { $0.isAdmin }
+    """
+  }
+}
+
+rule swift.count-where {
+  filed 2026-12-28
+  reason "`filter` builds a new array only to count it. `count(where:)` counts right away."
+  source "https://github.com/swiftlang/swift-evolution/blob/main/proposals/0220-count-where.md"
+  needs swift "6.0"
+
+  when swift {
+    filtered(Result, Filter)
+    Result named "count"
+    # `swift.stop-at-first-match` reports those
+    not against-none(Result)
+    not file path /(^|\/)[Tt]ests?|Tests?\b|[Mm]ock/
+  }
+  info at Filter "use `count(where:)`"
+
+  swift {
+    bad """
+      let admins = users.filter { $0.isAdmin }.count
+    """
+
+    good """
+      let admins = users.count { $0.isAdmin }
+    """
+  }
+}

@@ -426,6 +426,28 @@ test "Swift that rules leave alone" {
                 }
             }
             """)
+            ("swift.stop-at-first-match", "let admin = users.lazy.filter { $$0.isAdmin }.first")
+            ("swift.count-where", "let hasAdmin = users.filter { $$0.isAdmin }.count > 0")
+            ("swiftui.foreground-style", "let title = Text(name).foregroundColor(isActive ? .red : nil)")
+            ("swiftui.clip-shape", "let photo = Image(name).cornerRadius(8, corners: .top)")
+            ("swift.no-empty-catch", "func a() { do { try save() } catch is CancellationError { } catch { show(error) } }")
+            ("swiftui.label-icon-button", "let close = Button(action: close) { Image(systemName: \"xmark\") }")
+            ("swift.no-self-in-own-subscription", """
+            final class UserListModel {
+                private var subscriptions = Set<AnyCancellable>()
+                func start() {
+                    store.users.sink { users in print(users) }.store(in: &subscriptions)
+                }
+            }
+            """)
+            ("swift.no-main-actor-run-on-main-actor", """
+            @MainActor
+            final class UserListModel {
+                nonisolated func load() async {
+                    await MainActor.run { users = [] }
+                }
+            }
+            """)
             ("swiftui.private-state", """
             #Preview {
                 @Previewable @State var stop = Stop.sample

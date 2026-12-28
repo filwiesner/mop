@@ -1,0 +1,158 @@
+# Tasks and actors.
+
+private matcher kept(Work) {
+  reason "A task that something can cancel later, because it's stored."
+
+  when swift {
+    Place evaluates-to Work
+    any {
+      Place is assignment
+      Place is property
+    }
+  }
+}
+
+rule swift.stop-loop-when-cancelled {
+  filed 2026-12-28
+  reason "`Task.sleep` throws right away in a cancelled task. `try?` hides that, so the loop no longer waits and runs as fast as it can until something else ends it. Use `try`, or check `Task.isCancelled`."
+  source "https://github.com/AvdLee/Swift-Concurrency-Agent-Skill/blob/main/skills/swift-concurrency/references/memory-management.md"
+
+  when swift {
+    Sleep is call
+    Sleep written "Task.sleep"
+    Body contains-directly call Sleep
+    Loop has body Body
+    Loop named /^(while|repeat)$/
+    # Every `try` in it is a `try?`
+    not {
+      Body contains try Throwing
+      not Throwing is optional
+    }
+    # `guard (try? await Task.sleep(…)) != nil else { break }`
+    not {
+      Body contains condition Check
+      Check contains call Sleep
+    }
+    not Loop uses "isCancelled"
+    not {
+      Loop contains call Check
+      Check named "checkCancellation"
+    }
+    # `while progress < 1 { progress += 0.1 … }` ends soon by itself
+    not {
+      Loop has condition Until
+      Until contains reference Read
+      Body contains assignment Step
+      Step named Read
+    }
+    # Tasks in tests are hardly ever cancelled
+    not file path /(^|\/)[Tt]ests?|Tests?\b|[Mm]ock/
+    # Nothing can cancel a task that nobody keeps
+    not {
+      Work named "Task"
+      Work contains loop Loop
+      not kept(Work)
+    }
+  }
+  warning at Sleep "this loop stops waiting when its task is cancelled; use `try`, or check `Task.isCancelled`"
+
+  swift {
+    bad """
+      func waitUntilReady() async {
+          while !isReady {
+              try? await Task.sleep(for: .seconds(1))
+          }
+      }
+    """
+
+    good """
+      func waitUntilReady() async throws {
+          while !isReady {
+              // Throws when the task is cancelled, which ends the loop
+              try await Task.sleep(for: .seconds(1))
+          }
+      }
+    """
+
+    good """
+      func waitUntilReady() async {
+          while !isReady, !Task.isCancelled {
+              try? await Task.sleep(for: .seconds(1))
+          }
+      }
+    """
+  }
+}
+
+private matcher on-main-actor(Fun) {
+  reason "A function that always runs on the main actor, because it or its type says so. SwiftUI's `View` does too."
+
+  when swift {
+    Fun is function
+    not Fun is "nonisolated"
+    any {
+      Fun annotated "MainActor"
+      all {
+        Type has function Fun
+        not Type is "nonisolated"
+        any {
+          Type annotated "MainActor"
+          Type extends "View"
+        }
+      }
+    }
+  }
+}
+
+private matcher may-leave-actor(Block) {
+  reason "A closure that may run somewhere else. `Task { }` stays on the actor it's in."
+
+  when swift {
+    Block is lambda
+    not {
+      Work named "Task"
+      Work has lambda Block
+    }
+  }
+}
+
+rule swift.no-main-actor-run-on-main-actor {
+  filed 2026-12-28
+  reason "This code is on the main actor already, and comes back to it after every `await`. `MainActor.run` changes nothing here."
+  source "https://docs.swift.org/swift-book/documentation/the-swift-programming-language/concurrency/#The-Main-Actor"
+
+  when swift {
+    Run is call
+    Run written "MainActor.run"
+    Fun contains call Run
+    on-main-actor(Fun)
+    not {
+      Fun contains lambda Block
+      may-leave-actor(Block)
+      Block contains call Run
+    }
+  }
+  info at Run "`{Fun}` is on the main actor already, so this doesn't need `MainActor.run`"
+
+  swift {
+    bad """
+      @MainActor
+      final class UserListModel {
+          func load() async {
+              let loaded = await store.users()
+              await MainActor.run { users = loaded }
+          }
+      }
+    """
+
+    good """
+      @MainActor
+      final class UserListModel {
+          func load() async {
+              // Back on the main actor after the `await`
+              users = await store.users()
+          }
+      }
+    """
+  }
+}

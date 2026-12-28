@@ -74,3 +74,53 @@ rule swiftui.no-conditional-modifier {
     """
   }
 }
+
+rule swiftui.no-index-as-id {
+  filed 2026-12-28
+  optional
+  reason "After removing or moving an item, the others get another one's index, and with it another one's state, focus and animation. For items that never change, the index is fine."
+  source "https://developer.apple.com/videos/play/wwdc2021/10022/"
+
+  when swift {
+    List is call
+    List named /^(ForEach|List)$/
+    List has argument Items
+    not Items named /./
+    List has argument Id
+    Id named "id"
+    any {
+      Items written /\.indices$/
+      all {
+        Items written /\.(enumerated\(\)|indices,)/
+        Id written /^\\\.(offset|0)$/
+      }
+    }
+  }
+  info at List "use an id that stays with the item, instead of its index"
+
+  swift {
+    bad """
+      struct UserList: View {
+          var body: some View {
+              ForEach(users.indices, id: \.self) { index in Text(users[index].name) }
+          }
+      }
+    """
+
+    bad """
+      struct UserList: View {
+          var body: some View {
+              ForEach(Array(users.enumerated()), id: \.offset) { _, user in Text(user.name) }
+          }
+      }
+    """
+
+    good """
+      struct UserList: View {
+          var body: some View {
+              ForEach(users) { user in Text(user.name) }
+          }
+      }
+    """
+  }
+}
