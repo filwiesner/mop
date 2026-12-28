@@ -23,15 +23,21 @@ private matcher uses-members(Class, Code) {
 }
 
 private matcher waits-forever(Work, Loop) {
-  reason "A task with a loop that waits for values, which can go on as long as the app runs."
+  reason "A task with a loop that waits for values, which can go on as long as the app runs. One over the results of a task group ends with the group."
 
   when swift {
     Work named "Task"
     Work contains loop Loop
     Loop named "for"
-    Loop has body Body
+    # `for await user in users`, and not `for user in await users()`
     Loop contains-directly await Wait
-    Wait before Body
+    Loop has subject Values
+    Wait before Values
+    not {
+      Work contains call Group
+      Group named /^with\w*TaskGroup$/
+      Group contains loop Loop
+    }
   }
 }
 
@@ -169,9 +175,11 @@ rule swift.no-self-in-own-subscription {
           Outer written /^\{\s*\[unowned self/
           Outer contains call Subscribe
         }
-        # No `[weak self]` or other capture list
         Store has receiver Chain
+        # No `[weak self]` or other capture list
         not Chain written /\{\s*(@MainActor\s*)?\[/
+        # These finish by themselves
+        not Chain written /\bdataTaskPublisher\b|\b(Just|Future)\b|\.first\(/
       }
       all {
         Subscribe named "assign"

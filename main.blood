@@ -1,7 +1,7 @@
 namespace mop
 
 /// Matches `package.blood` and the release's tag.
-const VERSION: str = "0.1.5"
+const VERSION: str = "0.2.0"
 
 const USAGE: str = """
     mop: shared code guidelines for Kotlin and Swift
@@ -243,7 +243,7 @@ priv fn Args.rules(a: Args, place: Place) -> Program needs { std.sys.Fs, std.sys
     let (program, sources) = a.library(place, false)?
     for s in sources {
         if !s.problem.is_empty() {
-            warn("mop: using the rules from commit ${short(s.commit)}, because newer ones can't be used: ${s.problem}")
+            warn("mop: using the rules from commit ${short(s.commit)}, because newer ones can't be used: ${indented(s.problem, 4)}")
         }
     }
     program
@@ -253,18 +253,26 @@ priv fn Args.rules(a: Args, place: Place) -> Program needs { std.sys.Fs, std.sys
 priv fn Args.library(a: Args, place: Place, force: bool) -> (Program, Vec<Library>) needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process } fails { Stop, std.sys.IoError, std.Malformed } {
     let given = a.options.lookup("--rules") ?? ""
     if given.is_empty() {
-        return load_sources(place.root, configuration(place.root)?.sources, cache_folder(), force)?
+        return load_sources(place.root, configuration(place.root)?.sources, cache_folder()?, force)?
     }
-    load_sources(".", [given], cache_folder(), force)?
+    load_sources(".", [given], cache_folder()?, force)?
 }
 
-priv fn cache_folder() -> str needs { std.sys.Env } {
-    let base = std.sys.Env.var("XDG_CACHE_HOME") ?? if std.os.windows() {
-        std.sys.Env.var("LOCALAPPDATA") ?? ""
-    } else {
-        std.path.join(std.sys.Env.var("HOME") ?? "", ".cache")
+/// Never in the project, which could come with rules that look like downloaded ones.
+priv fn cache_folder() -> str needs { std.sys.Env } fails { Stop } {
+    let home = portable(std.sys.Env.var(if std.os.windows() { "LOCALAPPDATA" } else { "HOME" }) ?? "")
+    let given = portable(std.sys.Env.var("XDG_CACHE_HOME") ?? "")
+    if is_absolute(given) {
+        return std.path.join(given, "mop")
     }
-    std.path.join(portable(base), "mop")
+    if !is_absolute(home) {
+        fail Stop { why: "there's no folder for downloaded rules; set HOME or XDG_CACHE_HOME" }
+    }
+    std.path.join(if std.os.windows() { home } else { std.path.join(home, ".cache") }, "mop")
+}
+
+priv fn is_absolute(path: str) -> bool {
+    path.starts_with("/") || (std.os.windows() && path.contains(":"))
 }
 
 priv fn configuration(root: str) -> Config needs { std.sys.Fs } fails { Stop, std.sys.IoError, std.Malformed } {
@@ -273,7 +281,7 @@ priv fn configuration(root: str) -> Config needs { std.sys.Fs } fails { Stop, st
         fail Stop { why: "$path doesn't exist; it should have a line like `rules git@github.com:team/rules.git`" }
     }
     try {
-        parse_config(std.sys.Fs.read_text(path)?)?
+        parse_config(read_file(path)?)?
     } catch {
         Problem { line, why } => fail Stop { why: "$path:$line: $why", is_in_project: true }
         e => fail e
@@ -333,7 +341,7 @@ priv fn update(a: Args) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, st
         if pinned.is_empty() {
             continue
         }
-        let newest = newest_commit(address, true)?
+        let newest = newest_commit(address, cache_folder()?, true)?
         if newest != pinned {
             say("There are newer rules than the pinned ${short(pinned)}. To use them, change the line in $CONFIG_FILE to:\n  rules $address at $newest\n")?
         }
@@ -347,8 +355,12 @@ priv fn facts(a: Args) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { Stop, s
         let rel = std.path.relative(place.root, full)
         let .Some(lang) = Lang.from_path(full) else { continue }
         let f = try {
-            read_all(lang, rel, std.sys.Fs.read_text(full)?, false)
+            read_all(lang, rel, read_file(full)?, false)
         } catch {
+            Stop { why, .. } => {
+                say("$rel\t$why\n")?
+                continue
+            }
             std.Malformed { .. } => {
                 say("$rel\tunreadable\n")?
                 continue
@@ -409,8 +421,7 @@ priv struct Place {
 
 priv fn Args.locate(a: Args, path: str) -> Place needs { std.sys.Fs } fails { Stop } {
     let given = portable(path)
-    let is_absolute = given.starts_with("/") || (std.os.windows() && given.contains(":"))
-    let full = std.path.normalize(if is_absolute { given } else { std.path.join(a.folder, given) })
+    let full = std.path.normalize(if is_absolute(given) { given } else { std.path.join(a.folder, given) })
     if !(std.sys.Fs.exists(full) ?? false) {
         fail Stop { why: "$path doesn't exist" }
     }
@@ -425,7 +436,7 @@ priv fn Args.locate(a: Args, path: str) -> Place needs { std.sys.Fs } fails { St
         }
         root = up
     }
-    let folder = if Lang.from_path(full) is .Some(_) { std.path.parent(full) ?? "/" } else { full.clone() }
+    let folder = if Lang.from_path(full) is .Some(_) && !is_folder(full) { std.path.parent(full) ?? "/" } else { full.clone() }
     Place { root: folder, path: full, use_too: a.options.lookup("--use") ?? "" }
 }
 
@@ -479,13 +490,18 @@ priv struct Scan {
     unstated: Vec<str>
 }
 
+priv fn is_folder(path: str) -> bool needs { std.sys.Fs } {
+    try { std.sys.Fs.stat(path)?.kind == .Dir } catch { _ => false }
+}
+
 priv fn source_paths(place: Place) -> Vec<str> needs { std.sys.Fs } {
     let out: Vec<str> = []
     let seen: Set<str> = Set.new()
     let given: Vec<str> = [place.path.clone()]
     given.append_move(place.more.clone())
     for path in given {
-        if Lang.from_path(path) is .Some(_) {
+        // A folder can be called `GRDB.swift`.
+        if Lang.from_path(path) is .Some(_) && !is_folder(path) {
             if seen.insert(path.clone()) {
                 out.push(path.clone())
             }
@@ -507,7 +523,7 @@ priv fn read_ignores(root: str) -> Vec<Ignore> needs { std.sys.Fs } fails { Stop
         return []
     }
     try {
-        parse_ignores(std.sys.Fs.read_text(path)?)?
+        parse_ignores(read_file(path)?)?
     } catch {
         Problem { line, why } => fail Stop { why: "$path:$line: $why", is_in_project: true }
         e => fail e
@@ -582,7 +598,8 @@ priv struct Read {
 priv fn read_source(p: Program, root: str, full: str, rules: Vec<u64>) -> Read needs { std.sys.Fs } {
     let out = Read { path: std.path.relative(root, full) }
     let .Some(lang) = Lang.from_path(full) else { return out }
-    let f = try { read_code(lang, out.path, std.sys.Fs.read_text(full)?, false) } catch {
+    let f = try { read_code(lang, out.path, read_file(full)?, false) } catch {
+        Stop { .. } => return out
         std.Malformed { .. } => return out
         std.sys.IoError { .. } => return out
     }
@@ -813,7 +830,7 @@ priv fn find(a: Args) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.
         return 0
     }
     for h in s.hits {
-        say("${h.path}:${h.line}:${h.column}: ${h.code}\n")?
+        say("${single_line(h.path)}:${h.line}:${h.column}: ${h.code}\n")?
     }
     // Not among the results, so that those can be counted or passed on.
     let missed = if s.partial.is_empty() { "" } else { "; ${s.partial.len()} couldn't be searched completely, such as ${s.partial[0].place}" }
@@ -869,11 +886,11 @@ priv fn check(a: Args) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std
             say("${h.line_of_text()}$mark\n")?
             // Once per rule is enough.
             if explained.insert(h.rule.clone()) {
-                say("    why: ${h.reason}\n")?
+                say("    why: ${indented(h.reason, 9)}\n")?
             }
         }
         for p in s.partial {
-            say("${p.place}: not fully checked: ${p.why}\n")?
+            say("${single_line(p.place)}: not fully checked: ${p.why}\n")?
         }
         for p in s.stale {
             say("$p: nothing to ignore here any more; delete this entry\n")?
@@ -936,7 +953,7 @@ priv fn missing_from(others: Vec<Hit>, hits: Vec<Hit>) -> Vec<Hit> {
 }
 
 priv fn Hit.line_of_text(h: Hit) -> str {
-    "${h.path}:${h.line}:${h.column}: ${h.severity.name()}: ${h.message} [${h.rule}]"
+    "${single_line(h.path)}:${h.line}:${h.column}: ${h.severity.name()}: ${single_line(h.message)} [${h.rule}]"
 }
 
 priv fn json_field(mut out: std.bytes.Bytes, name: str, value: str) {
@@ -980,9 +997,18 @@ priv fn json_report(s: Scan, hits: Vec<Hit>, ignored: u64) -> str {
 }
 
 /// Adds entries to the project's `.mop/ignore` and prints them.
-priv fn save_ignores(root: str, added: Vec<Ignore>) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+priv fn save_ignores(root: str, added: Vec<Ignore>) needs { std.sys.Fs, std.sys.Stdio } fails { Stop, std.sys.IoError, std.Malformed } {
     let path = std.path.join(root, IGNORE_FILE)
-    let before = if std.sys.Fs.exists(path)? { std.sys.Fs.read_text(path)? } else { "" }
+    if (try std.sys.Fs.read_link(path)).is_ok() {
+        // Writing would turn it into a copy of what it leads to, which could be private.
+        fail Stop { why: "$path is a link, so mop doesn't change it" }
+    }
+    for i in added {
+        if i.place() != single_line(i.place()) {
+            fail Stop { why: "${single_line(i.path)} has a line break in its name, which $IGNORE_FILE can't have" }
+        }
+    }
+    let before = if std.sys.Fs.exists(path)? { read_file(path)? } else { "" }
     std.sys.Fs.make_dir_all(std.path.join(root, ".mop"))?
     std.sys.Fs.write_atomic(path, std.bytes.of_str(append_ignores(before, added)))?
     for i in added {
@@ -1005,7 +1031,7 @@ priv fn baseline(a: Args) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, 
     0
 }
 
-priv fn save_hits(s: Scan, reason: str) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+priv fn save_hits(s: Scan, reason: str) needs { std.sys.Fs, std.sys.Stdio } fails { Stop, std.sys.IoError, std.Malformed } {
     let added: Vec<Ignore> = []
     for h in s.hits {
         added.push(Ignore { rule: h.rule.clone(), path: h.path.clone(), anchor: h.anchor.clone(), reason: reason.clone() })

@@ -60,7 +60,7 @@ Otherwise ask all of this in one message, with what you'd suggest, and wait for 
 
 ## 3. Install the program and the skill
 
-Skip the program if `mop version` prints 0.1.5 or newer. On macOS and Linux, with the right file name in the first line:
+Skip the program if `mop version` prints 0.2.0 or newer. On macOS and Linux, with the right file name in the first line:
 
 ```sh
 file=mop-macos-arm64.tar.gz

@@ -10,7 +10,7 @@ priv fn hook_text(folder: str) -> str {
     # From `mop install-hook`. Stops commits when mop finds something in the changed code.
     # When mop or the shared rules aren't there, it lets them through.
     command -v mop >/dev/null || exit 0
-    cd ${shell_word(folder)} 2>/dev/null && [ -f .mop/config ] || exit 0
+    cd ${shell_word("./$folder")} 2>/dev/null && [ -f .mop/config ] || exit 0
     mop check . --changed --strict
     code=$?
     if [ $$code -eq 0 ] || [ $$code -eq 2 ]; then exit 0; fi
@@ -27,14 +27,12 @@ priv fn hook_text(folder: str) -> str {
 
 /// Installs the hook for the project at `root`, and returns where. It never replaces another hook.
 pub fn install_hook(root: str) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { Stop, std.sys.IoError } {
-    let found = git(["-C", root.clone(), "rev-parse", "--path-format=absolute", "--show-prefix", "--git-path", "hooks"], 10, false)?
-    let lines: Vec<str> = []
-    for l in found.lines() {
-        lines.push(l.clone())
-    }
-    let prefix = lines[0].clone()
-    let text = hook_text(if prefix.is_empty() { "." } else { prefix })
-    let path = std.path.join(portable(lines[1]), "pre-commit")
+    // One after the other, because a folder's name can have a line break in it.
+    let folder = git(["-C", root.clone(), "rev-parse", "--show-prefix"], 10, false)?
+    let hooks = git(["-C", root.clone(), "rev-parse", "--path-format=absolute", "--git-path", "hooks"], 10, false)?
+    let text = hook_text(std.text.strip_suffix(folder, "\n") ?? folder)
+    let hooks = portable(std.text.strip_suffix(hooks, "\n") ?? hooks)
+    let path = std.path.join(hooks, "pre-commit")
     let is_link = (try std.sys.Fs.read_link(path)).is_ok()
     if is_link || std.sys.Fs.exists(path)? {
         let old = std.sys.Fs.read_text(path) ?? ""
@@ -50,7 +48,7 @@ pub fn install_hook(root: str) -> str needs { std.sys.Fs, std.sys.Env, std.sys.P
         let what = if is_link { "a link" } else { "another hook" }
         fail Stop { why: "there's already $what at $path. Remove it and run this again, or add this to its end:\n\n$text" }
     }
-    std.sys.Fs.make_dir_all(portable(lines[1]))?
+    std.sys.Fs.make_dir_all(hooks)?
     std.sys.Fs.write_atomic(path, std.bytes.of_str(text))?
     make_executable(path)?
     path

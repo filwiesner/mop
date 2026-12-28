@@ -44,6 +44,11 @@ rule swiftui.clip-shape {
       Round has argument Extra
       Extra named /./
     }
+    # Swift Charts has its own, for a `BarMark` and others
+    not {
+      Round modifies Mark
+      Mark named /Mark$/
+    }
   }
   info at Round "use `clipShape(.rect(cornerRadius:))`"
 

@@ -24,6 +24,28 @@ private matcher labelled(Button) {
         Button contains call Part
         label(Part)
       }
+      # `title` or `subtitle()`, which can show text
+      all {
+        Button has lambda Look
+        Look contains call Icon
+        Icon calls "Image"
+        any {
+          all {
+            Look contains call Shown
+            Shown written /^[a-z]\w*$/
+            not Shown has receiver Before
+          }
+          all {
+            Look contains reference Shown
+            Shown written /^[a-z]\w*$/
+            not Shown has receiver Before
+            not {
+              Look contains argument Given
+              Given contains reference Shown
+            }
+          }
+        }
+      }
       all {
         Label modifies Button
         label(Label)
