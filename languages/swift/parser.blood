@@ -34,6 +34,8 @@ pub struct SwiftParser {
     caught_name: str = ""
     caught_type: Vec<TypeForm> = []
     depth: u64 = 0
+    /// Where the rest of the file was left out, if it was.
+    gave_up_at: Option<u64> = .None
     troubles: u64 = 0
 }
 
@@ -53,6 +55,10 @@ pub fn read_swift(path: str, move src: str, snippet: bool) -> Reading {
             p.trouble()
             p.at += 1
         }
+    }
+    // Trying something else forgets what was wrong before, but not this.
+    if p.file.error_at is .None {
+        p.file.error_at = p.gave_up_at
     }
     p.file.mentions = p.mentions()
     p.file.end_cases()
@@ -112,10 +118,27 @@ fn SwiftParser.skip(mut p: SwiftParser, n: u64) {
     p.at = std.num.min(p.at + n, p.tokens.len() - 1)
 }
 
+/// Counts how deeply nested the code is, and gives up on the file when it's too much for the stack.
+fn SwiftParser.deeper(mut p: SwiftParser) {
+    p.depth += 1
+    if p.depth > MAX_DEPTH {
+        p.give_up()
+    }
+}
+
+/// Leaves out the rest of the file.
+fn SwiftParser.give_up(mut p: SwiftParser) {
+    p.trouble()
+    if p.gave_up_at is .None {
+        p.gave_up_at = .Some(p.tokens[p.at].start)
+    }
+    p.at = p.tokens.len() - 1
+}
+
 /// A token's text, without the backticks around a quoted name.
 fn SwiftParser.text(p: SwiftParser, i: u64) -> str {
     let t = p.tokens[i]
-    if t.kind == .Name && p.file.src.byte(t.start) == '`' && t.end - t.start >= 2 {
+    if t.kind == .Name && p.file.src.byte(t.start) == '`' && t.end - t.start >= 2 && p.file.src.byte(t.end - 1) == '`' {
         return p.file.src[t.start + 1..t.end - 1].clone()
     }
     p.file.src[t.start..t.end].clone()
@@ -434,11 +457,7 @@ fn SwiftParser.takes_at(p: SwiftParser, i: u64) -> bool {
 }
 
 fn SwiftParser.type_itself(mut p: SwiftParser) -> TypeForm {
-    p.depth += 1
-    if p.depth > MAX_DEPTH {
-        p.trouble()
-        p.at = p.tokens.len() - 1
-    }
+    p.deeper()
     let start = p.at
     let t = TypeForm {}
     if p.is_one_of(p.at, " some any each ") && p.is_type_start(p.at + 1) && !p.tokens[p.at + 1].newline {
@@ -835,6 +854,12 @@ fn SwiftParser.supertypes(mut p: SwiftParser, mut e: Draft) {
 }
 
 fn SwiftParser.members(mut p: SwiftParser, parent: u64) {
+    p.deeper()
+    p.all_members(parent)
+    p.depth -= 1
+}
+
+fn SwiftParser.all_members(mut p: SwiftParser, parent: u64) {
     if p.kind() != .OpenBrace {
         p.trouble()
         return

@@ -176,7 +176,7 @@ pub fn compile(path: str, shared: Vec<Definition>) -> Program needs { std.sys.Fs
         }
         let file = portable(e.path)
         let text = try {
-            std.sys.Fs.read_text(e.path)?
+            read_file(e.path)?
         } catch {
             _ => fail Stop { why: "can't read $file" }
         }
@@ -197,6 +197,7 @@ pub fn compile(path: str, shared: Vec<Definition>) -> Program needs { std.sys.Fs
 /// The rules in a folder of a Git repository as they were at `version`, without testing them again. They can use
 /// the definitions in `shared`.
 pub fn rules_at(folder: str, version: str, shared: Vec<Definition>) -> Program needs { std.sys.Env, std.sys.Process } fails { Stop } {
+    check_version(version)?
     let is_there: Option<str> = try git(["-C", folder.clone(), "rev-parse", "--git-dir"], 30, false)
     if is_there is .None {
         fail Stop { why: "run this in the folder with the rules, which has to be in a Git repository" }
@@ -306,17 +307,24 @@ priv fn check_new(d: Definition, others: Vec<Definition>) fails { Stop } {
     }
 }
 
+/// Whether a source is a Git address and not a folder: `https://host/a.git` or `git@host:a.git`. What's in the project
+/// has no say in that, or it could have a folder with the name of a trusted address.
+pub fn is_address(source: str) -> bool {
+    let colon = source.find(":") ?? return false
+    let is_drive = std.os.windows() && colon == 1
+    source.contains("://") || (!is_drive && !source[..colon].contains("/"))
+}
+
 /// Everything a project's `sources` come to, and the Git repositories among them. A folder's rules
 /// can use those from the sources before it. When the newest shared rules don't fit the project's own,
 /// such as when both define the same name, it uses the last ones that did.
 pub fn load_sources(root: str, sources: Vec<str>, cache: str, force: bool) -> (Program, Vec<Library>) needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process } fails { Stop, std.sys.IoError, std.Malformed } {
     let newest: Vec<Library> = []
     for s in sources {
-        if !(std.sys.Fs.exists(std.path.join(root, s)) ?? false) {
-            if !s.contains(":") {
-                fail Stop { why: "there's no folder with rules at ${std.path.join(root, s)}", is_in_project: true }
-            }
+        if is_address(s) {
             newest.push(fetch_rules(s, cache, force)?)
+        } else if !(std.sys.Fs.exists(std.path.join(root, s)) ?? false) {
+            fail Stop { why: "there's no folder with rules at ${std.path.join(root, s)}", is_in_project: true }
         }
     }
     let why = ""
@@ -487,9 +495,9 @@ pub fn pin_of(source: str) -> (str, str) {
     if is_commit(source[at + 4..]) { (source[..at].clone(), source[at + 4..].clone()) } else { (source.clone(), "") }
 }
 
-/// The newest commit on the default branch.
-pub fn newest_commit(address: str, interactive: bool) -> str needs { std.sys.Env, std.sys.Process } fails { Stop } {
-    let found = git(["ls-remote", "--", address.clone(), "HEAD"], 15, interactive)?
+/// The newest commit on the default branch. Git runs in `folder`, away from the settings of the project.
+pub fn newest_commit(address: str, folder: str, interactive: bool) -> str needs { std.sys.Env, std.sys.Process } fails { Stop } {
+    let found = git(["-C", folder.clone(), "ls-remote", "--", address.clone(), "HEAD"], 15, interactive)?
     let commit = found[..found.find("\t") ?? 0].clone()
     if commit.is_empty() {
         fail Stop { why: "the repository is empty" }
@@ -511,7 +519,7 @@ pub fn fetch_rules(url: str, cache: str, force: bool) -> Library needs { std.sys
             look_for_newer(url, dir, force)?
             copy = read_copy(file, url)
         }
-        problem = std.sys.Fs.read_text(std.path.join(dir, "problem"))?
+        problem = std.sys.Fs.read_text(looked_file(dir))?
     } catch {
         // Agents often run in a sandbox that can only write to the project.
         std.sys.IoError { .. } => problem = "can't write to $cache; run `mop update` outside the sandbox"
@@ -533,15 +541,21 @@ priv fn look_for_newer(url: str, dir: str, force: bool) needs { std.sys.Fs, std.
                 Stop { why, .. } => why
                 e => fail e
             }
-            std.sys.Fs.write_atomic(std.path.join(dir, "problem"), std.bytes.of_str(problem))?
+            std.sys.Fs.write_atomic(looked_file(dir), std.bytes.of_str(problem))?
         }
     }?
 }
 
-/// `problem` is written after every look, so its age says when that was.
+/// What went wrong in the last look for newer rules, if anything. Another version of mop looks for itself, because it
+/// can know more or less.
+priv fn looked_file(dir: str) -> str {
+    std.path.join(dir, "looked-$VERSION")
+}
+
+/// The file is written after every look, so its age says when that was.
 priv fn is_due(dir: str) -> bool needs { std.sys.Fs, std.sys.Clock } {
     let looked = try {
-        std.sys.Fs.stat(std.path.join(dir, "problem"))?.modified.ns
+        std.sys.Fs.stat(looked_file(dir))?.modified.ns
     } catch {
         _ => return true
     }
@@ -578,7 +592,7 @@ priv fn read_copy(file: str, url: str) -> Option<Library> needs { std.sys.Fs } {
 
 priv fn refresh(url: str, dir: str, interactive: bool) needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { Stop, std.sys.IoError } {
     let (address, pinned) = pin_of(url)
-    let commit = if pinned.is_empty() { newest_commit(address, interactive)? } else { pinned.clone() }
+    let commit = if pinned.is_empty() { newest_commit(address, dir, interactive)? } else { pinned.clone() }
     if read_copy(std.path.join(dir, "rules.mop"), url) is .Some(copy) && copy.commit == commit {
         return
     }
@@ -587,9 +601,9 @@ priv fn refresh(url: str, dir: str, interactive: bool) needs { std.sys.Fs, std.s
         std.sys.Fs.remove_tree(draft)?
     }
     if pinned.is_empty() {
-        let _ = git(["-c", "core.autocrlf=false", "clone", "--quiet", "--depth", "1", "--", address.clone(), draft.clone()], 120, interactive)?
+        let _ = git(["-C", dir.clone(), "-c", "core.autocrlf=false", "clone", "--quiet", "--depth", "1", "--", address.clone(), draft.clone()], 120, interactive)?
     } else {
-        let _ = git(["clone", "--quiet", "--no-checkout", "--", address.clone(), draft.clone()], 120, interactive)?
+        let _ = git(["-C", dir.clone(), "clone", "--quiet", "--no-checkout", "--", address.clone(), draft.clone()], 120, interactive)?
         // GitHub also gives out commits from forks, which anyone can make.
         let is_on_branch: Option<str> = try git(["-C", draft.clone(), "merge-base", "--is-ancestor", commit.clone(), "HEAD"], 30, false)
         if is_on_branch is .None {
@@ -613,7 +627,8 @@ pub fn short(commit: str) -> str {
 /// In a Git hook, these would point Git at the project being checked.
 const PROJECT_VARIABLES: str = " GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_PREFIX GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES "
 
-/// Runs Git away from any project. Unless `interactive`, it fails instead of asking for a password.
+/// Runs Git. Unless `interactive`, it fails instead of asking for a password. A folder in a project can look like a
+/// repository of its own, with settings that run programs, so Git may only use one that has a `.git`.
 priv fn git(args: Vec<str>, seconds: u64, interactive: bool) -> str needs { std.sys.Env, std.sys.Process } fails { Stop } {
     let env: Vec<str> = []
     if !interactive {
@@ -627,7 +642,8 @@ priv fn git(args: Vec<str>, seconds: u64, interactive: bool) -> str needs { std.
         }
     }
     let command = std.sys.command("git")
-    command.args = args.clone()
+    command.args = ["-c", "safe.bareRepository=explicit", "-c", "core.fsmonitor=false"]
+    command.args.append_move(args.clone())
     command.env = .Some(env)
     command.timeout_ns = seconds * SECOND_NS
     let done = try {

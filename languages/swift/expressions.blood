@@ -73,11 +73,7 @@ fn SwiftParser.combine(mut p: SwiftParser, first: u64, arms: u64, move o: Operat
 
 /// Reads an expression. Returns the node of the call, name or operation that it is, or `NONE`.
 fn SwiftParser.expression(mut p: SwiftParser, parent: u64) -> u64 {
-    p.depth += 1
-    if p.depth > MAX_DEPTH {
-        p.trouble()
-        p.at = p.tokens.len() - 1
-    }
+    p.deeper()
     let start = p.at
     let first = p.file.entities.len()
     let arms = p.file.arms.len()
@@ -186,10 +182,14 @@ fn SwiftParser.element(mut p: SwiftParser, parent: u64) -> u64 {
             return value
         }
         let is_beside = p.ahead(1) is .Name | .This && !p.tokens[p.at + 1].newline
-        if word is "consume" | "copy" | "borrow" | "unsafe" | "each" && is_beside {
-            p.advance()
+        if word == "unsafe" && !p.tokens[p.at + 1].newline && p.ahead(1) != .OpenBrace {
             // `unsafe a = b` is about all of it.
-            return if word == "unsafe" { p.expression(parent) } else { p.element(parent) }
+            p.advance()
+            return p.expression(parent)
+        }
+        if word is "consume" | "copy" | "borrow" | "each" && is_beside {
+            p.advance()
+            return p.element(parent)
         }
         if word is "any" | "some" && is_beside {
             let start = p.at
@@ -225,6 +225,10 @@ fn SwiftParser.operand(mut p: SwiftParser, parent: u64) -> u64 {
             signs.push(p.at)
         }
         p.at = after
+        if signs.len() > MAX_OPERATORS {
+            p.give_up()
+            return NONE
+        }
     }
     let value = p.postfix(parent)
     if is_reference {
@@ -339,7 +343,12 @@ fn SwiftParser.suffixes(mut p: SwiftParser, mut c: SwiftChain, first: u64, value
     let arms = p.file.arms.len()
     let given: Vec<TypeForm> = []
     let is_literal = is_literal
+    let steps: u64 = 0
     loop {
+        steps += 1
+        if steps > MAX_CHAIN {
+            p.give_up()
+        }
         let k = p.kind()
         if k == .Dot && p.tokens[p.at].is_apart && p.tokens[c.start].is_apart {
             // `#if A`, `.a`, `#else`, `.b`

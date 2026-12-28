@@ -16,6 +16,12 @@ fn SwiftParser.at_end(p: SwiftParser, parent: u64) -> bool {
 
 /// Reads statements up to a closing brace, the next `case` or the end of the file.
 fn SwiftParser.statements(mut p: SwiftParser, parent: u64) {
+    p.deeper()
+    p.all_statements(parent)
+    p.depth -= 1
+}
+
+fn SwiftParser.all_statements(mut p: SwiftParser, parent: u64) {
     let drops = p.drops
     let count: u64 = 0
     let (is_leaving, leaves) = (false, false)
@@ -294,6 +300,12 @@ fn SwiftParser.bound(mut p: SwiftParser, parent: u64, condition: u64) {
 
 /// Reads an `if` or `guard`. An `else if` adds its conditions and branches to the same `owner`.
 fn SwiftParser.branches(mut p: SwiftParser, kind: str, parent: u64, owner: u64) {
+    p.deeper()
+    p.all_branches(kind, parent, owner)
+    p.depth -= 1
+}
+
+fn SwiftParser.all_branches(mut p: SwiftParser, kind: str, parent: u64, owner: u64) {
     let group = p.tokens[p.at].start
     let is_guard = kind == "guard"
     let me = if owner == NONE { p.open_flow(kind, kind, parent, NONE) } else { owner }
@@ -403,6 +415,13 @@ fn SwiftParser.patterns(mut p: SwiftParser, parent: u64, owner: u64) {
 
 /// Reads a pattern: `.a(let b)`, `let c as D`, `(1, _)` or something to compare with. Returns the node of that.
 fn SwiftParser.pattern(mut p: SwiftParser, parent: u64) -> u64 {
+    p.deeper()
+    let out = p.pattern_itself(parent)
+    p.depth -= 1
+    out
+}
+
+fn SwiftParser.pattern_itself(mut p: SwiftParser, parent: u64) -> u64 {
     let binds = p.binds
     let value = NONE
     if p.kind() is .Let | .Var {

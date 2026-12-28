@@ -117,6 +117,8 @@ priv struct SwiftLexer {
     open: Vec<u64> = []
     broken_at: Option<u64> = .None
     comments: Vec<(u64, u64)> = []
+    /// One such as `#/a` never ends, so there's no need to look for the end of others.
+    has_open_regex: bool = false
 }
 
 priv fn swift_keyword(word: str) -> S {
@@ -286,10 +288,12 @@ priv fn SwiftLexer.push_name(mut l: SwiftLexer) {
         while l.peek(n) != '`' && l.peek(n) != '\n' && l.peek(n) != 0 {
             n += 1
         }
-        if l.peek(n) != '`' {
+        if l.peek(n) == '`' {
+            n += 1
+        } else {
             l.break_at(l.at)
         }
-        l.push(.Name, std.num.min(n + 1, l.src.len() - l.at))
+        l.push(.Name, std.num.min(n, l.src.len() - l.at))
         return
     }
     while l.is_name_part(n) {
@@ -335,6 +339,16 @@ priv fn SwiftLexer.next_token(mut l: SwiftLexer) {
     }
 }
 
+/// Tells `0x1.Cp+2` from `0xA.count`, `n` bytes ahead.
+priv fn SwiftLexer.is_hex_fraction(l: SwiftLexer, n: u64) -> bool {
+    let n = n
+    let start = n
+    while std.text.is_ascii_digit(l.peek(n)) || (l.peek(n) >= 'a' && l.peek(n) <= 'f') || (l.peek(n) >= 'A' && l.peek(n) <= 'F') || l.peek(n) == '_' {
+        n += 1
+    }
+    n > start && l.peek(n) is 'p' | 'P' && (l.peek(n + 1) is '+' | '-' || std.text.is_ascii_digit(l.peek(n + 1)))
+}
+
 priv fn SwiftLexer.number(mut l: SwiftLexer) {
     let n: u64 = 0
     // `a.0.1`
@@ -344,7 +358,7 @@ priv fn SwiftLexer.number(mut l: SwiftLexer) {
     loop {
         let c = l.peek(n)
         let is_power = c is '+' | '-' && n > 0 && (if is_hex { l.peek(n - 1) is 'p' | 'P' } else { l.peek(n - 1) is 'e' | 'E' })
-        if c == '.' && !seen_dot && std.text.is_ascii_digit(l.peek(n + 1)) {
+        if c == '.' && !seen_dot && (if is_hex { l.is_hex_fraction(n + 1) } else { std.text.is_ascii_digit(l.peek(n + 1)) }) {
             seen_dot = true
         } else if !std.text.is_ascii_alnum(c) && c != '_' && !(is_power && std.text.is_ascii_digit(l.peek(n + 1))) {
             break
@@ -519,10 +533,14 @@ priv fn SwiftLexer.regex(mut l: SwiftLexer) -> bool {
 /// Reads `#/ a+ /#`, which can go over several lines.
 priv fn SwiftLexer.long_regex(mut l: SwiftLexer, hashes: u64) {
     let n = hashes + 1
+    if l.has_open_regex {
+        n = l.src.len()
+    }
     while l.at + n < l.src.len() && !(l.peek(n) == '/' && l.has_hashes(n + 1, hashes)) {
         n += if l.peek(n) == '\\' { 2 } else { 1 }
     }
     if l.at + n >= l.src.len() {
+        l.has_open_regex = true
         l.break_at(l.at)
         l.push(.Unknown, hashes)
         return

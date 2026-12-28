@@ -106,3 +106,10 @@ test "Swift files that end early or start late are still read" {
     }
     assert std.text.join(unnoticed, " ") == ""
 }
+
+test "Swift that's easy to misread" {
+    // A name that never ends, before a character of several bytes
+    assert swift("let b = `é").error_at is .Some(_)
+    assert swift_code("let a = 0x1.Cp+2; let b = 0xA.count()") == "property a (let), property b (let), call count"
+    assert swift_code("func f() { unsafe try g(); unsafe !h(); unsafe (0 ..< i()) }") == "function f, try, call g, call h, call i"
+}

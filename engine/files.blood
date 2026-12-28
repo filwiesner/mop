@@ -1,0 +1,20 @@
+namespace mop
+
+/// Generated code can have 15 MB in one file.
+const MAX_FILE: u64 = 50_000_000
+
+/// Reads a file of a project. Whoever made the project chose what's there, which could be a link to a device that
+/// never ends.
+pub fn read_file(path: str) -> str needs { std.sys.Fs } fails { Stop, std.sys.IoError, std.Malformed } {
+    let found = std.sys.Fs.stat(path)?
+    if found.kind == .Symlink {
+        found = std.sys.Fs.stat(std.sys.Fs.resolve(path)?)?
+    }
+    if found.kind != .File {
+        fail Stop { why: "$path isn't a file" }
+    }
+    if found.len > MAX_FILE {
+        fail Stop { why: "$path is too big" }
+    }
+    std.sys.Fs.read_text(path)?
+}

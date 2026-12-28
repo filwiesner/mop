@@ -6,6 +6,8 @@ test "control characters don't reach the terminal" {
         ("a\u{1b}[2Kb\r\u{7}", "a?[2Kb??")
         ("\u{9b}31m, \u{202e}abc\u{2066}", "?31m, ?abc?")
         ("‘quotes’ … — stay", "‘quotes’ … — stay")
+        ("a\u{200b}b\u{2028}\u{61c}\u{feff}\u{e0041}", "a?b????")
+        ("👩\u{200d}💻", "👩\u{200d}💻")
     ]
     for (text, expected) in cases {
         assert printable(text) == expected
@@ -16,7 +18,7 @@ test "a folder's name can't run anything in the hook" {
     assert shell_word("app") == "'app'"
     assert shell_word("a$$(touch x)`y`\"") == "'a$$(touch x)`y`\"'"
     assert shell_word("it's") == "'it'\\''s'"
-    assert hook_text("a$$(touch x)/").contains("cd 'a$$(touch x)/' ")
+    assert hook_text("a$$(touch x)/").contains("cd './a$$(touch x)/' ")
 }
 
 priv fn problem_with(text: str) -> str {
@@ -67,4 +69,40 @@ test "rules can't take forever" {
     assert answers.is_partial
     // Neither does looking for matchers that say the same.
     assert p.repeats(p.authored()).is_empty()
+}
+
+test "code can't use up the stack or the memory" {
+    let deep: Vec<(Lang, str, str, str)> = [
+        (.Swift, "func f() { ", "if a { ", " }")
+        (.Swift, "func f() { ", "do { ", " } catch { }")
+        (.Swift, "func f() { ", "guard a else { ", " }")
+        (.Swift, "", "class A { ", " }")
+        (.Swift, "", "func f() { ", " }")
+        (.Swift, "var a: Int { ", "get { ", " }")
+        (.Swift, "func f() { if a { }", " else if a { }", "")
+        (.Swift, "func f() { if case ", ".a(", ")")
+        (.Swift, "let a = b", ".c()", "")
+        (.Swift, "let a = b", "!", "")
+        (.Swift, "let a = ", "-(", ")")
+        (.Kotlin, "", "class A { ", " }")
+        (.Kotlin, "", "fun f() { ", " }")
+        (.Kotlin, "val a: ", "A<", ">")
+        (.Kotlin, "val a: ", "(", ") -> A")
+        (.Kotlin, "val a = b", "!!", "")
+        (.Kotlin, "val a = ", "!", "")
+    ]
+    for (lang, start, open, close) in deep {
+        let code = "$start${std.text.repeat(open, 20000)}b${std.text.repeat(close, 20000)}\n"
+        let f = read_code(lang, "a", code, false)
+        assert f.error_at is .Some(_)
+    }
+}
+
+test "a link can't make mop read forever" {
+    provide { std.sys.Host } {
+        if !std.os.windows() {
+            let read: Option<str> = try read_file("/dev/zero")
+            assert read is .None
+        }
+    }
 }
