@@ -3,7 +3,8 @@ namespace mop
 /// A compact picture of a file's entities, one per line.
 priv fn outline(f: Reading) -> str {
     let out = ""
-    for e in f.entities {
+    for i in 0..f.entities.len() {
+        let e = f.entities[i]
         // Other tests are about names.
         if (e.kind == "reference" && !e.words.contains("callable")) || is_part(e.kind) || (is_flow(e.kind) && !(e.kind is "try" | "catch")) {
             continue
@@ -14,13 +15,13 @@ priv fn outline(f: Reading) -> str {
             at = f.entities[at].parent
         }
         out.push("${e.kind} ${e.name}")
-        if !e.typed.is_empty() {
-            out.push(": ${e.type_name()}")
+        for t in f.names_in(i, if e.kind == "function" { "result" } else { "type" }) {
+            out.push(": ${last_segment(t)}")
         }
-        if !e.default.is_empty() {
-            out.push(" = ${e.default}")
+        for d in f.names_in(i, "default") {
+            out.push(" = $d")
         }
-        for a in e.annotations {
+        for a in f.names_in(i, "annotation") {
             out.push(" @$a")
         }
         for m in e.modifiers {
@@ -48,6 +49,17 @@ priv fn call(f: Reading, name: str) -> Draft {
     f.entities.filter({ e => e.kind == "call" && e.name == name })[0].clone()
 }
 
+/// The names a call gives its arguments.
+priv fn passes(f: Reading, name: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 0..f.entities.len() {
+        if f.entities[i].kind == "call" && f.entities[i].name == name {
+            out.append_move(f.names_in(i, "argument"))
+        }
+    }
+    out
+}
+
 test "Kotlin declarations become entities" {
     let f = read_all(.Kotlin, "a.kt", """
         package app.ui
@@ -62,10 +74,10 @@ test "Kotlin declarations become entities" {
         """, false)
     assert f.package == "app.ui"
     assert f.imports.len() == 2 && f.imports[1].name == "Q"
-    assert f.entities[2].extended[0].name == "ColumnScope"
+    assert f.names_in(2, "receiver") == ["ColumnScope"]
     assert rules_see(f).names("Composable", "androidx.compose.runtime.Composable")
     assert !rules_see(f).names("Q", "a.b.Q")
-    assert call(f, "Text").passes.contains("modifier")
+    assert passes(f, "Text") == ["modifier"]
     assert outline(f) == """
         import androidx.compose.runtime.*
         import x.y.Z
@@ -277,7 +289,7 @@ test "Swift defaults, generic calls and several properties at once" {
     let f = read_all(.Swift, "a.swift", "func a(b: Int = 1, c d: [E] = f()) { G<H>(i: 2) { j() }.k() }\nlet l = m(), n: O = 3\n", false)
     assert f.error_at is .None
     assert outline(f) == "function a: Void top-level\n  parameter b: Int = 1\n  parameter d: Array = f()\n    call f\n  call G\n    call j\n  call k\nproperty l top-level\n  call m\nproperty n: O top-level\n"
-    assert call(f, "G").passes == ["i"] && call(f, "k").modifies.contains(call(f, "G").node)
+    assert passes(f, "G") == ["i"] && call(f, "k").modifies.contains(call(f, "G").node)
     assert parts(f).contains("parameter > default 1 number")
 }
 
@@ -524,9 +536,10 @@ test "loops and context parameters" {
         """, true)
     assert f.error_at is .None
     let contexts: Vec<str> = []
-    for e in f.entities {
+    for i in 0..f.entities.len() {
+        let e = f.entities[i]
         if e.kind == "context" {
-            contexts.push("${f.entities[e.parent].name}:${e.name}:${e.type_name()}")
+            contexts.push("${f.entities[e.parent].name}:${e.name}:${f.names_in(i, "type")[0]}")
         }
         if e.kind == "call" {
             assert e.words.contains("repeated") == (e.name == "many" || e.name == "box")
@@ -570,9 +583,9 @@ test "Swift calls keep their receiver and argument names" {
             call rows.map
 
         """
-    assert call(f, "self.items.add").passes == ["at"]
+    assert passes(f, "self.items.add") == ["at"]
     assert call(f, "show").modifies == [call(f, "make").node]
-    assert call(f, "show").passes == ["id"]
+    assert passes(f, "show") == ["id"]
 }
 
 /// How the operations in some code are nested, with parentheses around each.
@@ -775,7 +788,7 @@ test "types in Swift" {
     }
     let f = read_all(.Swift, "a.swift", "extension A<B> { }\nfinal class C { class func d(e: inout F, g: H...) { } }", false)
     assert outline(f) == "extension A top-level\nclass C final top-level\n  function d: Void class empty\n    parameter e: F inout\n    parameter g: H ...\n"
-    assert f.entities[0].type_arguments[0].name == "B"
+    assert f.names_in(0, "type-argument") == ["B"]
 }
 
 test "modifiers in Kotlin" {

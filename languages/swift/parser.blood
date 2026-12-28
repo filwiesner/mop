@@ -40,7 +40,7 @@ pub struct SwiftParser {
 pub fn read_swift(path: str, move src: str, snippet: bool) -> Reading {
     let t = swift_tokens(src)
     let p = SwiftParser {
-        file: Reading { path: path.clone(), lang: .Swift, snippet, src, error_at: t.broken_at }
+        file: Reading { path: path.clone(), lang: .Swift, snippet, src, error_at: t.broken_at, entities: Vec.with_capacity<Draft>(t.all.len() / 2) }
         tokens: std.mem.take(mut t.all)
         unbalanced: t.broken_at is .Some(_)
     }
@@ -651,7 +651,7 @@ fn SwiftParser.type_parameters(mut p: SwiftParser, mut e: Draft) {
         }
         t.from = p.tokens[start].start
         t.to = std.num.max(t.from, p.end())
-        e.type_parameters.push(move t)
+        e.types.push(("type-parameter", t))
         if p.kind() != .Comma {
             break
         }
@@ -671,11 +671,7 @@ fn SwiftParser.constraints(mut p: SwiftParser, mut e: Draft) {
         if p.kind() == .Colon {
             p.advance()
             let bound = p.type_form()
-            for k in 0..e.type_parameters.len() {
-                if e.type_parameters[k].name == one.name {
-                    e.type_parameters[k].bounds.push(bound.clone())
-                }
-            }
+            e.bind(one.name, bound)
         } else if p.kind() == .Assign && p.tokens[p.at].close == p.at + 2 {
             p.skip(2)
             let _ = p.type_form()
@@ -811,7 +807,7 @@ fn SwiftParser.type_declaration(mut p: SwiftParser, move e: Draft) {
         // `extension Box<Text>`
         let t = p.type_form()
         e.name = t.name.clone()
-        e.type_arguments = t.arguments.clone()
+        e.types = [("type-argument", one.clone()) for one in t.arguments]
     } else {
         p.name(mut e)
         if e.kind == "protocol" && p.kind() == .Less {
@@ -831,7 +827,7 @@ fn SwiftParser.type_declaration(mut p: SwiftParser, move e: Draft) {
 fn SwiftParser.supertypes(mut p: SwiftParser, mut e: Draft) {
     loop {
         p.advance()
-        e.supertypes.push(p.type_form())
+        e.types.push(("supertype", p.type_form()))
         if p.kind() != .Comma {
             break
         }
@@ -916,7 +912,7 @@ fn SwiftParser.body(mut p: SwiftParser, parent: u64, returns_from: u64, drops: b
 
 fn SwiftParser.function(mut p: SwiftParser, move e: Draft) {
     e.kind = "function"
-    e.typed = [TypeForm { name: "Void" }]
+    e.set_type(TypeForm { name: "Void" })
     p.advance()
     e.at = p.tokens[p.at].start
     if p.is_word(p.at) {
@@ -961,9 +957,9 @@ fn SwiftParser.function(mut p: SwiftParser, move e: Draft) {
 /// Reads `where` for an entity that is already open.
 fn SwiftParser.constraints_of(mut p: SwiftParser, e: u64) {
     if p.kind() == .Where {
-        let one = Draft { kind: "", name: "", at: 0, node: NONE, parent: NONE, type_parameters: p.file.entities[e].type_parameters.clone() }
+        let one = Draft { kind: "", name: "", at: 0, node: NONE, parent: NONE, types: p.file.entities[e].types.clone() }
         p.constraints(mut one)
-        p.file.entities[e].type_parameters = one.type_parameters.clone()
+        p.file.entities[e].types = std.mem.take(mut one.types)
     }
 }
 
@@ -1047,7 +1043,8 @@ fn SwiftParser.parameters(mut p: SwiftParser, parent: u64, entities: bool) {
             let from = p.tokens[p.at].start
             let _ = p.expression(me)
             if entities && p.end() > from {
-                p.file.entities[me].default = p.file.src[from..p.end()].clone()
+                p.file.entities[me].from = from
+                p.file.entities[me].to = p.end()
             }
         }
         if entities {

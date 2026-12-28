@@ -45,14 +45,16 @@ priv fn Reading.is_alone_on_line(f: Reading, at: u64) -> bool {
 /// A `case` has no end of its own, so its last comments could also be about the next one. They're in it when they're further to the right.
 pub fn Reading.end_cases(mut f: Reading) {
     for i in 0..f.entities.len() {
-        let e = f.entities[i].clone()
+        let e = f.entities[i]
         if e.kind != "branch" || e.inside == NONE || f.entities[e.inside].kind != "switch" {
             continue
         }
-        let end = std.num.max(e.end, e.to)
-        for c in f.comments {
-            let is_right = f.column(c.from) > f.column(e.at)
-            if c.from < e.at || (c.from < end && (is_right || !f.is_alone_on_line(c.from))) {
+        let (at, to) = (e.at, e.to)
+        let end = std.num.max(e.end, to)
+        for k in f.first_comment(at)..f.comments.len() {
+            let c = f.comments[k]
+            let is_right = f.column(c.from) > f.column(at)
+            if c.from < end && (is_right || !f.is_alone_on_line(c.from)) {
                 continue
             }
             if c.from < end {
@@ -65,8 +67,22 @@ pub fn Reading.end_cases(mut f: Reading) {
             end = c.to
         }
         f.entities[i].end = end
-        f.entities[i].to = std.num.min(e.to, end)
+        f.entities[i].to = std.num.min(to, end)
     }
+}
+
+/// The first comment that starts at byte `at` or later. Files can have thousands, so nothing should go through all of them.
+priv fn Reading.first_comment(f: Reading, at: u64) -> u64 {
+    let (i, after) = (0u64, f.comments.len())
+    while i < after {
+        let middle = (i + after) / 2
+        if f.comments[middle].from < at {
+            i = middle + 1
+        } else {
+            after = middle
+        }
+    }
+    i
 }
 
 priv fn Reading.column(f: Reading, at: u64) -> u64 {
@@ -80,13 +96,10 @@ priv fn Reading.column(f: Reading, at: u64) -> u64 {
 /// Which comment documents the declaration that starts at byte `at`, or `NONE`.
 pub fn Reading.doc_before(f: Reading, at: u64) -> u64 {
     let at = at
-    let i = f.comments.len()
+    let i = f.first_comment(at)
     while i > 0 {
         i -= 1
         let c = f.comments[i]
-        if c.to > at {
-            continue
-        }
         if !f.src[c.to..at].trim().is_empty() {
             return NONE
         }
@@ -327,27 +340,39 @@ pub fn Reading.place_comments(mut f: Reading) {
         return
     }
     let holds = [holds_code(e.kind) for e in f.entities]
-    for i in 0..f.comments.len() {
-        if f.comments[i].is_doc {
+    let loose = [i for i in 0..f.comments.len() if !f.comments[i].is_doc]
+    let loose_before: Vec<u64> = [0]
+    for c in f.comments {
+        loose_before.push(loose_before[loose_before.len() - 1] + (if c.is_doc { 0 } else { 1 }))
+    }
+    // The closest entity around each of them, and how long that is.
+    let around: Vec<(u64, u64)> = [(NONE, NONE) for _ in loose]
+    for k in 0..f.entities.len() {
+        if !holds[k] {
             continue
         }
-        let c = f.comments[i]
-        let within = NONE
-        let size = NONE
-        for k in 0..f.entities.len() {
-            let e = f.entities[k]
-            let end = std.num.max(e.end, e.to)
-            if e.at <= c.from && end >= c.to && end - e.at <= size && holds[k] {
-                within = k
-                size = end - e.at
+        let e = f.entities[k]
+        let end = std.num.max(e.end, e.to)
+        let i = loose_before[f.first_comment(e.at)]
+        while i < loose.len() && f.comments[loose[i]].to <= end {
+            if end - e.at <= around[i].1 {
+                around[i] = (k, end - e.at)
             }
+            i += 1
         }
-        let place = if within == NONE { 0 } else { within + 1 }
+    }
+    // The comment before it in the same entity already got this far.
+    let reached: Map<u64, u64> = Map.new()
+    for i in 0..loose.len() {
+        let from = f.comments[loose[i]].from
+        let within = around[i].0
+        let place = reached.lookup(within) ?? (if within == NONE { 0 } else { within + 1 })
         let last = if within == NONE { f.entities.len() } else { f.entities[within].next }
-        while place < last && (f.entities[place].at < c.from || !holds[place]) {
+        while place < last && (f.entities[place].at < from || !holds[place]) {
             place = f.entities[place].next
         }
-        places.push((place, within, i))
+        reached.insert(within, place)
+        places.push((place, within, loose[i]))
     }
     // How many go before each entity, and before the end.
     let before: Vec<u64> = [0 for _ in 0..f.entities.len() + 1]
@@ -357,18 +382,25 @@ pub fn Reading.place_comments(mut f: Reading) {
     for i in 1..before.len() {
         before[i] += before[i - 1]
     }
+    // What each of them is in, in the order they'll have.
+    let next: Vec<u64> = [if i == 0 { 0 } else { before[i - 1] } for i in 0..before.len()]
+    let owners: Vec<u64> = [NONE for _ in places]
+    for (place, within, _) in places {
+        owners[next[place]] = within
+        next[place] += 1
+    }
     let count = f.entities.len()
     let kinds = [(is_part(e.kind) || is_flow(e.kind), is_flow(e.kind), e.parent, e.inside) for e in f.entities]
     for a in 0..f.arms.len() {
         let arm = f.arms[a]
-        f.arms[a].to = moved_end(before, places, arm.from, arm.to)
+        f.arms[a].to = moved_end(before, owners, arm.from, arm.to)
         f.arms[a].from = arm.from + before[arm.from]
     }
     for m in 0..f.mentions.len() {
         f.mentions[m].owner = moved_to(before, f.mentions[m].owner)
     }
     for i in 0..count {
-        f.entities[i].next = moved_end(before, places, i, f.entities[i].next)
+        f.entities[i].next = moved_end(before, owners, i, f.entities[i].next)
         f.entities[i].parent = moved_to(before, f.entities[i].parent)
         f.entities[i].inside = moved_to(before, f.entities[i].inside)
     }
@@ -382,7 +414,7 @@ pub fn Reading.place_comments(mut f: Reading) {
         f.entities.swap(left, left + before[left])
     }
     // Sorted by where they are, so those in something come before those after it.
-    let next: Vec<u64> = [if i == 0 { 0 } else { i + before[i - 1] } for i in 0..before.len()]
+    next = [if i == 0 { 0 } else { i + before[i - 1] } for i in 0..before.len()]
     for (place, within, c) in places {
         let (parent, inside) = (within, within)
         while parent != NONE && kinds[parent].0 {
@@ -409,7 +441,7 @@ priv fn moved_to(before: Vec<u64>, e: u64) -> u64 {
 }
 
 /// The new end of what starts at entity `from` and ended at `end_before`.
-priv fn moved_end(before: Vec<u64>, places: Vec<(u64, u64, u64)>, from: u64, end_before: u64) -> u64 {
+priv fn moved_end(before: Vec<u64>, owners: Vec<u64>, from: u64, end_before: u64) -> u64 {
     // In broken code, something can end after the last entity.
     let to = std.num.min(end_before, before.len() - 1)
     let earlier = if to == 0 { 0 } else { before[to - 1] }
@@ -417,8 +449,8 @@ priv fn moved_end(before: Vec<u64>, places: Vec<(u64, u64, u64)>, from: u64, end
     if before[to] == earlier {
         return end
     }
-    for (place, within, _) in places {
-        if place == to && within != NONE && within >= from && within < to {
+    for within in owners[earlier..before[to]] {
+        if within != NONE && within >= from && within < to {
             end += 1
         }
     }

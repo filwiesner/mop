@@ -118,7 +118,7 @@ fn SwiftParser.expression(mut p: SwiftParser, parent: u64) -> u64 {
             let written = p.entity("type", parent)
             let t = p.type_form()
             written.name = t.name.clone()
-            written.typed = [t]
+            written.types = [("type", t)]
             let one = p.piece(from, p.file.entities.len(), NONE)
             one.written = .Some(written)
             pieces.push(move one)
@@ -379,7 +379,7 @@ fn SwiftParser.suffixes(mut p: SwiftParser, mut c: SwiftChain, first: u64, value
         } else if k == .OpenBracket && !p.at_newline() {
             let _ = p.refer(mut c, parent)
             let outer = p.enter_group()
-            let _ = p.arguments(parent, false, .CloseBracket)
+            p.arguments(parent, false, .CloseBracket)
             p.leave_block(outer)
             value = NONE
         } else if k == .Question && p.is_glued(p.at) && p.tokens[p.at].close == p.at + 1 {
@@ -452,16 +452,13 @@ fn SwiftParser.call(mut p: SwiftParser, mut c: SwiftChain, given: Vec<TypeForm>,
             parent
             receiver: if c.is_super { "super" } else { "" }
             before: if c.dot == NONE { .None } else { .Some(Before { from: p.tokens[c.start].start, to: p.tokens[c.dot - 1].end, value }) }
-            type_arguments: given.clone()
+            types: [("type-argument", t.clone()) for t in given]
             modifies
         })
     }
     let outer = p.enter_group()
     if p.kind() == .OpenParen {
-        let names = p.arguments(me, callee != NONE, .CloseParen)
-        if callee != NONE {
-            p.file.entities[me].passes = names
-        }
+        p.arguments(me, callee != NONE, .CloseParen)
     }
     p.leave_block(outer)
     if p.kind() == .OpenBrace && p.at_closure() {
@@ -483,14 +480,12 @@ fn SwiftParser.call(mut p: SwiftParser, mut c: SwiftChain, given: Vec<TypeForm>,
 }
 
 /// Reads `(a, b: c)`, `[a]` or what's in `"\(a)"`, and gives back the names in it: here, `b`.
-fn SwiftParser.arguments(mut p: SwiftParser, parent: u64, is_call: bool, end: S) -> Vec<str> {
-    let names: Vec<str> = []
+fn SwiftParser.arguments(mut p: SwiftParser, parent: u64, is_call: bool, end: S) {
     p.advance()
     while p.kind() != end && !p.is_over() {
         let start = p.at
         let argument = p.entity("argument", parent)
         if p.is_word(p.at) && p.ahead(1) == .Colon {
-            names.push(p.text(p.at))
             argument.name = p.text(p.at)
             p.skip(2)
         }
@@ -510,7 +505,6 @@ fn SwiftParser.arguments(mut p: SwiftParser, parent: u64, is_call: bool, end: S)
         p.separator(start, end)
     }
     p.expect(end)
-    names
 }
 
 /// Reads a closure.
@@ -639,7 +633,7 @@ fn SwiftParser.string(mut p: SwiftParser, parent: u64) {
     while !(p.kind() is .EndQuote | .End) {
         if p.kind() == .OpenHole {
             let outer = p.enter_group()
-            let _ = p.arguments(parent, false, .CloseHole)
+            p.arguments(parent, false, .CloseHole)
             p.leave_block(outer)
         } else {
             p.trouble()
@@ -718,12 +712,12 @@ fn SwiftParser.macro_use(mut p: SwiftParser, parent: u64) {
     p.advance()
     p.name(mut e)
     if p.at_type_arguments() {
-        e.type_arguments = p.type_arguments()
+        e.types = [("type-argument", t.clone()) for t in p.type_arguments()]
     }
     let me = p.open(move e)
     if p.kind() == .OpenParen && !p.at_newline() {
         let outer = p.enter_group()
-        let _ = p.arguments(me, false, .CloseParen)
+        p.arguments(me, false, .CloseParen)
         p.leave_block(outer)
     }
     if p.kind() == .OpenBrace && p.at_closure() {

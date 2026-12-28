@@ -198,8 +198,8 @@ priv fn Reading.side(mut f: Reading, o: Operated, from: u64, to: u64, owner: u64
     if o.pieces[from].written is .Some(written) {
         let e = written.clone()
         e.inside = owner
-        let t = e.typed[0].clone()
-        e.typed = []
+        let (_, t) = e.types[0].clone()
+        e.types = []
         f.entities.push(move e)
         f.fill_type(me, t)
         return me
