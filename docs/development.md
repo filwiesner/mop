@@ -26,7 +26,8 @@ blood test
 ```
 
 To release, set the same version in `package.blood` and `main.blood`, build for each system, and attach
-the binaries to a GitHub release, each in an archive with `LICENSE` and `THIRD-PARTY.txt`. There's no CI, so this is done by hand:
+the binaries to a GitHub release, each in an archive with `LICENSE` and `THIRD-PARTY.txt`. When the
+version of Blood changes, copy its `THIRD-PARTY-NOTICES.md` into `THIRD-PARTY.txt`. There's no CI, so this is done by hand:
 
 - **Linux** builds on a Mac with `--target x86_64-unknown-linux-musl`, which gives one static binary for
   every distribution. It needs LLVM's Clang and `ld.lld` (`BLOOD_CC`), and a folder with Alpine's

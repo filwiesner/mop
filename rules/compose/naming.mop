@@ -16,18 +16,18 @@ rule compose.unit-composable-name {
   kotlin {
     bad """
       @Composable
-      fun fancyButton(text: String, onClick: () -> Unit) {}
+      fun stopRow(stop: Stop) {}
     """
 
     good """
       @Composable
-      fun FancyButton(text: String, onClick: () -> Unit) {}
+      fun StopRow(stop: Stop) {}
     """
 
     good """
       @Composable
-      fun defaultStyle(): Style {
-          return LocalStyle.current
+      fun lineColor(): Color {
+          return LocalLine.current.color
       }
     """
   }
@@ -49,14 +49,14 @@ rule compose.value-composable-name {
     bad """
       @Composable
       fun Style(): Style {
-          return LocalStyle.current
+          return LocalLine.current.color
       }
     """
 
     good """
       @Composable
-      fun defaultStyle(): Style {
-          return LocalStyle.current
+      fun lineColor(): Color {
+          return LocalLine.current.color
       }
     """
   }

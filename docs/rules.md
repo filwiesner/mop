@@ -33,7 +33,7 @@ rule compose.element-takes-modifier {
   kotlin {
     bad """
       @Composable
-      fun FancyButton(text: String) { Text(text) }
+      fun StopRow(text: String) { Text(text) }
     """
   }
 }

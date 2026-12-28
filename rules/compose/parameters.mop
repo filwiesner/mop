@@ -17,12 +17,12 @@ rule compose.null-state-default {
   kotlin {
     bad """
       @Composable
-      fun Scroller(scrollerState: ScrollerState? = null) {}
+      fun TransitMap(mapState: MapState? = null) {}
     """
 
     good """
       @Composable
-      fun Scroller(scrollerState: ScrollerState = remember { ScrollerState() }) {}
+      fun TransitMap(mapState: MapState = remember { MapState() }) {}
     """
   }
 }
@@ -45,23 +45,23 @@ rule compose.no-state-parameter {
   kotlin {
     bad """
       @Composable
-      fun Scroller(offset: MutableState<Float>) {}
+      fun TransitMap(zoom: MutableState<Float>) {}
     """
 
     bad """
       @Composable
-      fun Badge(position: State<Dp>) {}
+      fun BusMarker(progress: State<Float>) {}
     """
 
     good """
       @Composable
-      fun Badge(position: () -> Dp, onMove: (Dp) -> Unit) {}
+      fun BusMarker(progress: () -> Float, onSelect: () -> Unit) {}
     """
 
     good """
       // A state holder of its own, not Compose's `State`
       @Composable
-      fun Scroller(state: ScrollerState) {}
+      fun TransitMap(state: MapState) {}
     """
   }
 }

@@ -50,7 +50,7 @@ test "Kotlin that rules leave alone" {
             ("compose.one-layout", """
             @Composable
             context(scope: ColumnScope)
-            fun InnerContent() {
+            fun NextStop() {
                 WeightedText("Title", scope)
                 WeightedText("Subtitle", scope)
             }
@@ -359,7 +359,7 @@ test "Kotlin that rules report" {
             ("compose.one-layout", """
             @Composable
             context(scope: ColumnScope)
-            fun InnerContent() {
+            fun NextStop() {
                 Text("Title")
                 Text("Subtitle")
             }

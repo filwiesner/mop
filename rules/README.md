@@ -17,5 +17,17 @@ move a condition there once a second rule needs it.
 2. Give each rule a `bad` example with the mistake that prompted it, and a `good` one that shows what to write
    instead. Special cases go into `engine/rules_tests.blood`. Nothing here should need knowledge of one library.
    Make up the code and its names: these files are public, and the project it came from may not be.
+   Write the reason and examples yourself too. Link to guidance with `source` instead of copying from it.
 3. Run `mop test rules`, and `mop check PATH_TO_A_PROJECT --rules rules` to see what it finds in real code.
 4. Open a pull request. The examples are the quickest way to review one.
+
+## Thanks
+
+Many of these rules follow guidance that others worked out first, and link to it:
+
+- [Android's Compose guidelines](https://android.googlesource.com/platform/frameworks/support/+/androidx-main/compose/docs/)
+  and documentation
+- [Slack's Compose lints](https://slackhq.github.io/compose-lints/)
+- [Compose Rules](https://mrmans0n.github.io/compose-rules/)
+- [JetBrains' Kotlin inspections](https://github.com/JetBrains/intellij-community)
+- [SwiftUI Agent Skill](https://github.com/twostraws/SwiftUI-Agent-Skill) and Apple's documentation
