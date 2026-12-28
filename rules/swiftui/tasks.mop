@@ -19,7 +19,7 @@ private matcher view-task(Work) {
   }
 }
 
-rule swiftui.no-cancel-as-error {
+rule swiftui.strict.no-cancel-as-error {
   filed 2026-12-28
   optional
   reason "SwiftUI cancels this when the view goes away or its `id` changes, and the code in it then throws. Nothing went wrong, but people can see an error, for example when they come back."
@@ -69,7 +69,7 @@ rule swiftui.no-cancel-as-error {
   }
 }
 
-rule swiftui.task-over-on-appear {
+rule swiftui.strict.task-over-on-appear {
   filed 2026-12-28
   optional
   reason "`.task` cancels its work when the view goes away. A `Task` started in `onAppear` keeps going, and starts once more each time the view comes back. Keep `onAppear` for work that has to finish."

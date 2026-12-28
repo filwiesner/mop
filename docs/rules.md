@@ -429,6 +429,8 @@ matcher team.outside-callbacks(Outer, Call) {
 - Matchers only need a `reason`, saying what they find.
 - `optional` keeps a rule off until a project turns it on with `use`. A shared rule should be on only when it needs
   nothing but the language and its UI toolkit, and either prevents a real problem or follows advice most people accept.
+  Put the group into the name of an optional one, so that projects can turn on all of it: `kotlin.style.…` when the code
+  does the same either way, `kotlin.strict.…` when it can cause problems but is sometimes fine.
 - `needs app` keeps a rule out of projects whose config says `library`.
 - `needs kotlin "2.4"` keeps a rule out of projects that use an older version. It knows `kotlin`, `swift`
   and `ios`, which is the oldest iOS the app supports.

@@ -50,12 +50,17 @@ kotlin 2.3
 ios 16
 ```
 
-Some rules are off until a project asks for them, because they need a certain library or are a matter of taste.
-`mop list` shows which. Turn them on in the config, one by one or by the first part of their names:
+Some rules are off until a project asks for them. `mop list` shows which. Most are in one of two groups:
+
+- `style` is a matter of taste. The code does the same either way.
+- `strict` finds what can cause problems, but is sometimes fine or a lot of work to change.
+
+Turn them on in the config, one by one or by the first part of their names:
 
 ```
 use kotlin.style.to-for-pairs
 use compose.style
+use swiftui.strict
 use compose.one-layout as info
 ```
 

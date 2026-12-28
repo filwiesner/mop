@@ -75,7 +75,7 @@ rule swiftui.no-conditional-modifier {
   }
 }
 
-rule swiftui.no-index-as-id {
+rule swiftui.strict.no-index-as-id {
   filed 2026-12-28
   optional
   reason "After removing or moving an item, the others get another one's index, and with it another one's state, focus and animation. For items that never change, the index is fine."

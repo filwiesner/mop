@@ -85,7 +85,7 @@ rule swiftui.own-with-state {
   }
 }
 
-rule swiftui.observable {
+rule swiftui.strict.observable {
   filed 2026-12-28
   optional
   reason "With `ObservableObject`, a view updates whenever anything in the object changes. With `@Observable`, it updates only for what it reads, and `@Published` isn't needed."

@@ -52,11 +52,10 @@ Otherwise ask all of this in one message, with what you'd suggest, and wait for 
    - `swift.style`, a matter of taste: `if let user` instead of `if let user = user`.
    - `swiftui.style`, a matter of taste: `foregroundStyle` instead of the deprecated `foregroundColor`. Older projects
      can have hundreds of those.
-   - `swift.no-empty-catch`: a `catch` does something with the error, or a comment says why not.
-   - `swiftui.observable`: `@Observable` instead of `ObservableObject`, from iOS 17 on.
-   - `swiftui.no-index-as-id`: lists use the ids of their items, not their positions.
-   - `swiftui.task-over-on-appear`: `.task` instead of a `Task` in `onAppear`, so that it's cancelled with the view.
-   - `swiftui.no-cancel-as-error`: people don't see an error when SwiftUI cancels a task.
+   - `swift.strict`: a `catch` has to do something with the error, or say in a comment why not.
+   - `swiftui.strict`, for real problems that a project may have accepted: lists use the ids of their items instead of
+     their positions, `.task` instead of a `Task` in `onAppear`, `@Observable` instead of `ObservableObject` from iOS 17
+     on, and no error for a task that SwiftUI cancelled.
 5. **Should `mop` stop commits** that add errors or warnings? It's a Git hook that only looks at changed code.
 
 ## 3. Install the program and the skill

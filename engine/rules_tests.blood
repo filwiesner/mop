@@ -433,7 +433,7 @@ test "Swift that rules leave alone" {
             ("swiftui.style.foreground", "func title() -> Text { Text(name).foregroundColor(.red) }")
             ("swiftui.style.foreground", "var title: Text { Text(name).foregroundColor(.red) }")
             ("swiftui.clip-shape", "let photo = Image(name).cornerRadius(8, corners: .top)")
-            ("swift.no-empty-catch", "func a() { do { try save() } catch is CancellationError { } catch { show(error) } }")
+            ("swift.strict.no-empty-catch", "func a() { do { try save() } catch is CancellationError { } catch { show(error) } }")
             ("swiftui.label-icon-button", "let close = Button(action: close) { Image(systemName: \"xmark\") }")
             ("swift.no-self-in-own-subscription", """
             final class UserListModel {

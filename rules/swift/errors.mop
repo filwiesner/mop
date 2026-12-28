@@ -1,6 +1,6 @@
 # Errors.
 
-rule swift.no-empty-catch {
+rule swift.strict.no-empty-catch {
   filed 2026-12-28
   optional
   reason "When this fails, nobody finds out. Handle the error or log it. When it really doesn't matter, say why in a comment."
