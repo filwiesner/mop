@@ -81,7 +81,7 @@ You don't have to write these yourself: show your agent some code you don't like
 
 ## Documentation
 
-- [Installing by hand](docs/install-by-hand.md): downloads for macOS, Linux and Windows
+- [Installing by hand](docs/install-by-hand.md): commands for macOS, Linux and Windows
 - [Using mop in a project](docs/projects.md): choosing rules, checking only new code, ignoring findings, and what
   `mop` can't see
 - [Setting up agents](docs/agents.md): `AGENTS.md` and the Git hook

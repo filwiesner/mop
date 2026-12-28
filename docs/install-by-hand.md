@@ -2,21 +2,71 @@
 
 An agent can do all of this for you: paste [these lines](install.md) to it.
 
-On a Mac with Apple silicon and macOS 15 or newer:
+## macOS
+
+You need a Mac with Apple silicon and macOS 15 or newer.
 
 ```sh
 mkdir -p ~/.local/bin
 curl -fsSL https://github.com/filwiesner/mop/releases/latest/download/mop-macos-arm64.tar.gz | tar xz -C ~/.local/bin mop
 ```
 
-`~/.local/bin` has to be on your `PATH`; any other folder that is works too. For Linux and Windows, get
-`mop-linux-x86_64.tar.gz` or `mop-windows-x86_64.zip` from the
-[latest release](https://github.com/filwiesner/mop/releases/latest). Both need a processor with AVX2.
+`~/.local/bin` has to be on your `PATH`. Any other folder that is works too.
 
-Then choose rules for your project, and check it:
+## Linux
+
+You need an x86-64 processor with AVX2. The same file works on every distribution.
+
+```sh
+mkdir -p ~/.local/bin
+curl -fsSL https://github.com/filwiesner/mop/releases/latest/download/mop-linux-x86_64.tar.gz | tar xz -C ~/.local/bin mop
+```
+
+`~/.local/bin` has to be on your `PATH`. Any other folder that is works too.
+
+## Windows
+
+You need an x86-64 processor with AVX2. In PowerShell:
+
+```powershell
+$dir = "$env:LOCALAPPDATA\Programs\mop"
+New-Item -ItemType Directory -Force $dir
+curl.exe -fsSL -o "$dir\mop.zip" https://github.com/filwiesner/mop/releases/latest/download/mop-windows-x86_64.zip
+Expand-Archive -Force "$dir\mop.zip" $dir
+Remove-Item "$dir\mop.zip"
+```
+
+Then add that folder to your `PATH`, and open a new terminal:
+
+```powershell
+$path = [Environment]::GetEnvironmentVariable("Path", "User")
+[Environment]::SetEnvironmentVariable("Path", "$path;$env:LOCALAPPDATA\Programs\mop", "User")
+```
+
+If Windows says that `VCRUNTIME140.dll` is missing, install Microsoft's Visual C++ Redistributable:
+
+```powershell
+winget install Microsoft.VCRedist.2015+.x64
+```
+
+## Set up a project
+
+Run `mop version` to see if it works. Then choose rules for your project, in its root. On macOS and Linux:
 
 ```sh
 mkdir -p .mop && echo 'rules https://github.com/filwiesner/mop.git' > .mop/config
+```
+
+In PowerShell:
+
+```powershell
+New-Item -ItemType Directory -Force .mop
+Set-Content -Encoding ascii .mop\config 'rules https://github.com/filwiesner/mop.git'
+```
+
+And check it:
+
+```sh
 mop check .
 ```
 
