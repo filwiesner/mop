@@ -1,0 +1,599 @@
+/// mop. The circles people draw around bad code pile up, and become the tool that draws them.
+namespace bloodshot.mop
+
+priv const WORD_FACE: u8 = 20u8
+priv const CODE_FACE: u8 = 21u8
+priv const WORD_FONT: str = "assets/fonts/mop/young-serif-400.ttf"
+priv const CODE_FONT: str = "assets/fonts/mop/ibm-plex-mono-500.ttf"
+
+pub struct Film {
+    pub words: bloodshot.FaceTable
+    pub code: bloodshot.FaceTable
+    pub captions: Vec<Caption>
+    pub name: Vec<ui.canvas.Pt>
+    pub dash: Vec<ui.canvas.Pt>
+}
+
+// ── The page of code in shots 1 to 3 ───────────────────────────────────────────────────────────
+
+priv const PAGE_X: f32 = 612.0
+priv const PITCH: f32 = 25.0
+/// The lines that are wrong, all in the same way.
+pub const WRONG: [u64; 3] = [11, 16, 21]
+pub const CIRCLED: [f32; 3] = [REVIEW + 0.5, REVIEW + 1.5, REVIEW + 2.5]
+
+/// How many lines have been written by `t`. Five a second, so that the wrong ones are on the beat.
+priv fn written(t: f32) -> f32 {
+    let quick = std.num.max<f32>((std.num.min<f32>(t, REVIEW) - 1.0) * 5.0 + 1.0, 0.0)
+    quick + eout(win(t, REVIEW, 1.4)) * 1.1 + std.num.max<f32>(t - REVIEW, 0.0) * 0.06
+}
+
+/// The page fills from the top and scrolls slower than it is written: more than three lines a second
+/// past the same spot would count as flashing.
+priv fn line_y(k: u64, t: f32) -> f32 {
+    let scrolled = std.num.max<f32>(std.num.min<f32>(t, REVIEW) - 1.0, 0.0) * 1.65 + written(t) - written(std.num.min<f32>(t, REVIEW))
+    40.0 + (k.to_f32() - scrolled) * PITCH
+}
+
+priv fn wrong_ix(k: u64) -> Option<u64> {
+    for i in 0..3u64 { if WRONG[i] == k { return .Some(i) } }
+    .None
+}
+
+/// A squirming red line that lies still and turns green as `right` goes to 1.
+priv fn worm(mut p: Pen, x: f32, y: f32, len: f32, w: f32, right: f32, t: f32) {
+    let pts: [ui.canvas.Pt; 13] = [pt(0.0, 0.0); 13]
+    let calm = 1.0 - right
+    let pull = 1.0 - 0.07 * calm * (0.5 + 0.5 * std.f32.sin(t * 6.0))
+    for k in 0..13u64 {
+        let q = k.to_f32() / 12.0
+        let amp = w * 0.62 * calm * (0.35 + 0.65 * std.f32.sin(q * 3.14))
+        pts[k] = pt(x + len * q * pull, y + amp * std.f32.sin(q * 11.0 - t * 7.5))
+    }
+    // Green spreads along it, so there is never a colour in between.
+    if right < 1.0 { p.soft(pts, w, RED) }
+    if right > 0.0 { p.trail(soften(pts, 4), right, w + (if right < 1.0 { 0.6 } else { 0.0 }), LEAF) }
+}
+
+priv fn page(mut p: Pen, t: f32) {
+    if t > REMEMBER + 1.0 { return }
+    let n = written(t)
+    let last = std.f32.floor(n).to_u64()
+    let first = if last > 24 { last - 24 } else { 0 }
+    for k in first..last + 1 {
+        let y = line_y(k, t)
+        let gone = ein(win(t, REMEMBER + 0.02 * (last - k).to_f32(), 0.4))
+        let u = ui.clamp01((n - k.to_f32()) * 1.15) * (1.0 - gone)
+        if u <= 0.0 || y < -12.0 { continue }
+        let block = k % 5
+        let indent = if block == 0 { 0.0 } else if block == 1 || block == 4 { 24.0 } else { 48.0 }
+        if wrong_ix(k) is .Some(i) {
+            let right = eio(win(t, CIRCLED[i] + 0.75, 0.45))
+            worm(mut p, PAGE_X + 48.0, y, 158.0 * u, 12.0, right, t)
+            continue
+        }
+        let a = 46.0 + 70.0 * rnd(k, 1)
+        let b = 40.0 + 120.0 * rnd(k, 2)
+        let two = rnd(k, 3) > 0.3
+        let total = if two { a + 20.0 + b } else { a }
+        let shown = total * u
+        let x = PAGE_X + indent
+        p.line(pt(x, y), pt(x + std.num.min<f32>(a, shown), y), 12.0, LEAF)
+        if two && shown > a + 20.0 { p.line(pt(x + a + 20.0, y), pt(x + shown, y), 12.0, LEAF) }
+    }
+}
+
+// ── The circles, and what becomes of them ──────────────────────────────────────────────────────
+
+/// A circle drawn by hand around (`x`, `y`), a bit more than once around.
+pub fn circle(x: f32, y: f32, rx: f32, ry: f32, seed: u64) -> [ui.canvas.Pt; 13] {
+    let out: [ui.canvas.Pt; 13] = [pt(0.0, 0.0); 13]
+    for k in 0..KNOTS {
+        let q = k.to_f32() / 12.0
+        let a = 3.6 + q * 7.1
+        let grow = 1.0 + 0.10 * q + 0.07 * (rnd(k, seed) - 0.5)
+        out[k] = pt(x + std.f32.cos(a) * rx * grow, y + std.f32.sin(a) * ry * grow)
+    }
+    out
+}
+
+priv fn review_circle(i: u64, t: f32) -> [ui.canvas.Pt; 13] {
+    circle(PAGE_X + 48.0 + 79.0, line_y(WRONG[i], std.num.min<f32>(t, REMEMBER + 0.3)), 112.0, 27.0, 11 + i)
+}
+
+priv fn circles(mut p: Pen, t: f32) {
+    if t < REVIEW || t > REMEMBER + 0.3 { return }
+    for i in 0..3u64 {
+        let u = win(t, CIRCLED[i], 0.75 - 0.12 * i.to_f32())
+        p.trail(soften(review_circle(i, t), 5), eio(u), 4.0, INK)
+    }
+}
+
+/// The circles fall together and tangle, and then they're the lines of a drawing.
+priv fn tangle(mut p: Pen, b: Body, t: f32) {
+    b.draw_handle(mut p)
+    b.draw_fill(mut p, eback(win(t, REMEMBER + 1.6, 0.35)))
+    let strands = b.strands()
+    for i in 0..6u64 {
+        // The first circle goes over the top, the second becomes the hem, and the third the strands.
+        let g = std.num.min<u64>(i, 2)
+        let n: u64 = if i < 2 { 72 } else { 20 }
+        let ring = soften(review_circle(g, t), 5)
+        let knot = soften(circle(b.x + 40.0 * (g.to_f32() - 1.0), b.y - 105.0, 76.0, 58.0, 20 + g), 5)
+        let to = if i == 0 { resample(b.over(), n) } else if i == 1 { resample(b.hem(), n) } else { resample(strands[i - 2], n) }
+        let u = eio(win(t, REMEMBER + 0.3 + 0.20 * (2 - g).to_f32(), 1.15))
+        let spin = 0.9 * (g.to_f32() - 1.0) * arc(u)
+        let pts: Vec<ui.canvas.Pt> = []
+        for k in 0..n {
+            let q = k.to_f32() / (n - 1).to_f32()
+            if i >= 2 { q = ((i - 2).to_f32() + q) / 4.0 }
+            let from = along(ring, q)
+            let m = along(knot, q)
+            let mx = m.x - b.x
+            let my = m.y - (b.y - 105.0)
+            let mid = pt(b.x + mx * std.f32.cos(spin) - my * std.f32.sin(spin), b.y - 105.0 + mx * std.f32.sin(spin) + my * std.f32.cos(spin))
+            let k1 = (1.0 - u) * (1.0 - u)
+            let k2 = 2.0 * u * (1.0 - u)
+            pts.push(pt(from.x * k1 + mid.x * k2 + to[k].x * u * u, from.y * k1 + mid.y * k2 + to[k].y * u * u))
+        }
+        p.soft(pts, mixf(4.0, (if i < 2 { 6.0 } else { 3.4 }) * b.s, u), if i < 2 { INK } else { bloodshot.mix_color(INK, b.strand_ink(), ui.clamp01(u * 1.5 - 0.5)) })
+    }
+    b.draw_eyes(mut p)
+}
+
+// ── Where the mop is ───────────────────────────────────────────────────────────────────────────
+
+pub const NAME_FROM: f32 = NAME + 0.5
+pub const NAME_TAKES: f32 = 3.0
+pub const SWEEP: f32 = FAST + 1.5
+
+priv fn name_u(t: f32) -> f32 {
+    let u = win(t, NAME_FROM, NAME_TAKES)
+    u + 0.045 * std.f32.sin(u * 6.2832 * 3.0) * u * (1.0 - u) * 2.0
+}
+
+@derive(Copy)
+priv struct Spot { x: f32, y: f32, s: f32 }
+
+priv fn Spot.to(a: Spot, x: f32, y: f32, s: f32, u: f32) -> Spot {
+    Spot { x: mixf(a.x, x, u), y: mixf(a.y, y, u), s: mixf(a.s, s, u) }
+}
+
+priv fn spot(r: Film, t: f32) -> Spot {
+    let a = Spot { x: 710.0, y: 408.0, s: 1.6 }
+    let hop = win(t, RULE - 0.15, 0.8)
+    a = a.to(158.0, 410.0, 1.0, eio(hop))
+    a.y = a.y - 46.0 * arc(hop)
+    a = a.to(836.0, 410.0, 1.0, eio(win(t, FIX + 1.5, 1.2)))
+    a = a.to(GATE_X, GATE_Y, SMALL, eio(win(t, SEARCH - 0.1, 0.8)))
+    // The camera leaves the maze behind, but not the mop.
+    a = a.to(903.0, 424.0, 0.8, eio(win(t, FAST, 1.4)))
+    if t > SWEEP && t < SWEEP + DASH {
+        // It's off, through every maze there is.
+        let q = along(r.dash, (t - SWEEP) / DASH)
+        a = Spot { x: q.x, y: q.y + 17.0, s: 0.32 }
+    } else if t >= SWEEP + DASH {
+        // It comes out at the top, and drops down to where it was.
+        let fall = win(t, SWEEP + DASH, 0.5)
+        a.y = mixf(96.0, 424.0, fall * fall)
+        a.s = mixf(0.4, 0.8, eout(fall))
+    }
+    a = a.to(752.0, 350.0, 1.4, eio(win(t, WHO - 0.1, 0.9)))
+    if t > NAME {
+        let tip = along(r.name, name_u(t))
+        let up = win(t, NAME, 0.55)
+        a = a.to(tip.x, tip.y + 10.0, 0.5, eio(up))
+        a.y = a.y - 30.0 * arc(up)
+        let sit = win(t, NAME_FROM + NAME_TAKES + 0.05, 0.55)
+        a = a.to(751.0, 290.0, 0.62, eio(sit))
+        a.y = a.y - 44.0 * arc(sit)
+    }
+    a
+}
+
+pub const BLINKS: [f32; 14] = [REMEMBER + 2.5, REMEMBER + 2.8, RULE + 2.2, APPROVE + 1.5, MATCH + 3.0, WHY + 2.9, FIX + 2.7, COMPOSE + 3.7, SWIFT + 5.6, SEARCH + 2.0, FAST - 0.1, WHO - 1.0, WHO - 0.7, NAME + 5.1]
+
+priv fn body(r: Film, t: f32) -> Body {
+    let now = spot(r, t)
+    let before = spot(r, std.num.max<f32>(t - 0.09, 0.0))
+    let after_stop = spot(r, std.num.max<f32>(t - 0.24, 0.0))
+    let drag = ((now.x - before.x) * 0.55 + (before.x - after_stop.x) * 0.28) / now.s
+    // Nothing trails behind when it turns this often.
+    if t > SWEEP && t < SWEEP + DASH + 0.9 { drag = 0.0 }
+    drag = drag * mixf(0.42, 1.0, win(now.s, 0.4, 0.5))
+    drag = 46.0 * drag / (46.0 + drag.abs())
+    let lid: f32 = 1.0 - ui.clamp01(win(t, REMEMBER + 2.05, 0.22))
+    for at in BLINKS { lid = std.num.max<f32>(lid, arc(win(t, at, 0.17))) }
+    // It narrows its eyes once every line is true.
+    lid = std.num.max<f32>(lid, 0.42 * win(t, MATCH + 3.7, 0.15) * (1.0 - win(t, WHY + 0.4, 0.3)))
+    let look = pt(0.0, 0.0)
+    look = mixp(look, pt(-0.9, 0.0), win(t, REMEMBER + 2.6, 0.15) * (1.0 - win(t, RULE - 0.4, 0.15)))
+    look = mixp(look, pt(1.0, -0.3), win(t, RULE + 0.4, 0.15))
+    look = mixp(look, pt(0.8, -0.9), win(t, MATCH + 0.4, 0.15))
+    look = mixp(look, pt(1.0, 0.1), win(t, WHY + 0.5, 0.15))
+    look = mixp(look, pt(1.0, 0.9), win(t, WHY + 1.4, 0.12) * (1.0 - win(t, WHY + 2.6, 0.15)))
+    look = mixp(look, pt(1.0, -0.7), win(t, FIX + 0.2, 0.15))
+    look = mixp(look, pt(1.0, 0.7), win(t, FIX + 1.3, 0.15))
+    look = mixp(look, pt(-1.0, -0.2), win(t, COMPOSE + 0.2, 0.15))
+    look = mixp(look, pt(-1.0, -0.8), win(t, SPOTTED - 0.9, 0.15))
+    look = mixp(look, pt(-1.0, -0.1), win(t, SWAP + 0.6, 0.15))
+    look = mixp(look, pt(-1.0, 0.7), win(t, LOST[0] + 0.2, 0.12) * (1.0 - win(t, SEEN - 0.9, 0.12)))
+    look = mixp(look, pt(-1.0, -0.7), win(t, SEEN - 0.8, 0.15))
+    look = mixp(look, pt(-1.0, 0.0), win(t, FLOWS, 0.15))
+    if t > SEARCH + 0.4 && t < FAST {
+        // It follows the pencil, and then it has seen enough.
+        let tip = pencil_tip(t)
+        let far = std.num.max<f32>(ui.canvas.Pt.dist(tip, pt(GATE_X, GATE_Y - 34.0)), 1.0)
+        look = mixp(pt((tip.x - GATE_X) / far, (tip.y - GATE_Y + 34.0) / far * 1.6), pt(0.0, 0.0), win(t, FAST - 0.6, 0.12))
+        lid = std.num.max<f32>(lid, 0.5 * win(t, SEARCH + 2.5, 0.3) * (1.0 - win(t, FAST - 0.1, 0.1)))
+    }
+    if t >= FAST { look = pt(-1.0, 0.0) }
+    look = mixp(look, pt(0.0, 0.0), win(t, SWEEP + DASH, 0.1))
+    let hop1 = win(t, RULE + 0.6, 0.35)
+    let land = win(t, REMEMBER + 1.75, 0.5)
+    let done = win(t, NAME_FROM + NAME_TAKES + 0.55, 0.4)
+    let squash = 0.5 * arc(hop1) + 0.45 * arc(land) + 0.7 * arc(done) + 0.9 * arc(win(t, SWEEP - 0.3, 0.34)) + 0.6 * arc(win(t, SWEEP + DASH + 0.48, 0.35))
+    // It bobs to what it hums.
+    for at in SUNG { squash = squash + 0.17 * arc(win(t, at - 0.03, 0.24)) }
+    Body {
+        x: now.x, y: now.y, s: now.s, drag, squash, run: ui.clamp01(ui.canvas.Pt.dist(pt(now.x, now.y), pt(before.x, before.y)) / now.s / 24.0) * (1.0 - win(t, FAST, 0.05) * (1.0 - win(t, WHO - 0.2, 0.1)))
+        look_x: look.x, look_y: look.y
+        eyes: win(t, REMEMBER + 2.0, 0.05), lid
+        handle: eback(win(t, REMEMBER + 1.7, 0.4)), t: drawing(t) / REDRAWS
+    }
+}
+
+// ── The rule and the code it finds, shots 5 to 8 ───────────────────────────────────────────────
+
+priv const TEXT_X: f32 = 330.0
+priv const CODE_PT: f32 = 27.0
+priv const CODE_Y: [f32; 3] = [50.0, 106.0, 162.0]
+priv const RULE_PT: f32 = 26.0
+pub const LINES: [str; 3] = ["Fun is \"suspend\"", "Fun contains call Block", "Block calls \"runBlocking\""]
+pub const TRUE_AT: [f32; 3] = [MATCH + 1.5, MATCH + 2.5, MATCH + 3.5]
+priv const TYPED: f32 = RULE + 0.5
+pub const PER_CHAR: f32 = 0.035
+
+priv fn rule_y(i: u64, t: f32) -> f32 { 176.0 + i.to_f32() * 45.0 + 102.0 * eio(win(t, MATCH, 0.8)) }
+
+pub fn typed_from(i: u64) -> f32 {
+    let at = TYPED
+    for k in 0..i { at = at + LINES[k].len().to_f32() * PER_CHAR + 0.14 }
+    at
+}
+
+
+/// The agent's cursor, there from `from` to `to`. It blinks from `idle` on.
+pub fn caret(mut v: ui.View<bloodshot.PreviewMsg>, key: str, x: f32, y: f32, size: f32, idle: f32, from: f32, to: f32, t: f32) {
+    let beat = (t - idle) * 1.7 - std.f32.floor((t - idle) * 1.7)
+    let blink = if t < idle { 1.0 } else { ui.clamp01((0.62 - beat) * 4.5) + ui.clamp01((beat - 0.78) * 4.5) }
+    let a = ui.clamp01(blink) * win(t, from, 0.12) * (1.0 - win(t, to - 0.12, 0.12))
+    if a > 0.02 { let _ = bloodshot.draw_panel_spec(mut v, key, ui.Rect.new(x + 1.0, y + size * 0.10, 4.0, size * 1.06), bloodshot.PanelSpec { fill: bloodshot.with_alpha(INK, a) }) }
+}
+
+priv fn rule(r: Film, mut stage: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>, t: f32) {
+    if t < TYPED - 0.3 || t > WHY + 0.4 { return }
+    let out = 1.0 - win(t, WHY - 0.1, 0.25)
+    let cw = r.code.advance("m", RULE_PT)
+    for i in 0..3u64 {
+        let line = LINES[i]
+        let n = std.num.max<f32>((t - typed_from(i)) / PER_CHAR, 0.0).to_u64()
+        let shown = std.num.min<u64>(n, line.len())
+        // Lines wait in a lighter ink until the mop finds what they are about.
+        let wait = win(t, MATCH, 0.5) * (1.0 - win(t, TRUE_AT[i], 0.25))
+        let y = rule_y(i, t)
+        if shown > 0 { colored(r.code, mut stage, mut v, "rule$i", line, shown, t - typed_from(i), TEXT_X, y, RULE_PT, 0.15 * wait, out) }
+        let next = if i < 2 { typed_from(i + 1) } else { APPROVE + 0.2 }
+        let from = typed_from(i) - (if i == 0 { 0.3 } else { 0.07 })
+        if t >= from && t < next { caret(mut v, "caret$i", TEXT_X + shown.to_f32() * cw, y, RULE_PT, typed_from(i) + line.len().to_f32() * PER_CHAR, from, next, t) }
+    }
+}
+
+/// The strand for line `i` of the rule: past the line itself, up the margin, and around its part of the code.
+priv fn reach(r: Film, b: Body, i: u64, t: f32) -> Vec<ui.canvas.Pt> {
+    let cw = r.code.advance("m", CODE_PT)
+    let mid = CODE_PT * 0.66
+    let (x, y, rx, ry): (f32, f32, f32, f32) = if i == 0 {
+        (TEXT_X + 3.5 * cw, CODE_Y[0] + mid, 3.5 * cw + 11.0, 21.0)
+    } else if i == 1 {
+        (TEXT_X + 17.5 * cw, CODE_Y[1] + mid, 13.5 * cw + 32.0, 30.0)
+    } else {
+        (TEXT_X + 9.5 * cw, CODE_Y[1] + mid, 5.5 * cw + 12.0, 20.5)
+    }
+    let knot = knot_at(i, t)
+    let lane = knot.x
+    let pts: Vec<ui.canvas.Pt> = [pt(b.x + 20.0, b.y - 70.0), pt(b.x + 80.0, knot.y + 5.0), knot, pt(lane - 2.0, knot.y - 34.0)]
+    if i == 0 {
+        pts.push(pt(lane, 200.0))
+        pts.push(pt(lane + 4.0, 130.0))
+    } else {
+        pts.push(pt(lane, 214.0))
+        pts.push(pt(lane + 1.0, y + 62.0))
+        pts.push(pt(lane + 9.0, y + 34.0))
+        pts.push(pt(lane + 32.0, y + 15.0))
+    }
+    // The loop keeps to the outside of the letters, so it's squarer than an ellipse.
+    for k in 0..25u64 {
+        let a = 2.95 + k.to_f32() / 24.0 * 6.55
+        let grow = 1.0 + 0.045 * (rnd(k / 3, 40 + i) - 0.5)
+        pts.push(pt(x + square(std.f32.cos(a), 0.55) * rx * grow, y + square(std.f32.sin(a), 0.8) * ry * grow))
+    }
+    through(pts, 5)
+}
+
+pub fn square(v: f32, by: f32) -> f32 { if v < 0.0 { -std.f32.pow(-v, by) } else { std.f32.pow(v, by) } }
+
+/// Where strand `i` passes the line of the rule it belongs to.
+priv fn knot_at(i: u64, t: f32) -> ui.canvas.Pt { pt(288.0 + i.to_f32() * 11.0, rule_y(i, t) + RULE_PT * 0.66) }
+
+priv fn strands(r: Film, mut p: Pen, b: Body, t: f32) {
+    if t < MATCH || t > FIX + 2.3 { return }
+    for i in 0..3u64 {
+        let u = eio(win(t, TRUE_AT[i] - 0.75, 0.85)) * (1.0 - eio(win(t, FIX + 0.5 + 0.08 * (2 - i).to_f32(), 0.55)))
+        let ink = if i == 1 { MOSS } else { INK }
+        p.trail(reach(r, b, i, t), u, 5.0, ink)
+        let tied = eback(win(t, TRUE_AT[i] - 0.45, 0.3)) * (1.0 - win(t, WHY - 0.1, 0.25))
+        p.dot(knot_at(i, t), 6.5 * tied, ink)
+    }
+}
+
+priv fn code(r: Film, mut stage: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>, t: f32) {
+    if t < MATCH || t > COMPOSE + 0.3 { return }
+    let cw = r.code.advance("m", CODE_PT)
+    let show = win(t, MATCH + 0.35, 0.3) * (1.0 - win(t, COMPOSE - 0.25, 0.25))
+    let lift = 10.0 * (1.0 - eout(win(t, MATCH + 0.35, 0.5)))
+    let ink = bloodshot.with_alpha(INK, show)
+    let red = bloodshot.with_alpha(RED, show)
+    // Every part being true makes the wrong one nervous.
+    let nerves = win(t, MATCH + 3.6, 0.2) * (1.0 - win(t, WHY + 0.2, 0.4)) * 1.3
+    let shake = nerves * std.f32.sin(t * 41.0)
+    colored(r.code, mut stage, mut v, "code0", "suspend fun refresh() {", 99, 9.0, TEXT_X, CODE_Y[0] + lift, CODE_PT, 0.0, show)
+    r.code.draw_text(mut v, mut stage, "code2", "}", TEXT_X, CODE_Y[2] + lift, CODE_PT, ink, 0.0, 0u64)
+    let y = CODE_Y[1] + lift
+    let open = "runBlocking { "
+    let cut = ((t - FIX - 0.45) / 0.042).to_i64()
+    let left = std.num.clamp<i64>(14 - std.num.max<i64>(cut, 0), 0, 14).to_u64()
+    let x = TEXT_X + 4.0 * cw
+    if left > 0 { r.code.draw_text(mut v, mut stage, "open", open[0..std.num.min<u64>(left, 13)], x + shake, y, CODE_PT, bloodshot.with_alpha(red, show * (1.0 - win(t, FIX + 0.45 + 12.0 * 0.042, 0.05))), 0.0, 0u64) }
+    r.code.draw_text(mut v, mut stage, "body", "api.stops()", x + left.to_f32() * cw + (if left > 0 && left < 14 { 1.5 } else { 0.0 }), y, CODE_PT, ink, 0.0, 0u64)
+    let end_left = std.num.clamp<i64>(2 - std.num.max<i64>(cut - 15, 0), 0, 2)
+    if end_left > 0 { r.code.draw_text(mut v, mut stage, "end", "}", x + (left.to_f32() + 12.0) * cw + shake, y, CODE_PT, bloodshot.with_alpha(red, show * (1.0 - win(t, FIX + 0.45 + 15.0 * 0.042, 0.042))), 0.0, 0u64) }
+    if t > FIX && t < COMPOSE - 0.3 {
+        // One cursor takes `runBlocking {` away, and the next one the brace at the end.
+        let turn = FIX + 0.45 + 14.0 * 0.042
+        let idle = FIX + 0.45 + 18.0 * 0.042
+        if t < turn + 0.12 { caret(mut v, "caret-a", x + left.to_f32() * cw - 3.0, y, CODE_PT, idle, FIX, turn + 0.12, t) }
+        if t >= turn { caret(mut v, "caret-b", x + (11.0 + end_left.to_f32()) * cw, y, CODE_PT, idle, turn, COMPOSE - 0.3, t) }
+    }
+}
+
+pub const DRIPS: [f32; 3] = [WHY + 0.3, WHY + 1.3, WHY + 2.3]
+
+/// Red drips from the wrong code and makes a puddle, until the mop comes by.
+priv fn drips(r: Film, mut p: Pen, b: Body, t: f32) {
+    if t < WHY || t > COMPOSE { return }
+    let cw = r.code.advance("m", CODE_PT)
+    let x = TEXT_X + 30.5 * cw
+    let top = CODE_Y[1] + 40.0
+    let floor: f32 = 405.0
+    let wet: f32 = 0.0
+    for at in DRIPS {
+        let grow = win(t, at, 0.7)
+        let fall = win(t, at + 0.7, 0.5)
+        if grow > 0.0 && fall < 1.0 {
+            let y = mixf(top, floor, fall * fall)
+            let tail = 9.0 * eio(grow) + 26.0 * fall
+            p.line(pt(x, std.num.max<f32>(y - tail, top - 4.0)), pt(x, y), 3.6 * eout(grow), RED)
+            p.dot(pt(x, y + 1.0), 5.8 * eout(grow), RED)
+        }
+        wet = wet + eback(win(t, at + 1.2, 0.35))
+    }
+    // It leaves the floor wet for a moment.
+    let dry = 1.0 - win(t, FIX + 2.3, 0.6)
+    if t > FIX + 1.55 && dry > 0.0 { p.line(pt(mixf(150.0, b.x - 1.0, 1.0 - dry), floor + 5.0), pt(b.x, floor + 5.0), 9.0, WHITE) }
+    if wet <= 0.0 { return }
+    let half = 16.0 + 13.0 * wet
+    let from = x - half
+    let to = x + half
+    // The mop takes it away from the left as it slides over it.
+    from = std.num.max<f32>(from, b.x + 30.0 - 200.0 * (1.0 - win(t, FIX + 1.45, 0.1)))
+    if to > from {
+        p.line(pt(from, floor + 5.0), pt(to, floor + 5.0), 7.0 * ui.clamp01(wet), RED)
+        if to - 11.0 > from + 14.0 { p.line(pt(from + 14.0, floor + 4.0), pt(to - 11.0, floor + 4.0), 12.0 * ui.clamp01(wet), RED) }
+    }
+}
+
+priv fn reason(r: Film, mut stage: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>, t: f32) {
+    let from = WHY + 0.3
+    let to = FIX - 0.05
+    rise(r.words, mut stage, mut v, "why1", "A suspend function", TEXT_X, 292.0, 32.0, INK, from, to, t)
+    rise(r.words, mut stage, mut v, "why2", "can call the code directly.", TEXT_X, 336.0, 32.0, INK, from + 0.25, to, t)
+}
+
+/// One pencil stroke that means yes.
+priv fn tick(mut p: Pen, t: f32) {
+    if t < APPROVE || t > MATCH + 0.3 { return }
+    let pts: [ui.canvas.Pt; 5] = [pt(762.0, 236.0), pt(778.0, 258.0), pt(792.0, 276.0), pt(822.0, 222.0), pt(868.0, 160.0)]
+    let gone = eio(win(t, MATCH - 0.15, 0.3))
+    let u = eio(win(t, APPROVE + 0.7, 0.5))
+    if gone < 1.0 { p.trail(through(pts, 8), u * (1.0 - gone), 9.0, INK) }
+}
+
+// ── Who holds it, shot 11 ──────────────────────────────────────────────────────────────────────
+
+priv const PULLS: [(f32, f32); 5] = [(-12.0, 90.0), (180.0, -12.0), (972.0, 60.0), (800.0, -12.0), (972.0, 300.0)]
+
+priv fn holders(mut p: Pen, b: Body, t: f32) {
+    if t < WHO + 0.4 || t > NAME + 0.4 { return }
+    let c = b.crown()
+    let knot = pt(c.x, c.y + 6.0)
+    for i in 0..5u64 {
+        let from = pt(PULLS[i].0, PULLS[i].1)
+        let come = eio(win(t, WHO + 0.45 + 0.13 * i.to_f32(), 0.5))
+        let leave = if i == 1 { win(t, NAME - 0.1, 0.35) } else { win(t, WHO + 2.4 + 0.16 * i.to_f32(), 0.35) }
+        let u = come * (1.0 - ein(leave))
+        let mid = mixp(from, knot, 0.5)
+        let hum = 5.0 * std.f32.sin(t * 34.0) * (1.0 - win(t, WHO + 0.95 + 0.13 * i.to_f32(), 0.7)) * win(t, WHO + 0.9 + 0.13 * i.to_f32(), 0.05)
+        let pts: [ui.canvas.Pt; 3] = [from, pt(mid.x + hum, mid.y + 10.0 + hum), knot]
+        p.trail(soften(pts, 24), u, 4.0, INK)
+    }
+}
+
+// ── The name, shot 12 ──────────────────────────────────────────────────────────────────────────
+
+/// One line that writes mop.
+priv fn name_path() -> Vec<ui.canvas.Pt> {
+    let raw: [(f32, f32); 38] = [
+        (232.0, 166.0), (236.0, 210.0), (236.0, 272.0), (238.0, 226.0), (254.0, 180.0), (282.0, 164.0), (304.0, 184.0), (308.0, 226.0), (308.0, 272.0),
+        (311.0, 226.0), (326.0, 180.0), (354.0, 164.0), (377.0, 184.0), (381.0, 226.0), (386.0, 262.0), (408.0, 274.0), (434.0, 252.0),
+        (448.0, 206.0), (484.0, 168.0), (526.0, 176.0), (546.0, 218.0), (530.0, 260.0), (490.0, 274.0), (454.0, 252.0), (450.0, 208.0), (482.0, 170.0),
+        (530.0, 170.0), (572.0, 178.0), (590.0, 200.0), (592.0, 270.0), (592.0, 352.0), (593.0, 270.0), (600.0, 194.0),
+        (640.0, 164.0), (682.0, 188.0), (690.0, 232.0), (656.0, 270.0), (604.0, 262.0),
+    ]
+    let pts: Vec<ui.canvas.Pt> = []
+    for q in raw { pts.push(pt(q.0, q.1)) }
+    through(pts, 24)
+}
+
+// ── Words ──────────────────────────────────────────────────────────────────────────────────────
+
+priv const TAG_PT: f32 = 42.0
+priv fn tag_y(i: u64) -> f32 { 398.0 + 54.0 * i.to_f32() }
+
+/// How big a line can be.
+priv fn Caption.fit(c: Caption, face: bloodshot.FaceTable) -> f32 { std.num.min<f32>(c.size, c.size * WORDS_FIT / face.advance(c.text, c.size)) }
+
+/// What makes the key words stand out, drawn once they can be read.
+priv fn stresses(r: Film, mut p: Pen, t: f32) {
+    for i in 0..r.captions.len() {
+        let c = r.captions[i]
+        if c.key.len() > 0 && t > c.from && t < c.to + 0.2 { stress(r.words, mut p, c.text, c.key, c.stress, c.x, c.y, c.fit(r.words), c.from, c.to, t) }
+    }
+    let x = 480.0 - r.words.advance(TAGLINE[1], TAG_PT) * 0.5
+    if t > NAME { stress(r.words, mut p, TAGLINE[1], TAGLINE_KEY, .Marker, x, tag_y(1), TAG_PT, NAME + 2.4, END + 1.0, t) }
+}
+
+priv fn stress(face: bloodshot.FaceTable, mut p: Pen, text: str, key: str, how: Stress, x: f32, y: f32, size: f32, from: f32, to: f32, t: f32) {
+    let at = text.find_from(key, 0) ?? 0
+    let a = x + face.edge(text, at, size)
+    let b = x + face.edge(text, at + key.len(), size)
+    let u = eio(win(t, from + 0.45, 0.4))
+    let gone = 1.0 - eio(win(t, to - 0.1, 0.2))
+    if u <= 0.0 || gone <= 0.02 { return }
+    let was = p.amp
+    p.amp = 0.8
+    match how {
+        .Marker => {
+            let mid = y + size * 0.72
+            p.trail(soften([pt(a + 4.0, mid + 2.0), pt(mixf(a, b, 0.5), mid - 1.0), pt(b - 4.0, mid + 1.0)], 8), u, size * 0.74, bloodshot.mix_color(PALE, LEAF, 0.72 * gone))
+        }
+        .Squiggle => {
+            let pts: Vec<ui.canvas.Pt> = []
+            let n = ((b - a) / 7.0).to_u64()
+            for k in 0..n + 1 { pts.push(pt(mixf(a, b, k.to_f32() / n.to_f32()), y + size * 1.22 + (if k % 2 == 0 { -3.6 } else { 3.6 }))) }
+            p.trail(soften(pts, 4), u, 4.6, bloodshot.mix_color(PALE, RED, gone))
+        }
+    }
+    p.amp = was
+}
+
+/// Sets a line word by word.
+priv fn rise(face: bloodshot.FaceTable, mut stage: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>, key: str, text: str, x: f32, y: f32, size: f32, ink: ui.Color, from: f32, to: f32, t: f32) {
+    if t < from || t > to + 0.2 { return }
+    let gone = win(t, to - 0.05, 0.18)
+    let at: u64 = 0
+    let n: u64 = 0
+    while at < text.len() {
+        let end = text.find_from(" ", at) ?? text.len()
+        let u = win(t, from + 0.055 * n.to_f32(), 0.36)
+        let a = ui.clamp01(u * 2.2) * (1.0 - gone)
+        if a > 0.01 {
+            let left = face.edge(text, at, size)
+            face.draw_text(mut v, mut stage, "$key-$n", text[at..end], x + left, y + 12.0 * (1.0 - eout(u)), size, bloodshot.with_alpha(ink, a), 0.0, 0u64)
+        }
+        at = end + 1
+        n += 1
+    }
+}
+
+impl bloodshot.Painter for Film {
+    fn draw(r: Film, sample: bloodshot.Sample, mut stage: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>) {
+        let t = std.num.max<f32>(bloodshot.secs(sample.t_ns) - LEAD, 0.0)
+        let b = body(r, t)
+        let p = Pen.new(t)
+        let root = v.style(ui.Style { bg: .Some(PALE) })
+        v.stack("root", ui.Box { style: root, w: ui.Sizing.Fill, h: ui.Sizing.Fill }) { mut v =>
+            stage.bleed_begin(v)
+            // A whole page of lines that also scrolls: less of it.
+            p.amp = 0.6
+            page(mut p, t)
+            p.amp = 1.5
+            stresses(r, mut p, t)
+            circles(mut p, t)
+            drips(r, mut p, b, t)
+            compose_ink(r, mut stage, mut p, b, t)
+            swift_ink(r, mut p, b, t)
+            maze(mut p, t)
+            field(r, mut stage, mut p, t)
+            strands(r, mut p, b, t)
+            holders(mut p, b, t)
+            tick(mut p, t)
+            if t > NAME_FROM { p.trail(r.name, name_u(t), 25.0, INK) }
+            // Something big and fast is drawn with a steadier hand.
+            p.amp = mixf(1.5, 0.3, b.run * win(b.s, 1.0, 0.4))
+            if t > REMEMBER + 0.3 {
+                if t < REMEMBER + 2.6 { tangle(mut p, b, t) } else { b.draw(mut p) }
+            }
+            p.flush(mut v, "ink")
+            stage.bleed_end(v)
+
+            code(r, mut stage, mut v, t)
+            rule(r, mut stage, mut v, t)
+            reason(r, mut stage, mut v, t)
+            compose_words(r, mut stage, mut v, t)
+            swift_words(r, mut stage, mut v, t)
+            for i in 0..r.captions.len() {
+                let c = r.captions[i]
+                rise(r.words, mut stage, mut v, "cap$i", c.text, c.x, c.y, c.fit(r.words), INK, c.from, c.to, t)
+            }
+            for i in 0..2u64 { rise(r.words, mut stage, mut v, "tag$i", TAGLINE[i], 480.0 - r.words.advance(TAGLINE[i], TAG_PT) * 0.5, tag_y(i), TAG_PT, INK, NAME + 1.9 + 0.3 * i.to_f32(), END + 1.0, t) }
+            let web = r.words.advance(WEB_ADDRESS, 24.0)
+            rise(r.words, mut stage, mut v, "web", WEB_ADDRESS, 496.0 - web * 0.5, 456.0, 24.0, MOSS, NAME + 2.6, END + 1.0, t)
+        }
+    }
+}
+
+priv fn film(wav: str) -> bloodshot.Scene<Film> needs { std.sys.Fs, bloodshot.TextHost } fails { bloodshot.Error } {
+    let _ = bloodshot.register_font_file(WORD_FONT, WORD_FACE)
+    let _ = bloodshot.register_font_file(CODE_FONT, CODE_FACE)
+    let .Some(words) = bloodshot.FaceTable.measure(WORD_FACE) else { fail bloodshot.err(bloodshot.ErrorKind.Host, "can't read $WORD_FONT") }
+    let .Some(code) = bloodshot.FaceTable.measure(CODE_FACE) else { fail bloodshot.err(bloodshot.ErrorKind.Host, "can't read $CODE_FONT") }
+    let seq = bloodshot.Seq.new()
+    let shots: [(str, f32); 15] = [("Write", 0.0), ("Again", AGAIN), ("Review", REVIEW), ("Remember", REMEMBER), ("Rule", RULE), ("Approve", APPROVE), ("Match", MATCH), ("Why", WHY), ("Fix", FIX), ("Compose", COMPOSE), ("Swift", SWIFT), ("Search", SEARCH), ("Fast", FAST), ("Who", WHO), ("Name", NAME)]
+    for s in shots {
+        seq.seek(at_ns(if s.1 > 0.0 { s.1 + LEAD } else { 0.0 }))
+        let _ = seq.beat(s.0)
+    }
+    seq.seek(at_ns(END + LEAD))
+    soundtrack(wav)?
+    bloodshot.Scene<Film> {
+        title: "mop", duration_ns: at_ns(END + LEAD), tl: seq.compile_timeline()?
+        spec: bloodshot.CanvasSpec.hd1080p60()
+        rig: Film { words: move words, code: move code, captions: captions(), name: name_path(), dash: dash_path() }
+        auto_glide: true, audio: [bloodshot.AudioClip.single(wav)]
+        fonts: [bloodshot.FontSpec { slot: WORD_FACE, spec: WORD_FONT }, bloodshot.FontSpec { slot: CODE_FACE, spec: CODE_FONT }]
+    }
+}
+
+pub fn at_ns(t: f32) -> u64 { bloodshot.ms((t * 1000.0 + 0.5).to_u64()) }
+
+pub fn main() -> u8 {
+    provide { bloodshot.FilmHost } {
+        let params = try { bloodshot.FilmParams.parse(std.os.args())? } catch { u => return cli.report(u) }
+        try {
+            params.apply_cli_overrides()?
+            let .Some(opts) = params.finish()? else { return 0u8 }
+            bloodshot.run_scene_cli(film("target/mop.wav")?, opts)
+        } catch { e => { std.sys.Stdio.eprintln("mop: ${e.detail}"); 1u8 } }
+    }
+}

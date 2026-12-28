@@ -4,3 +4,6 @@
 /languages/kotlin/compare/lib/
 /languages/kotlin/compare/out/
 /languages/swift/compare/out/
+__pycache__/
+/media/**/*.mp4
+/media/film/field.svg

@@ -1,0 +1,65 @@
+/// The few sounds that aren't music: the mop has weight, keys clack softly, and two voices hum.
+namespace bloodshot.mop
+
+/// How loud the voices are.
+priv const VOICES_DB: f32 = -20.0
+priv const SIXTEENTH: f32 = 0.125
+/// How loud the keyboard is.
+priv const KEYS: f64 = 0.026
+
+/// The author of the code hums low, and gets the same note wrong every time. The mop hums high, and gets it right.
+/// Made by tools/voices.py, which has to run again when shots move.
+priv const VOICES: str = "assets/sounds/mop/voices.wav"
+
+/// When the circles have become the mop, and it's on its feet.
+pub const LANDS: f32 = REMEMBER + 1.85
+
+priv fn thud(mut tr: audio.sfx.Track, at: f32, pan: f32, gain: f64) {
+    tr.sub_lock(at_ns(at), 120.0, 58.0, 150.0, gain)
+    tr.strike(at_ns(at), .Felt, 170.0, 90.0, 0.35, pan, gain * 0.6)
+}
+
+/// One key, not quite like the one before. `n` only makes it different.
+priv fn key(mut tr: audio.sfx.Track, at: f32, n: u64, gain: f64) {
+    tr.key_tick(at_ns(at + 0.006 * rnd(n, 71)), 0.24 * (rnd(n, 72) - 0.5) - 0.05, gain * (0.55 + 0.45 * rnd(n, 73)).to_f64())
+}
+
+/// Soft keys, in the background, wherever something is typed. They play along: one can only land on a sixteenth.
+priv fn keyboard(mut tr: audio.sfx.Track) {
+    // The page of code at the start, further away. Louder on the beat, and with gaps like in typing.
+    for i in 6..47u64 { if i % 4 == 0 || rnd(i % 16, 74) > 0.45 { key(mut tr, SIXTEENTH * i.to_f32(), i, KEYS * (if i % 4 == 0 { 0.6 } else { 0.35 })) } }
+    // The rule.
+    for i in 0..20u64 { if i % 7 != 3 { key(mut tr, RULE + 0.5 + SIXTEENTH * i.to_f32(), 200 + i, KEYS) } }
+    // What the agent changes: deleting, moving a line, and another word.
+    for k in 0..6u64 { key(mut tr, FIX + 0.5 + SIXTEENTH * k.to_f32(), 400 + k, KEYS) }
+    for k in 0..2u64 { key(mut tr, SWAP + 0.1 + 0.25 * k.to_f32(), 420 + k, KEYS) }
+    for k in 0..6u64 { key(mut tr, RETYPE + SIXTEENTH * k.to_f32(), 430 + k, KEYS) }
+    // And the name of a street.
+    for at in LOST { key(mut tr, at, (at * 10.0).to_u64(), KEYS) }
+    for k in 0..9u64 { key(mut tr, FLOWS + SIXTEENTH * k.to_f32(), 450 + k, KEYS) }
+}
+
+pub fn soundtrack(path: str) needs { std.sys.Fs } fails { bloodshot.Error } {
+    let tr = audio.sfx.Track.new(at_ns(END), 48000u32)
+    thud(mut tr, LANDS, 0.3, 0.03)
+    for i in 0..2u64 { tr.strike(at_ns(BLINKS[i] + 0.08), .Wood, 900.0, 16.0, 0.3, 0.2, 0.04) }
+    thud(mut tr, SWEEP + DASH + 0.5, 0.5, 0.03)
+    thud(mut tr, NAME_FROM + NAME_TAKES + 0.5, 0.4, 0.03)
+    keyboard(mut tr)
+    tr.mix_buffer(music(), 0, -10.0)
+    tr.mix_buffer(bloodshot.read_wav(VOICES)?, 0, VOICES_DB)
+
+    let all = audio.sfx.Track.new(at_ns(END + LEAD), 48000u32)
+    all.mix_buffer(tr.to_buffer(), at_ns(LEAD), 0.0)
+
+    // The last note fades out before the film ends.
+    let frames = all.frames()
+    let fade: u64 = 38400
+    for i in 0..fade {
+        let k = frames - fade + i
+        let g = (fade - i).to_f32() / fade.to_f32()
+        all.samples[k * 2] = all.samples[k * 2] * g
+        all.samples[k * 2 + 1] = all.samples[k * 2 + 1] * g
+    }
+    bloodshot.write_wav_i16(path, all.master_clean(-22.0, -2.5))?
+}

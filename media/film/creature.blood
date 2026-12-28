@@ -1,0 +1,129 @@
+/// The mop: a line that goes over the top, a line that curls along the hem, and two big eyes.
+namespace bloodshot.mop
+
+/// What it's filled with: 0 paper, 1 leaf, 2 moss.
+pub const FILL: u64 = 2
+pub const KNOTS: u64 = 13
+priv const TALL: f32 = 104.0
+priv const CURLS: u64 = 5
+
+/// Where the mop stands (the middle of its floor), how big it is, and what it does.
+@derive(Copy)
+pub struct Body {
+    pub x: f32
+    pub y: f32
+    pub s: f32
+    /// How far the tips trail behind, in points at size 1.
+    pub drag: f32 = 0.0
+    /// 1 when it runs: the curls take turns, like small feet.
+    pub run: f32 = 0.0
+    /// Wider and lower above 0, narrower and taller below.
+    pub squash: f32 = 0.0
+    pub look_x: f32 = 0.0
+    pub look_y: f32 = 0.0
+    /// 0 has no eyes yet, 1 has them.
+    pub eyes: f32 = 1.0
+    pub lid: f32 = 0.0
+    pub handle: f32 = 1.0
+    pub fill: u64 = FILL
+    pub t: f32 = 0.0
+}
+
+/// A point of its drawing on the page. What hangs lower trails further behind.
+priv fn Body.at(b: Body, x: f32, y: f32) -> ui.canvas.Pt {
+    let r = std.f32.pow(ui.clamp01(1.0 + y / 62.0), 1.4)
+    pt(b.x + (x * (1.0 + b.squash * 0.35) - b.drag * r * 0.7) * b.s, b.y + (y * (1.0 - b.squash * 0.3) - b.drag.abs() * 0.10 * r) * b.s)
+}
+
+pub fn Body.crown(b: Body) -> ui.canvas.Pt { b.at(0.0, -TALL) }
+
+/// From the hem on the left, over the top, to the hem on the right.
+pub fn Body.over(b: Body) -> Vec<ui.canvas.Pt> {
+    let pts: Vec<ui.canvas.Pt> = [b.at(-46.0, -14.0), b.at(-47.0, -34.0)]
+    for k in 0..13u64 {
+        let a = std.f32.PI * (1.0 - k.to_f32() / 12.0)
+        pts.push(b.at(std.f32.cos(a) * 45.0, -58.0 - std.f32.sin(a) * 46.0))
+    }
+    pts.push(b.at(47.0, -34.0))
+    pts.push(b.at(46.0, -14.0))
+    through(pts, 4)
+}
+
+/// The curls along the floor, in one go.
+pub fn Body.hem(b: Body) -> Vec<ui.canvas.Pt> {
+    let pts: Vec<ui.canvas.Pt> = []
+    let each = 92.0 / CURLS.to_f32()
+    for i in 0..CURLS {
+        let k = i.to_f32()
+        let x = -46.0 + each * k
+        let lift = 7.0 * (0.5 + 0.5 * std.f32.sin(b.t * 17.0 + k * 2.1)) * b.run + 1.0 * std.f32.sin(b.t * 2.2 + k * 1.7)
+        pts.push(b.at(x, -14.0))
+        pts.push(b.at(x + each * 0.22, -2.0 - lift))
+        pts.push(b.at(x + each * 0.66, -1.0 - lift))
+        pts.push(b.at(x + each * 0.98, -15.0))
+        if i < CURLS - 1 {
+            pts.push(b.at(x + each * 0.86, -31.0))
+            pts.push(b.at(x + each * 0.74, -24.0))
+        }
+    }
+    through(pts, 5)
+}
+
+/// The strands on its head.
+pub fn Body.strands(b: Body) -> Vec<Vec<ui.canvas.Pt>> {
+    let out: Vec<Vec<ui.canvas.Pt>> = []
+    let sides: [f32; 4] = [-0.74, -0.27, 0.27, 0.74]
+    for u in sides {
+        let sway = std.f32.sin(b.t * 1.7 + u * 5.0)
+        out.push(through([b.at(u * 9.0, -99.0), b.at(u * 29.0, -90.0), b.at(u * 39.0, -70.0), b.at(u * 42.0 + sway * 0.6, -48.0), b.at(u * 43.0 + sway, -36.0 - 5.0 * u.abs())], 4))
+    }
+    out
+}
+
+pub fn Body.strand_ink(b: Body) -> ui.Color { if b.fill == 2 { INK } else { MOSS } }
+
+/// The colour inside, which was never quite in register with the lines. `u` lets it soak in.
+pub fn Body.draw_fill(b: Body, mut p: Pen, u: f32) {
+    if u <= 0.01 { return }
+    let ink = if b.fill == 0 { WHITE } else if b.fill == 1 { LEAF } else { MOSS }
+    for i in 0..CURLS + 1 {
+        let x = -37.0 + 74.0 * i.to_f32() / CURLS.to_f32()
+        let top = -49.0 - 46.0 * std.f32.pow(1.0 - (x / 45.0) * (x / 45.0), 0.5)
+        p.soft([b.at(x + 1.0, top), b.at(x * 1.03 + 1.0, -42.0), b.at(x * 1.03 + 0.5, -11.0)], 19.0 * b.s * u, ink)
+    }
+}
+
+pub fn Body.draw_handle(b: Body, mut p: Pen) {
+    if b.handle <= 0.01 { return }
+    let c = b.crown()
+    let len = 46.0 * b.s * b.handle
+    let tilt = b.drag * 0.012 + 0.05 * std.f32.sin(b.t * 1.1)
+    let foot = pt(c.x, c.y - 1.0 * b.s)
+    let top = pt(c.x + std.f32.sin(tilt) * len, c.y - std.f32.cos(tilt) * len)
+    p.line(foot, top, 15.0 * b.s, INK)
+    p.line(foot, top, 6.0 * b.s, LEAF)
+}
+
+pub fn Body.draw_eyes(b: Body, mut p: Pen) {
+    if b.eyes <= 0.01 { return }
+    let c = b.at(b.look_x * 6.0 - b.drag * 0.05, -64.0)
+    let r = 15.0 * b.s * b.eyes
+    let h = 2.0 * r * std.num.max<f32>(1.0 - b.lid, 0.10)
+    for side in 0..2u64 {
+        let x = c.x + (if side == 0 { -18.0 } else { 18.0 }) * b.s
+        let half = r - h * 0.5
+        if b.fill < 2 { p.line(pt(x - half - 0.02, c.y), pt(x + half + 0.02, c.y), h + 7.0 * b.s * b.eyes, INK) }
+        p.line(pt(x - half - 0.02, c.y), pt(x + half + 0.02, c.y), h, WHITE)
+        let pupil = std.num.min<f32>(7.4 * b.s * b.eyes, h * 0.5 - 1.0 * b.s)
+        if pupil > 0.3 { p.dot(pt(x + b.look_x * 5.6 * b.s, c.y + b.look_y * 5.6 * b.s * (1.0 - b.lid)), pupil, INK) }
+    }
+}
+
+pub fn Body.draw(b: Body, mut p: Pen) {
+    b.draw_handle(mut p)
+    b.draw_fill(mut p, 1.0)
+    for s in b.strands() { p.trail(s, 1.0, 3.4 * b.s, b.strand_ink()) }
+    p.trail(b.over(), 1.0, 6.0 * b.s, INK)
+    p.trail(b.hem(), 1.0, 6.0 * b.s, INK)
+    b.draw_eyes(mut p)
+}

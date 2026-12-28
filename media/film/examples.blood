@@ -1,0 +1,181 @@
+/// Two rules that people can see the point of: one for Compose and one for SwiftUI.
+/// The code is what the rules compose.clip-before-clickable and swiftui.no-new-id report.
+namespace bloodshot.mop
+
+priv const LEFT: f32 = 72.0
+priv const PT: f32 = 27.0
+priv const ROWS: [f32; 3] = [58.0, 100.0, 142.0]
+
+priv fn disc(p: Pen, mut stage: bloodshot.Stage, x: f32, y: f32, r: f32, ink: ui.Color, alpha: f32) { blob(p, mut stage, x, y, r, x, y, 9999.0, ink, alpha) }
+
+/// A circle around (`x`, `y`) that is cut off by a square around (`cx`, `cy`) with sides of twice `half`.
+priv fn blob(p: Pen, mut stage: bloodshot.Stage, x: f32, y: f32, r: f32, cx: f32, cy: f32, half: f32, ink: ui.Color, alpha: f32) {
+    if r < 0.2 { return }
+    let pts: Vec<ui.canvas.Pt> = []
+    for k in 0..96u64 {
+        let a = k.to_f32() / 96.0 * 6.28319
+        let dx = std.f32.cos(a)
+        let dy = std.f32.sin(a)
+        let far = r
+        if dx > 0.001 { far = std.num.min<f32>(far, (cx + half - x) / dx) }
+        if dx < -0.001 { far = std.num.min<f32>(far, (cx - half - x) / dx) }
+        if dy > 0.001 { far = std.num.min<f32>(far, (cy + half - y) / dy) }
+        if dy < -0.001 { far = std.num.min<f32>(far, (cy - half - y) / dy) }
+        pts.push(p.wob(pt(x + dx * far, y + dy * far)))
+    }
+    stage.fill_polygon(pts, ink, alpha)
+}
+
+/// A strand from the mop to something on its left, and around it.
+priv fn fetch(mut p: Pen, b: Body, x: f32, y: f32, rx: f32, ry: f32, u: f32) {
+    if u <= 0.0 { return }
+    let pts: Vec<ui.canvas.Pt> = [pt(b.x - 30.0, b.y - 44.0), pt(b.x - 90.0, b.y - 74.0), pt(mixf(b.x, x + rx, 0.55), y + 86.0), pt(x + rx + 46.0, y + 22.0)]
+    for k in 0..25u64 {
+        let a = 0.25 - k.to_f32() / 24.0 * 6.6
+        let grow = 1.0 + 0.045 * (rnd(k / 3, 44) - 0.5)
+        pts.push(pt(x + square(std.f32.cos(a), 0.55) * rx * grow, y + square(std.f32.sin(a), 0.8) * ry * grow))
+    }
+    p.trail(through(pts, 5), u, 5.0, INK)
+}
+
+// ── Compose: a ripple that ignores the shape ───────────────────────────────────────────────────
+
+pub const TAPS: [f32; 2] = [COMPOSE + 1.0, COMPOSE + 3.0]
+pub const SPOTTED: f32 = COMPOSE + 2.0
+pub const SWAP: f32 = COMPOSE + 2.4
+priv const FACE_X: f32 = 262.0
+priv const FACE_Y: f32 = 308.0
+priv const FACE_R: f32 = 74.0
+
+pub fn compose_ink(r: Film, mut stage: bloodshot.Stage, mut p: Pen, b: Body, t: f32) {
+    if t < COMPOSE || t > SWIFT + 0.2 { return }
+    let grown = eback(win(t, COMPOSE + 0.35, 0.4)) * (1.0 - ein(win(t, SWIFT - 0.25, 0.25)))
+    let tap = pt(FACE_X + 26.0, FACE_Y + 24.0)
+    // Behind the picture: only what spills out of it can be seen.
+    blob(p, mut stage, tap.x, tap.y, 190.0 * eout(win(t, TAPS[0], 0.6)), FACE_X, FACE_Y, FACE_R, RED, 1.0 - win(t, SWAP - 0.1, 0.2))
+    disc(p, mut stage, FACE_X, FACE_Y, FACE_R * grown, LEAF, 1.0)
+    if grown > 0.9 {
+        disc(p, mut stage, FACE_X, FACE_Y - 17.0, 23.0, MOSS, 1.0)
+        // The shoulders end where the circle does.
+        let pts: Vec<ui.canvas.Pt> = []
+        for k in 0..72u64 {
+            let a = k.to_f32() / 72.0 * 6.28319
+            let q = pt(FACE_X + std.f32.cos(a) * 47.0, FACE_Y + 58.0 + std.f32.sin(a) * 44.0)
+            let far = ui.canvas.Pt.dist(q, pt(FACE_X, FACE_Y))
+            pts.push(p.wob(if far > FACE_R { mixp(pt(FACE_X, FACE_Y), q, FACE_R / far) } else { q }))
+        }
+        stage.fill_polygon(pts, MOSS, 1.0)
+    }
+    for at in TAPS {
+        let u = win(t, at, 0.6)
+        if u > 0.0 && u < 1.0 {
+            // Inside of the picture it always looks right.
+            let grow = 150.0 * eout(u)
+            let pts: Vec<ui.canvas.Pt> = []
+            for k in 0..64u64 {
+                let a = k.to_f32() / 64.0 * 6.28319
+                let q = pt(tap.x + std.f32.cos(a) * grow, tap.y + std.f32.sin(a) * grow)
+                let far = ui.canvas.Pt.dist(q, pt(FACE_X, FACE_Y))
+                pts.push(p.wob(if far > FACE_R { mixp(pt(FACE_X, FACE_Y), q, FACE_R / far) } else { q }))
+            }
+            stage.fill_polygon(pts, PALE, 0.42 * (1.0 - u))
+        }
+        let press = arc(win(t, at - 0.14, 0.42))
+        if press > 0.0 { disc(p, mut stage, tap.x, tap.y, 13.0, INK, 0.75 * press) }
+    }
+    let cw = r.code.advance("m", PT)
+    fetch(mut p, b, LEFT + 13.0 * cw, ROWS[2] + PT * 0.66, 9.0 * cw + 13.0, 21.0, eio(win(t, SPOTTED - 0.85, 0.9)) * (1.0 - eio(win(t, SWAP - 0.25, 0.4))))
+}
+
+pub fn compose_words(r: Film, mut stage: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>, t: f32) {
+    if t < COMPOSE || t > SWIFT { return }
+    let show = win(t, COMPOSE + 0.25, 0.3) * (1.0 - win(t, SWIFT - 0.25, 0.2))
+    let cw = r.code.advance("m", PT)
+    let ink = bloodshot.with_alpha(INK, show)
+    let u = eio(win(t, SWAP + 0.1, 0.45))
+    let turn = win(t, SWAP + 0.28, 0.1)
+    r.code.draw_text(mut v, mut stage, "m0", "Modifier", LEFT, ROWS[0], PT, ink, 0.0, 0u64)
+    colored(r.code, mut stage, mut v, "m1", ".clickable { open() }", 99, 9.0, LEFT + 4.0 * cw, mixf(ROWS[1], ROWS[2], u), PT, 0.0, show)
+    let y = mixf(ROWS[2], ROWS[1], u)
+    let x = LEFT + 4.0 * cw + 26.0 * arc(u)
+    if turn < 1.0 { r.code.draw_text(mut v, mut stage, "m2", ".clip(CircleShape)", x, y, PT, bloodshot.with_alpha(RED, show * (1.0 - turn)), 0.0, 0u64) }
+    if turn > 0.0 { colored(r.code, mut stage, mut v, "m3", ".clip(CircleShape)", 99, 9.0, x, y, PT, 0.0, show * turn) }
+    caret(mut v, "caret-s", x + 18.0 * cw, y, PT, SWAP + 0.6, SWAP - 0.2, SWIFT - 0.3, t)
+}
+
+// ── SwiftUI: a field that loses focus at every letter ──────────────────────────────────────────
+
+pub const LOST: [f32; 2] = [SWIFT + 1.0, SWIFT + 2.0]
+pub const SEEN: f32 = SWIFT + 3.0
+pub const RETYPE: f32 = SWIFT + 3.25
+pub const FLOWS: f32 = SWIFT + 4.25
+pub const FLOW_STEP: f32 = 0.125
+pub const NAME_TYPED: str = "Main Street"
+priv const FIELD_TOP: f32 = 232.0
+priv const FIELD_W: f32 = 390.0
+priv const FIELD_H: f32 = 70.0
+
+priv fn typed_name(t: f32) -> str {
+    let n: u64 = if t < LOST[0] { 0 } else if t < LOST[1] { 1 } else { 2 }
+    if t > FLOWS { n = std.num.min<u64>(2 + ((t - FLOWS) / FLOW_STEP).to_u64(), 11) }
+    NAME_TYPED[0..n]
+}
+
+priv fn focused(t: f32) -> bool { (t > SWIFT + 0.4 && t < LOST[0] + 0.12) || (t > LOST[0] + 0.42 && t < LOST[1] + 0.12) || t > FLOWS - 0.25 }
+
+priv fn shake(t: f32) -> f32 { 5.0 * std.f32.sin((t - LOST[0]) * 40.0) * arc(win(t, LOST[0] + 0.1, 0.3)) + 5.0 * std.f32.sin((t - LOST[1]) * 40.0) * arc(win(t, LOST[1] + 0.1, 0.3)) }
+
+pub fn swift_ink(r: Film, mut p: Pen, b: Body, t: f32) {
+    if t < SWIFT || t > SEARCH + 0.2 { return }
+    let cw = r.code.advance("m", PT)
+    fetch(mut p, b, LEFT + 11.0 * cw, ROWS[1] + PT * 0.66, 3.0 * cw + 13.0, 21.0, eio(win(t, SEEN - 0.8, 0.85)) * (1.0 - eio(win(t, RETYPE - 0.15, 0.4))))
+    // The field: dark around it while it has focus.
+    let grown = eio(win(t, SWIFT + 0.25, 0.4))
+    let gone = 1.0 - eio(win(t, SEARCH - 0.2, 0.25))
+    if grown > 0.0 && gone > 0.02 {
+        let from = pt(LEFT + 36.0 + shake(t), FIELD_TOP + 35.0)
+        let to = mixp(from, pt(from.x + FIELD_W - 72.0, from.y), grown)
+        let on = focused(t)
+        p.line(from, to, FIELD_H * gone * std.num.min<f32>(grown * 2.0, 1.0), if on { INK } else { LEAF })
+        p.line(from, to, (FIELD_H - (if on { 11.0 } else { 7.0 })) * gone * std.num.min<f32>(grown * 2.0, 1.0), WHITE)
+    }
+    // Each letter knocks the cursor out of the field.
+    for i in 0..2u64 {
+        let u = win(t, LOST[i] + 0.12, 0.5)
+        if u <= 0.0 { continue }
+        let x0 = LEFT + 22.0 + r.words.advance(NAME_TYPED[0..i + 1], 32.0) + 4.0
+        let x = x0 + 46.0 * u + 74.0 * i.to_f32() * u
+        let hop = 26.0 * arc(win(u, 0.78, 0.22)) * 0.4
+        let y = mixf(FIELD_TOP + 35.0, 398.0, ein(std.num.min<f32>(u / 0.78, 1.0))) - hop
+        let a = 1.5708 * (1.0 - eio(ui.clamp01(u * 1.1)))
+        let w = 5.0 * (1.0 - win(t, FLOWS - 0.35 + 0.1 * i.to_f32(), 0.2))
+        if w > 0.1 { p.line(pt(x - std.f32.cos(a) * 16.0, y - std.f32.sin(a) * 16.0), pt(x + std.f32.cos(a) * 16.0, y + std.f32.sin(a) * 16.0), w, RED) }
+    }
+}
+
+pub fn swift_words(r: Film, mut stage: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>, t: f32) {
+    if t < SWIFT || t > SEARCH { return }
+    let show = win(t, SWIFT + 0.25, 0.3) * (1.0 - win(t, SEARCH - 0.25, 0.2))
+    let cw = r.code.advance("m", PT)
+    let ink = bloodshot.with_alpha(INK, show)
+    colored(r.code, mut stage, mut v, "s0", "TextField(\"Name\", text: $$stop.name)", 99, 9.0, LEFT, ROWS[0], PT, 0.0, show)
+    colored(r.code, mut stage, mut v, "s1", ".id(", 99, 9.0, LEFT + 4.0 * cw, ROWS[1], PT, 0.0, show)
+    let n = std.num.max<f32>((t - RETYPE) / 0.05, 0.0).to_u64()
+    let old: u64 = if n < 6 { 6 - n } else { 0 }
+    let new: u64 = if n > 6 { std.num.min<u64>(n - 6, 7) } else { 0 }
+    let x = LEFT + 8.0 * cw
+    if old > 0 { r.code.draw_text(mut v, mut stage, "s2", "UUID()"[0..old], x, ROWS[1], PT, bloodshot.with_alpha(RED, show * (1.0 - win(t, RETYPE + 0.17, 0.11))), 0.0, 0u64) }
+    if new > 0 { r.code.draw_text(mut v, mut stage, "s3", "stop.id"[0..new], x, ROWS[1], PT, bloodshot.with_alpha(INK, show * win(t, RETYPE + 0.34, 0.1)), 0.0, 0u64) }
+    r.code.draw_text(mut v, mut stage, "s4", ")", x + (old + new).to_f32() * cw, ROWS[1], PT, ink, 0.0, 0u64)
+    caret(mut v, "caret-t", x + (old + new).to_f32() * cw - 2.0, ROWS[1], PT, RETYPE + 0.65, RETYPE - 0.2, FLOWS - 0.2, t)
+
+    let knock = shake(t)
+    let text = typed_name(t)
+    if text.len() > 0 { r.words.draw_text(mut v, mut stage, "typed", text, LEFT + 22.0 + knock, FIELD_TOP + 14.0, 32.0, bloodshot.with_alpha(INK, show * win(t, LOST[0], 0.12)), 0.0, 0u64) }
+    // It slides to the next letter, because M is wide.
+    let old_w = r.words.advance(typed_name(t - 0.07), 32.0)
+    let x1 = LEFT + 24.0 + mixf(old_w, r.words.advance(text, 32.0), win(t, LOST[0], 0.07) * win(t, if t < FLOWS { LOST[1] } else { FLOWS }, 0.07))
+    if t < LOST[1] { x1 = LEFT + 24.0 + r.words.advance("M", 32.0) * win(t, LOST[0], 0.07) }
+    let spans: [(f32, f32); 3] = [(SWIFT + 0.4, LOST[0] + 0.22), (LOST[0] + 0.42, LOST[1] + 0.22), (FLOWS - 0.25, SEARCH - 0.25)]
+    for i in 0..3u64 { if t >= spans[i].0 && t < spans[i].1 { caret(mut v, "caret-f$i", x1, FIELD_TOP + 16.0, 32.0, FLOWS + 1.4, spans[i].0, spans[i].1, t) } }
+}

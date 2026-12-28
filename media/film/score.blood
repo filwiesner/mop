@@ -1,0 +1,61 @@
+/// What plays under the song that the two voices hum (see `VOICES` in sound.blood): long soft chords, a quiet snap on
+/// two and four, and wood for the few things that matter. It stops where the film holds its breath.
+namespace bloodshot.mop
+
+priv const BAR: f32 = 2.0
+priv const SNAP: f32 = 0.07
+/// D, B minor, G, A and E minor, all in the middle: nothing plays low. Then for the end, a whole step higher: E, C sharp
+/// minor, A and B.
+priv const CHORDS: [[f32; 3]; 9] = [[66.0, 69.0, 73.0], [62.0, 66.0, 69.0], [62.0, 67.0, 71.0], [61.0, 64.0, 69.0], [64.0, 67.0, 71.0], [68.0, 71.0, 75.0], [64.0, 68.0, 71.0], [64.0, 69.0, 73.0], [63.0, 66.0, 71.0]]
+/// When, and which.
+priv const PLAYED: [(f32, u64); 26] = [(0.0, 0), (2.0, 1), (4.0, 3), (6.0, 2), (8.0, 3), (12.0, 0), (14.0, 1), (16.0, 2), (18.0, 0), (20.0, 0), (22.0, 1), (24.0, 2), (26.0, 0), (28.0, 0), (30.0, 4), (32.0, 3), (34.0, 1), (36.0, 4), (38.0, 3), (44.0, 3), (46.5, 0), (47.25, 8), (48.0, 5), (50.0, 6), (52.0, 7), (54.0, 8)]
+/// The tune on tiptoe while someone searches by hand: seconds, and notes. The same as in tools/voices.py.
+priv const SNEAK: [(f32, f32); 10] = [(0.0, 47.0), (0.25, 50.0), (0.5, 54.0), (0.75, 50.0), (1.0, 52.0), (1.25, 50.0), (1.5, 47.0), (2.0, 50.0), (2.25, 52.0), (2.5, 54.0)]
+
+priv fn wood(mut sc: audio.Score, at: f32, midi: f32, vel: f32, pan: f32) { sc.modal_hit(audio.ModalSpec { at_ns: at_ns(at), midi, vel: vel * 0.5, pan, material: .Wood, tight: 0.25, bright: 0.08, room: 0.45 }) }
+priv fn pad(mut sc: audio.Score, at: f32, midi: f32, vel: f32, pan: f32) { sc.glass(audio.GlassSpec { rack: audio.Rack.glass_fm_pluck().warm(1.0).bright(0.0), at_ns: at_ns(at), midi, vel, pan, attack_ms: 600.0, decay_mul: 2.4, detune_cents: 5.0 }) }
+
+priv fn chord(mut sc: audio.Score, at: f32, c: [f32; 3], vel: f32) { for i in 0..3u64 { pad(mut sc, at, c[i], vel, 0.3 * (i.to_f32() - 1.0)) } }
+
+/// The mop found something. Always the same two notes, so people learn what they mean.
+priv fn found(mut sc: audio.Score, at: f32) {
+    wood(mut sc, at, 93.0, 0.42, 0.0)
+    wood(mut sc, at + 0.10, 98.0, 0.42, 0.0)
+}
+
+/// Up a scale, quickly: when it does all of the work at once.
+priv fn rush(mut sc: audio.Score, from: f32, takes: f32) {
+    let up: [f32; 10] = [76.0, 78.0, 81.0, 83.0, 85.0, 88.0, 90.0, 93.0, 95.0, 97.0]
+    for i in 0..10u64 { wood(mut sc, from + takes * i.to_f32() / 10.0, up[i], 0.20 + 0.012 * i.to_f32(), 0.0) }
+}
+
+pub fn music() -> audio.Buffer {
+    let sc = audio.Score.new(audio.Groove.straight(120.0), audio.Key.major(2u8), at_ns(END))
+    for c in PLAYED { chord(mut sc, c.0, CHORDS[c.1], 0.13) }
+    // By hand: one long note, and wood on tiptoe.
+    pad(mut sc, SEARCH, 59.0, 0.12, -0.2)
+    pad(mut sc, SEARCH, 66.0, 0.08, 0.2)
+    for q in SNEAK { wood(mut sc, SEARCH + q.0, q.1 + 24.0, 0.20, -0.2) }
+    // Two and four, from when the mop is there. Not while someone searches by hand, and not when it's off.
+    for i in 6..28u64 {
+        if i == 20 || i == 21 { continue }
+        for at in [BAR * i.to_f32() + 0.5, BAR * i.to_f32() + 1.5] { if at < SWEEP || at > SWEEP + 1.0 { sc.drum_hit(audio.DrumSpec { at_ns: at_ns(at), role: .Rim, vel: SNAP }) } }
+    }
+    // Everything at once.
+    rush(mut sc, SWEEP, DASH)
+    found(mut sc, SWEEP + DASH + 0.5)
+    // Home.
+    let sits = NAME_FROM + NAME_TAKES + 0.5
+    let home: [f32; 4] = [64.0, 68.0, 71.0, 76.0]
+    for i in 0..4u64 {
+        wood(mut sc, sits + 0.06 * i.to_f32(), home[i] + 12.0, 0.28, 0.0)
+        pad(mut sc, sits, home[i], 0.10, 0.0)
+    }
+    // What matters: circles by hand, the rule is approved, and each line that's true.
+    let round: [f32; 3] = [83.0, 81.0, 76.0]
+    for i in 0..3u64 { wood(mut sc, CIRCLED[i] + 0.5, round[i], 0.28, 0.3) }
+    wood(mut sc, APPROVE + 0.7, 86.0, 0.34, 0.2)
+    let true_: [f32; 3] = [74.0, 78.0, 83.0]
+    for i in 0..3u64 { wood(mut sc, TRUE_AT[i], true_[i], 0.22, -0.2) }
+    sc.bounce_raw(audio.KitBank.empty())
+}

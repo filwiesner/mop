@@ -12,6 +12,7 @@
 | `languages/kotlin/` | Reading Kotlin with our own parser, and comparing it with the Kotlin compiler's |
 | `languages/swift/` | Reading Swift with our own parser, and comparing it with the Swift compiler's |
 | `vendor/` | mimalloc, for the Linux build. [Where it's from](../vendor/README.md) |
+| `media/` | What the pictures and the film about mop are made of. [How to make them again](../media/README.md) |
 
 A parser turns tokens straight into the things rules can see, without a syntax tree in between. `languages/reading.blood`
 has those, and `languages/nesting.blood` puts operators in the right order. To add a language, add it to `Lang` and write

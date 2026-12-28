@@ -1,0 +1,199 @@
+/// The film's few colours, its easing, and a pen for thick flat lines.
+namespace bloodshot.mop
+
+pub const PALE: ui.Color = ui.Color.srgb(216u8, 242u8, 196u8, 1.0)
+pub const LEAF: ui.Color = ui.Color.srgb(140u8, 207u8, 104u8, 1.0)
+pub const MOSS: ui.Color = ui.Color.srgb(38u8, 104u8, 58u8, 1.0)
+pub const INK: ui.Color = ui.Color.srgb(17u8, 52u8, 32u8, 1.0)
+/// Only for code: words of the language, and what stands in quotes.
+pub const VERB: ui.Color = ui.Color.srgb(34u8, 104u8, 44u8, 1.0)
+pub const QUOTE: ui.Color = ui.Color.srgb(8u8, 100u8, 122u8, 1.0)
+pub const RED: ui.Color = ui.Color.srgb(214u8, 40u8, 30u8, 1.0)
+pub const WHITE: ui.Color = ui.Color.srgb(244u8, 252u8, 235u8, 1.0)
+
+pub fn pt(x: f32, y: f32) -> ui.canvas.Pt { ui.canvas.Pt.new(x, y) }
+pub fn mixf(a: f32, b: f32, u: f32) -> f32 { a + (b - a) * u }
+pub fn mixp(a: ui.canvas.Pt, b: ui.canvas.Pt, u: f32) -> ui.canvas.Pt { pt(mixf(a.x, b.x, u), mixf(a.y, b.y, u)) }
+
+/// How far `t` is through the `d` seconds after `a`, 0 to 1.
+pub fn win(t: f32, a: f32, d: f32) -> f32 { ui.clamp01((t - a) / d) }
+pub fn eout(u: f32) -> f32 { 1.0 - (1.0 - u) * (1.0 - u) * (1.0 - u) }
+pub fn ein(u: f32) -> f32 { u * u * u }
+pub fn eio(u: f32) -> f32 {
+    if u < 0.5 { 4.0 * u * u * u } else { let k = 1.0 - u; 1.0 - 4.0 * k * k * k }
+}
+/// Arrives a little too far and comes back.
+pub fn eback(u: f32) -> f32 { let k = u - 1.0; 1.0 + 2.4 * k * k * k + 1.4 * k * k }
+/// Rises from 0 to 1 and falls back while `u` goes 0 to 1.
+pub fn arc(u: f32) -> f32 { std.f32.sin(u * std.f32.PI) }
+
+/// A steady pseudo-random number from 0 to 1 for a pair of indices.
+pub fn rnd(i: u64, k: u64) -> f32 {
+    let v = std.f32.sin(i.to_f32() * 12.9898 + k.to_f32() * 78.233) * 437.5853
+    v - std.f32.floor(v)
+}
+
+@derive(Copy)
+pub struct Mark {
+    pub a: ui.canvas.Pt
+    pub b: ui.canvas.Pt
+    pub c: ui.canvas.Pt
+    pub straight: bool
+    pub w: f32
+    pub ink: ui.Color
+}
+
+/// How many times a second everything is drawn again, a bit differently each time.
+pub const REDRAWS: f32 = 7.5
+/// Which drawing is on screen. It changes between two frames, or motion blur would show both.
+pub fn drawing(t: f32) -> f32 { std.f32.floor((t + 0.0083) * REDRAWS) }
+
+/// Collects round-ended strokes, then puts them on the page in one go with `flush`. The hand that holds it
+/// isn't steady: lines are off by up to about `amp` points, and by something else in the next drawing.
+pub struct Pen { pub marks: Vec<Mark>, pub amp: f32, pub drawing: u64 }
+
+pub fn Pen.new(t: f32) -> Pen { Pen { marks: [], amp: 1.5, drawing: drawing(t).to_u64() % 97 } }
+
+/// Goes on with one drawing that stays the same: crooked, but still. For what fills the page, because all of it
+/// shivering at once makes people dizzy. Gives back what `shiver` needs.
+pub fn Pen.hold(mut p: Pen) -> u64 {
+    let was = p.drawing
+    p.drawing = 5
+    was
+}
+
+pub fn Pen.shiver(mut p: Pen, drawing: u64, amp: f32) {
+    p.drawing = drawing
+    p.amp = amp
+}
+
+/// Where a point ends up in this drawing. Points next to each other move together, so lines stay whole.
+pub fn Pen.wob(p: Pen, q: ui.canvas.Pt) -> ui.canvas.Pt {
+    let f = p.drawing
+    let a = std.f32.sin(q.x * 0.031 + q.y * 0.017 + 6.28 * rnd(f, 21)) + 0.8 * std.f32.sin(q.y * 0.083 - q.x * 0.052 + 6.28 * rnd(f, 22))
+    let b = std.f32.sin(q.y * 0.029 - q.x * 0.021 + 6.28 * rnd(f, 23)) + 0.8 * std.f32.sin(q.x * 0.079 + q.y * 0.047 + 6.28 * rnd(f, 24))
+    pt(q.x + a * 0.6 * p.amp, q.y + b * 0.6 * p.amp)
+}
+
+pub fn Pen.line(mut p: Pen, a: ui.canvas.Pt, b: ui.canvas.Pt, w: f32, ink: ui.Color) {
+    // Long lines bend along the way.
+    let n = std.num.max<u64>((ui.canvas.Pt.dist(a, b) / 30.0).to_u64(), 1)
+    let from = p.wob(a)
+    for i in 1..n + 1 {
+        let to = p.wob(mixp(a, b, i.to_f32() / n.to_f32()))
+        p.marks.push(Mark { a: from, b: from, c: to, straight: true, w, ink })
+        from = to
+    }
+}
+
+pub fn Pen.dot(mut p: Pen, at: ui.canvas.Pt, r: f32, ink: ui.Color) {
+    if r > 0.05 { p.line(pt(at.x - 0.02, at.y), pt(at.x + 0.02, at.y), r * 2.0, ink) }
+}
+
+/// A smooth line that starts and ends at the outer points and is pulled by the ones between.
+pub fn Pen.soft(mut p: Pen, pts: [ui.canvas.Pt], w: f32, ink: ui.Color) {
+    let n = pts.len()
+    if n < 3 { return }
+    let from = pts[0]
+    for i in 1..n - 1 {
+        let to = if i == n - 2 { pts[n - 1] } else { ui.canvas.Pt.mid(pts[i], pts[i + 1]) }
+        p.marks.push(Mark { a: p.wob(from), b: p.wob(pts[i]), c: p.wob(to), straight: false, w, ink })
+        from = to
+    }
+}
+
+/// The same line as `soft`, as many short straight steps.
+pub fn soften(pts: [ui.canvas.Pt], steps: u64) -> Vec<ui.canvas.Pt> {
+    let out: Vec<ui.canvas.Pt> = []
+    let n = pts.len()
+    let from = pts[0]
+    out.push(from)
+    for i in 1..n - 1 {
+        let to = if i == n - 2 { pts[n - 1] } else { ui.canvas.Pt.mid(pts[i], pts[i + 1]) }
+        for k in 1..steps + 1 {
+            out.push(bloodshot.quad_eval(from, pts[i], to, k.to_f32() / steps.to_f32()))
+        }
+        from = to
+    }
+    out
+}
+
+/// A smooth line through every one of `pts`.
+pub fn through(pts: [ui.canvas.Pt], steps: u64) -> Vec<ui.canvas.Pt> {
+    let out: Vec<ui.canvas.Pt> = []
+    let n = pts.len()
+    out.push(pts[0])
+    for i in 0..n - 1 {
+        let p0 = pts[if i == 0 { 0 } else { i - 1 }]
+        let p1 = pts[i]
+        let p2 = pts[i + 1]
+        let p3 = pts[if i + 2 < n { i + 2 } else { n - 1 }]
+        for k in 1..steps + 1 {
+            let u = k.to_f32() / steps.to_f32()
+            let u2 = u * u
+            let u3 = u2 * u
+            let a = -0.5 * u3 + u2 - 0.5 * u
+            let b = 1.5 * u3 - 2.5 * u2 + 1.0
+            let c = -1.5 * u3 + 2.0 * u2 + 0.5 * u
+            let d = 0.5 * u3 - 0.5 * u2
+            out.push(pt(a * p0.x + b * p1.x + c * p2.x + d * p3.x, a * p0.y + b * p1.y + c * p2.y + d * p3.y))
+        }
+    }
+    out
+}
+
+pub fn length(pts: [ui.canvas.Pt]) -> f32 {
+    let sum: f32 = 0.0
+    for i in 1..pts.len() { sum = sum + ui.canvas.Pt.dist(pts[i - 1], pts[i]) }
+    sum
+}
+
+/// `n` points at equal distances along `pts`.
+pub fn resample(pts: [ui.canvas.Pt], n: u64) -> Vec<ui.canvas.Pt> {
+    let out: Vec<ui.canvas.Pt> = []
+    for i in 0..n { out.push(along(pts, i.to_f32() / (n - 1).to_f32())) }
+    out
+}
+
+/// The point `u` (0 to 1) of the way along `pts`.
+pub fn along(pts: [ui.canvas.Pt], u: f32) -> ui.canvas.Pt {
+    let left = length(pts) * ui.clamp01(u)
+    for i in 1..pts.len() {
+        let d = ui.canvas.Pt.dist(pts[i - 1], pts[i])
+        if left <= d && d > 0.0 { return mixp(pts[i - 1], pts[i], left / d) }
+        left = left - d
+    }
+    pts[pts.len() - 1]
+}
+
+/// Draws the first `u` (0 to 1) of `pts`.
+pub fn Pen.trail(mut p: Pen, pts: [ui.canvas.Pt], u: f32, w: f32, ink: ui.Color) {
+    if u <= 0.0 { return }
+    let left = length(pts) * ui.clamp01(u)
+    for i in 1..pts.len() {
+        let d = ui.canvas.Pt.dist(pts[i - 1], pts[i])
+        if left <= d {
+            if d > 0.0 { p.line(pts[i - 1], mixp(pts[i - 1], pts[i], left / d), w, ink) }
+            return
+        }
+        p.line(pts[i - 1], pts[i], w, ink)
+        left = left - d
+    }
+}
+
+pub fn Pen.flush(mut p: Pen, mut v: ui.View<bloodshot.PreviewMsg>, key: str) {
+    let n = p.marks.len()
+    let lo: u64 = 0
+    while lo < n {
+        let hi = std.num.min<u64>(lo + 240, n)
+        let marks = p.marks[lo..hi]
+        v.canvas("$key$lo", ui.Size { w: 960.0, h: 540.0 }, { mut c, _ =>
+            for m in marks {
+                let st = ui.canvas.StrokeStyle { width: m.w, ink: m.ink, caps: ui.CAP_ROUND }
+                if m.straight { c.line(m.a, m.c, st) } else { c.quad_bezier(m.a, m.b, m.c, st) }
+            }
+        })
+        lo = hi
+    }
+    p.marks.clear()
+}

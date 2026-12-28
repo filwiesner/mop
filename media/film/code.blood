@@ -1,0 +1,32 @@
+/// Colours for code. mop's rules have no official ones, so these are the film's: the words that connect things are
+/// green, what stands in quotes is blue-green, and names stay dark. Red is only for code that's wrong.
+namespace bloodshot.mop
+
+priv const VERBS: [str; 10] = ["is", "contains", "call", "calls", "suspend", "fun", "text:", ".clickable", ".clip", ".id"]
+
+/// Draws the first `shown` letters of `text`, `age` seconds after the first one was typed. `pale` from 0 to 1 is how
+/// far it steps back.
+pub fn colored(face: bloodshot.FaceTable, mut stage: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>, key: str, text: str, shown: u64, age: f32, x: f32, y: f32, size: f32, pale: f32, alpha: f32) {
+    let cw = face.advance("m", size)
+    let at: u64 = 0
+    while at < text.len() && at < shown {
+        let end = at + 1
+        let ink = INK
+        if text[at..end] == " " {
+            at = end
+            continue
+        }
+        if text[at..at + 1] == "\"" {
+            end = (text.find_from("\"", at + 1) ?? text.len() - 1) + 1
+            ink = QUOTE
+        } else {
+            while end < text.len() && !stops(text[end..end + 1]) { end = end + 1 }
+            for w in VERBS { if text[at..end] == w { ink = VERB } }
+        }
+        let to = std.num.min<u64>(end, shown)
+        face.draw_text(mut v, mut stage, "$key-$at", text[at..to], x + at.to_f32() * cw, y, size, bloodshot.with_alpha(bloodshot.mix_color(ink, PALE, pale), alpha * win(age, at.to_f32() * PER_CHAR, 0.1)), 0.0, 0u64)
+        at = end
+    }
+}
+
+priv fn stops(c: str) -> bool { c == " " || c == "(" || c == ")" || c == "\"" || c == "," }

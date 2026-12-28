@@ -1,0 +1,81 @@
+/// Everything that's easy to change: when each shot starts, and the words on screen.
+namespace bloodshot.mop
+
+/// The film is a song: 120 beats a minute, so a bar takes 2 seconds and most shots take two bars. Start of each shot, in
+/// seconds. Those that are off the beat are so that what happens in them is on it. The notes are in tools/voices.py.
+/// A bit of air before the first note. Nothing else counts it.
+pub const LEAD: f32 = 0.25
+pub const AGAIN: f32 = 2.4
+pub const REVIEW: f32 = 6.0
+pub const REMEMBER: f32 = 10.15
+pub const RULE: f32 = 14.0
+pub const APPROVE: f32 = 17.3
+pub const MATCH: f32 = 20.0
+pub const WHY: f32 = 24.0
+pub const FIX: f32 = 27.0
+pub const COMPOSE: f32 = 30.0
+pub const SWIFT: f32 = 34.0
+pub const SEARCH: f32 = 40.0
+pub const FAST: f32 = 44.0
+pub const WHO: f32 = 48.0
+pub const NAME: f32 = 52.0
+pub const END: f32 = 58.5
+
+/// Shown small below the last line. Empty for no address.
+pub const WEB_ADDRESS: str = ""
+pub const TAGLINE: [str; 2] = ["Checks what coding agents write", "against your rules."]
+pub const TAGLINE_KEY: str = "your rules"
+
+/// Size of the words next to a picture, and of the line below one. That one gets smaller when it wouldn't fit.
+pub const BIG_WORDS: f32 = 53.0
+pub const WORDS: f32 = 50.0
+pub const WORDS_FIT: f32 = 850.0
+
+/// How a key word stands out: a marker behind it, or for what's wrong a red squiggle below it, like in an editor.
+@derive(Copy)
+pub enum Stress {
+    Marker
+    Squiggle
+}
+
+pub struct Caption {
+    pub from: f32
+    pub to: f32
+    pub x: f32
+    pub y: f32
+    pub size: f32
+    pub text: str
+    /// The part of `text` that people should remember. Empty for none.
+    pub key: str
+    pub stress: Stress
+}
+
+priv fn side(from: f32, to: f32, y: f32, move text: str, move key: str) -> Caption { Caption { from, to, x: 60.0, y, size: BIG_WORDS, text, key, stress: .Marker } }
+priv fn below(from: f32, to: f32, move text: str, move key: str) -> Caption { Caption { from: from + 0.1, to: to - 0.1, x: 60.0, y: 440.0, size: WORDS, text, key, stress: .Marker } }
+
+/// `x` and `y` are the top left of the line, on a page of 960 by 540.
+pub fn captions() -> Vec<Caption> {
+    [
+        side(0.1, AGAIN - 0.1, 186.0, "Coding agents write", "Coding agents")
+        side(0.35, AGAIN - 0.1, 254.0, "a lot of code.", "")
+        side(AGAIN + 0.05, REVIEW - 0.1, 186.0, "They keep making", "")
+        Caption { stress: .Squiggle, ..side(AGAIN + 0.25, REVIEW - 0.1, 254.0, "the same mistakes.", "same mistakes") }
+        side(REVIEW + 0.1, REMEMBER - 0.1, 120.0, "Someone finds one", "")
+        side(REVIEW + 0.3, REMEMBER - 0.1, 188.0, "in review.", "review")
+        side(REVIEW + 1.35, REMEMBER - 0.1, 256.0, "And another.", "")
+        side(REVIEW + 2.35, REMEMBER - 0.1, 324.0, "And another.", "")
+        side(REMEMBER + 1.0, RULE - 0.1, 186.0, "mop is a tool", "")
+        side(REMEMBER + 1.3, RULE - 0.1, 254.0, "that remembers.", "remembers")
+        below(RULE + 0.1, APPROVE - 0.35, "A mistake becomes a rule.", "a rule")
+        below(APPROVE - 0.35, MATCH, "An agent writes it, you approve.", "you approve")
+        below(MATCH, WHY, "mop finds code that breaks it.", "finds")
+        below(WHY, FIX, "It says why.", "why")
+        below(FIX, COMPOSE, "And the agent fixes it.", "the agent fixes it")
+        below(COMPOSE, SWIFT, "Compose: a ripple that spills out.", "Compose")
+        below(SWIFT, SEARCH, "SwiftUI: a field that loses focus.", "SwiftUI")
+        below(SEARCH, FAST, "Searching by hand is slow.", "by hand")
+        below(FAST + 0.4, WHO, "A million lines in about half a second.", "half a second")
+        Caption { y: 384.0, ..below(WHO + 0.1, NAME, "For Kotlin and Swift teams,", "Kotlin and Swift") }
+        below(WHO + 1.3, NAME, "or just one person.", "one person")
+    ]
+}
