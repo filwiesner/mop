@@ -49,9 +49,10 @@ pub fn Reading.end_cases(mut f: Reading) {
         if e.kind != "branch" || e.inside == NONE || f.entities[e.inside].kind != "switch" {
             continue
         }
-        let (at, to) = (e.at, e.to)
+        let (at, from, to) = (e.at, e.from, e.to)
         let end = std.num.max(e.end, to)
-        for k in f.first_comment(at)..f.comments.len() {
+        // Comments can also be between `case` and what it's about.
+        for k in f.first_comment(std.num.max(at, from))..f.comments.len() {
             let c = f.comments[k]
             let is_right = f.column(c.from) > f.column(at)
             if c.from < end && (is_right || !f.is_alone_on_line(c.from)) {
