@@ -10,6 +10,8 @@ in `Fun has parameter Modifier`, `has` is the verb, and `Modifier` becomes the n
 one rule, the same name is the same piece of code on every line. Names and keywords from the code itself are
 always in quotes or a `/regex/`.
 
+![Three conditions, each connected to the code that makes it true: Fun is "suspend" to the word suspend, Fun contains call Block to the whole call, and Block calls "runBlocking" to its name.](images/matching.svg)
+
 ```
 matcher compose.modifier-parameter(Fun, Modifier) {
   reason "Callers style an element through its Modifier parameter."
@@ -68,6 +70,8 @@ These verbs say how things are related:
 - `contains-directly`: it's inside it, but not in a lambda, branch or other block in there.
 - `encloses`: the closest call or declaration around it, through arguments and lambdas. In
   `Button(onClick = { save() })`, `Button encloses call Save`, but `Button` doesn't directly have it.
+
+![Three conditions and the code each new name stands for. Click is the argument onClick = { save() }, Block is the lambda { save() }, and Save is the call save().](images/names.svg)
 
 This finds an icon without a description:
 

@@ -1,8 +1,18 @@
 # mop
 
+<picture>
+  <source media="(prefers-reduced-motion: reduce)" srcset="docs/images/header.svg">
+  <img alt="mop: Checks what coding agents write against your rules." src="docs/images/header.gif">
+</picture>
+
 `mop` checks Kotlin and Swift code against your team's guidelines, mostly so that coding agents follow them.
 When someone finds code they don't like in a review, an agent turns it into a rule and a person approves it.
 From then on, every project is checked for it.
+
+<picture>
+  <source media="(max-width: 600px)" srcset="docs/images/how-it-works-phone.svg">
+  <img alt="How mop works: someone finds a mistake in review. An agent writes a rule, and a person approves it. mop checks every project and says why. The agent fixes it." src="docs/images/how-it-works.svg">
+</picture>
 
 ```
 $ mop check .
