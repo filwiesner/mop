@@ -116,7 +116,7 @@ test "Swift that's easy to misread" {
 
 test "attributes are named without their arguments" {
     for (code, name) in [("@available(iOS 15, *)", "available"), ("@available(*, deprecated)", "available"), ("@available(iOS, deprecated: 15)", "available"), ("@objc(b)", "objc"), ("@objc", "objc"),
-        ("@A.B(c: (d * e), [f])", "A.B"), ("@A<B>(c)", "A<B>"), ("@A(b: *)", "A")] {
+        ("@A.B(c: (d * e), [f])", "A.B"), ("@A(b: *)", "A"), ("@A<B>(c)", "A"), ("@A<B.C?>", "A"), ("@A<B>.C", "A.C"), ("@`A`", "A")] {
         let f = read_all(.Swift, "a.swift", "$code func a() { }", false)
         assert f.error_at is .None
         assert f.names_in(0, "annotation") == [name.clone()]

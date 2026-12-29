@@ -85,9 +85,10 @@ pub struct SwiftToken {
     pub newline: bool
     /// Whether a line such as `#if DEBUG` comes before it.
     pub is_apart: bool
-    /// For an opening bracket or quote, the index of the one that closes it. For part of an operator, the
-    /// index after all of it.
+    /// For an opening bracket or quote, the index of the one that closes it.
     pub close: u64 = NONE
+    /// For part of an operator, the index after all of it.
+    pub after: u64 = NONE
 }
 
 pub struct SwiftTokens {
@@ -567,7 +568,7 @@ priv fn SwiftLexer.operator(mut l: SwiftLexer) {
     if is_glued && c is '!' | '?' {
         // `a!` and `a?` go before everything else.
         l.push(if c == '!' { S.Bang } else { S.Question }, 1)
-        l.out[l.out.len() - 1].close = l.out.len()
+        l.out[l.out.len() - 1].after = l.out.len()
         return
     }
     let has_dots = c == '.'
@@ -602,7 +603,7 @@ priv fn SwiftLexer.operator(mut l: SwiftLexer) {
     }
     let after = l.out.len()
     for i in first..after {
-        l.out[i].close = after
+        l.out[i].after = after
     }
 }
 

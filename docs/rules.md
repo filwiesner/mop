@@ -283,7 +283,8 @@ Property is "private(set)"
 ## Types
 
 A `type` is `named` without its type arguments, and `written` as it is in the code. `Param typed "List"` finds
-both `List<String>` and `List<Int>?`. This finds a list of things that can be null:
+both `List<String>` and `List<Int>?`. Annotations and attributes have neither those nor arguments in their name:
+`State annotated "FocusState"` also finds `@FocusState<Field?>`. This finds a list of things that can be null:
 
 ```
 Param has type Type

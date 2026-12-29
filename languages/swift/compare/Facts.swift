@@ -51,14 +51,27 @@ final class Facts: SyntaxVisitor {
 
   // Declarations
 
+  /// Says which attributes a declaration has. They're where the declaration is, because mop only knows their names.
+  func attributes(_ list: AttributeListSyntax, _ at: some SyntaxProtocol, of n: some SyntaxProtocol) {
+    for a in list {
+      if let a = a.as(AttributeSyntax.self) { say("annotation", bareName(a.attributeName), at, of: n) }
+    }
+  }
+  /// A type's name without type arguments, as in `A.C` for `A<B>.C`.
+  func bareName(_ t: TypeSyntax) -> String {
+    if let m = t.as(MemberTypeSyntax.self) { return bareName(m.baseType) + "." + m.name.text }
+    return t.as(IdentifierTypeSyntax.self)?.name.text ?? t.trimmedDescription
+  }
   func declared(_ kind: String, _ name: TokenSyntax, _ n: some SyntaxProtocol) -> SyntaxVisitorContinueKind {
     say(kind, name.text, name, of: n)
+    if let d = n.asProtocol(WithAttributesSyntax.self) { attributes(d.attributes, name, of: n) }
     return .visitChildren
   }
   func parameters(_ list: FunctionParameterListSyntax) {
     for p in list {
       let name = p.secondName ?? p.firstName
       say("parameter", name.text, name, of: p)
+      attributes(p.attributes, name, of: p)
       type("type", p.type, of: p.type)
     }
   }
@@ -72,9 +85,13 @@ final class Facts: SyntaxVisitor {
   override func visit(_ n: EnumDeclSyntax) -> SyntaxVisitorContinueKind { declared("enum", n.name, n) }
   override func visit(_ n: ActorDeclSyntax) -> SyntaxVisitorContinueKind { declared("actor", n.name, n) }
   override func visit(_ n: ProtocolDeclSyntax) -> SyntaxVisitorContinueKind { declared("protocol", n.name, n) }
-  override func visit(_ n: EnumCaseElementSyntax) -> SyntaxVisitorContinueKind { declared("enum-entry", n.name, n) }
+  override func visit(_ n: EnumCaseElementSyntax) -> SyntaxVisitorContinueKind {
+    if let d = n.parent?.parent?.as(EnumCaseDeclSyntax.self) { attributes(d.attributes, n.name, of: n) }
+    return declared("enum-entry", n.name, n)
+  }
   override func visit(_ n: ExtensionDeclSyntax) -> SyntaxVisitorContinueKind {
     say("extension", "", n.extendedType, of: n)
+    attributes(n.attributes, n.extendedType, of: n)
     return .visitChildren
   }
   override func visit(_ n: FunctionDeclSyntax) -> SyntaxVisitorContinueKind {
@@ -89,6 +106,7 @@ final class Facts: SyntaxVisitor {
   override func visit(_ n: DeinitializerDeclSyntax) -> SyntaxVisitorContinueKind { declared("deinit", n.deinitKeyword, n) }
   override func visit(_ n: PatternBindingSyntax) -> SyntaxVisitorContinueKind {
     say("property", n.pattern.trimmedDescription, n.pattern, of: n)
+    if let d = n.parent?.parent?.as(VariableDeclSyntax.self) { attributes(d.attributes, n.pattern, of: n) }
     if let t = n.typeAnnotation { type("type", t.type, of: t) }
     return .visitChildren
   }
@@ -98,7 +116,7 @@ final class Facts: SyntaxVisitor {
     if n.initializer == nil, let p = n.pattern.as(IdentifierPatternSyntax.self) { say("reference", p.identifier.text, p, of: n.pattern) }
     return .visitChildren
   }
-  // Rules only see the names of these.
+  // Rules only see the names of these, which `attributes` says.
   override func visit(_ n: AttributeSyntax) -> SyntaxVisitorContinueKind { .skipChildren }
   override func visit(_ n: IfConfigClauseSyntax) -> SyntaxVisitorContinueKind {
     if let e = n.elements { walk(e) }

@@ -29,7 +29,9 @@ awk -F'\t' '
     if ($3 == "result" && (written == "" || within !~ /^in=function /)) next
     # These are in a part of something: an argument, or the `do`.
     if ($3 == "lambda" || $3 == "catch") owner = ""
-    print $1, $2, $3, name, owner, written }' "$out/mop-raw.txt" | sort > "$out/mop-all.txt"
+    print $1, $2, $3, name, owner, written
+    # Attributes are listed with what they belong to.
+    for (i = 5; i <= NF; i++) if ($i ~ /^annotations=/) { count = split(substr($i, 13), names, ","); for (n = 1; n <= count; n++) print $1, $2, "annotation", names[n], owner, "" } }' "$out/mop-raw.txt" | sort > "$out/mop-all.txt"
 (cd "$repo" && git -c core.quotepath=off ls-files -co --exclude-standard '*.swift') | grep -v -E '(^|/)\.' | "$out/facts" "$repo" | sort > "$out/official-all.txt"
 
 # Broken files only need to be noticed. Everything else has to match exactly.
