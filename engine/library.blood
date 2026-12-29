@@ -169,14 +169,15 @@ pub fn check_example_order(definitions: Vec<Definition>) fails { Stop } {
 /// Reads and tests every `.mop` file under `path`. They can use the definitions in `shared`.
 pub fn compile(path: str, shared: Vec<Definition>) -> Program needs { std.sys.Fs } fails { Stop } {
     let files: Vec<(str, str)> = []
-    let w = walk.Walk.new(walk.Options.new([path.clone()]))
+    let w = walk.Walk.new(walk.Options.new([std.path.OsPath.from_str(path)]))
     while w.next() is .Some(e) {
-        if e.kind != .File || !e.path.ends_with(".mop") {
+        if e.kind != .File || !e.path.ends_with_bytes(".mop") {
             continue
         }
-        let file = portable(e.path)
+        let name = e.path.to_str_lossy()
+        let file = portable(name)
         let text = try {
-            read_file(e.path)?
+            read_file(name)?
         } catch {
             _ => fail Stop { why: "can't read $file" }
         }
