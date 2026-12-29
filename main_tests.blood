@@ -1,0 +1,12 @@
+namespace mop
+
+test "every --use counts, and other options can only be given once" {
+    let a = parse_args(["check", ".", "--use", "kotlin", "--json", "--use", "compose.style", "--json"])?
+    assert a.words == ["check", "."] && a.use_too == ["kotlin", "compose.style"] && a.options.contains("--json")
+    for option in ["--rules", "--by", "--reason", "--since", "--show"] {
+        assert parse_args(["check", option.clone(), "a"])?.options.lookup(option) == .Some("a")
+        let why = try { let _ = parse_args([option.clone(), "a", option.clone(), "b"])?; "" } catch { Stop { why, .. } => why }
+        assert why == "$option can only be given once"
+    }
+    assert (try parse_args(["check", "--use"])).is_err()
+}
