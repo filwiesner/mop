@@ -1,0 +1,6 @@
+root = true
+[*.{kt,kts}]
+ktlint_standard = disabled
+ktlint_experimental = disabled
+ktlint_bench = disabled
+ktlint_bench_checks = enabled
