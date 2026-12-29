@@ -28,8 +28,8 @@ priv fn hook_text(folder: str) -> str {
 /// Installs the hook for the project at `root`, and returns where. It never replaces another hook.
 pub fn install_hook(root: str) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { Stop, std.sys.IoError } {
     // One after the other, because a folder's name can have a line break in it.
-    let folder = git(["-C", root.clone(), "rev-parse", "--show-prefix"], 10, false)?
-    let hooks = git(["-C", root.clone(), "rev-parse", "--path-format=absolute", "--git-path", "hooks"], 10, false)?
+    let folder = git(["-C", root.clone(), "rev-parse", "--show-prefix"], 10)?
+    let hooks = git(["-C", root.clone(), "rev-parse", "--path-format=absolute", "--git-path", "hooks"], 10)?
     let text = hook_text(std.text.strip_suffix(folder, "\n") ?? folder)
     let hooks = portable(std.text.strip_suffix(hooks, "\n") ?? hooks)
     let path = std.path.join(hooks, "pre-commit")

@@ -210,14 +210,14 @@ pub fn compile(path: str, shared: Vec<Definition>) -> Program needs { std.sys.Fs
 /// the definitions in `shared`.
 pub fn rules_at(folder: str, version: str, shared: Vec<Definition>) -> Program needs { std.sys.Env, std.sys.Process } fails { Stop } {
     check_version(version)?
-    let is_there: Option<str> = try git(["-C", folder.clone(), "rev-parse", "--git-dir"], 30, false)
+    let is_there: Option<str> = try git(["-C", folder.clone(), "rev-parse", "--git-dir"], 30)
     if is_there is .None {
         fail Stop { why: "run this in the folder with the rules, which has to be in a Git repository" }
     }
     let files: Vec<(str, str)> = []
-    for name in git(["-C", folder.clone(), "-c", "core.quotePath=false", "ls-tree", "-r", "--name-only", version.clone(), "."], 30, false)?.lines() {
+    for name in git(["-C", folder.clone(), "-c", "core.quotePath=false", "ls-tree", "-r", "--name-only", version.clone(), "."], 30)?.lines() {
         if name.ends_with(".mop") {
-            files.push(("$version:$name", git(["-C", folder.clone(), "show", "$version:./$name"], 30, false)?))
+            files.push(("$version:$name", git(["-C", folder.clone(), "show", "$version:./$name"], 30)?))
         }
     }
     read_rules("$version:", files, shared)?
@@ -508,8 +508,8 @@ pub fn pin_of(source: str) -> (str, str) {
 }
 
 /// The newest commit on the default branch. Git runs in `folder`, away from the settings of the project.
-pub fn newest_commit(address: str, folder: str, interactive: bool) -> str needs { std.sys.Env, std.sys.Process } fails { Stop } {
-    let found = git(["-C", folder.clone(), "ls-remote", "--", address.clone(), "HEAD"], 15, interactive)?
+pub fn newest_commit(address: str, folder: str) -> str needs { std.sys.Env, std.sys.Process } fails { Stop } {
+    let found = git(["-C", folder.clone(), "ls-remote", "--", address.clone(), "HEAD"], 15)?
     let commit = found[..found.find("\t") ?? 0].clone()
     if commit.is_empty() {
         fail Stop { why: "the repository is empty" }
@@ -547,11 +547,6 @@ priv fn look_and_say_so(url: str, dir: str, force: bool) needs { std.sys.Fs, std
     if !std.sys.Stdio.is_tty(2) {
         return look_for_newer(url, dir, force)?
     }
-    if force {
-        // Git may ask for a password, which a spinner would write over.
-        std.sys.Stdio.eprintln("Updating rules…")
-        return look_for_newer(url, dir, force)?
-    }
     scope {
         let spinner = fork { spin("Updating rules") }
         defer std.tasks.Task.cancel(move spinner)
@@ -580,7 +575,7 @@ priv fn look_for_newer(url: str, dir: str, force: bool) needs { std.sys.Fs, std.
         // Another check may have done it while this one waited.
         if force || read_copy(std.path.join(dir, "rules.mop"), url) is .None || is_due(dir) {
             let problem = try {
-                refresh(url, dir, force)?
+                refresh(url, dir)?
                 ""
             } catch {
                 Stop { why, .. } => why
@@ -635,9 +630,9 @@ priv fn read_copy(file: str, url: str) -> Option<Library> needs { std.sys.Fs } {
     }
 }
 
-priv fn refresh(url: str, dir: str, interactive: bool) needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { Stop, std.sys.IoError } {
+priv fn refresh(url: str, dir: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { Stop, std.sys.IoError } {
     let (address, pinned) = pin_of(url)
-    let commit = if pinned.is_empty() { newest_commit(address, dir, interactive)? } else { pinned.clone() }
+    let commit = if pinned.is_empty() { newest_commit(address, dir)? } else { pinned.clone() }
     if read_copy(std.path.join(dir, "rules.mop"), url) is .Some(copy) && copy.commit == commit {
         return
     }
@@ -646,15 +641,15 @@ priv fn refresh(url: str, dir: str, interactive: bool) needs { std.sys.Fs, std.s
         std.sys.Fs.remove_tree(draft)?
     }
     if pinned.is_empty() {
-        let _ = git(["-C", dir.clone(), "-c", "core.autocrlf=false", "clone", "--quiet", "--depth", "1", "--", address.clone(), draft.clone()], 120, interactive)?
+        let _ = git(["-C", dir.clone(), "-c", "core.autocrlf=false", "clone", "--quiet", "--depth", "1", "--", address.clone(), draft.clone()], 120)?
     } else {
-        let _ = git(["-C", dir.clone(), "clone", "--quiet", "--no-checkout", "--", address.clone(), draft.clone()], 120, interactive)?
+        let _ = git(["-C", dir.clone(), "clone", "--quiet", "--no-checkout", "--", address.clone(), draft.clone()], 120)?
         // GitHub also gives out commits from forks, which anyone can make.
-        let is_on_branch: Option<str> = try git(["-C", draft.clone(), "merge-base", "--is-ancestor", commit.clone(), "HEAD"], 30, false)
+        let is_on_branch: Option<str> = try git(["-C", draft.clone(), "merge-base", "--is-ancestor", commit.clone(), "HEAD"], 30)
         if is_on_branch is .None {
             fail Stop { why: "commit $commit isn't on the repository's default branch" }
         }
-        let _ = git(["-C", draft.clone(), "-c", "core.autocrlf=false", "checkout", "--quiet", "--detach", commit.clone()], 60, false)?
+        let _ = git(["-C", draft.clone(), "-c", "core.autocrlf=false", "checkout", "--quiet", "--detach", commit.clone()], 60)?
     }
     let p = try {
         compile(draft, [])?
@@ -672,15 +667,10 @@ pub fn short(commit: str) -> str {
 /// In a Git hook, these would point Git at the project being checked.
 const PROJECT_VARIABLES: str = " GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_PREFIX GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES "
 
-/// Runs Git. Unless `interactive`, it fails instead of asking for a password. A folder in a project can look like a
+/// Runs Git. It fails instead of asking for a password. A folder in a project can look like a
 /// repository of its own, with settings that run programs, so Git may only use one that has a `.git`.
-priv fn git(args: Vec<str>, seconds: u64, interactive: bool) -> str needs { std.sys.Env, std.sys.Process } fails { Stop } {
-    let env: Vec<str> = []
-    if !interactive {
-        env.push("GIT_TERMINAL_PROMPT=0")
-        env.push("SSH_ASKPASS=false")
-        env.push("SSH_ASKPASS_REQUIRE=force")
-    }
+priv fn git(args: Vec<str>, seconds: u64) -> str needs { std.sys.Env, std.sys.Process } fails { Stop } {
+    let env: Vec<str> = ["GIT_TERMINAL_PROMPT=0", "SSH_ASKPASS=false", "SSH_ASKPASS_REQUIRE=force"]
     for (name, value) in std.sys.Env.vars() {
         if !name.is_empty() && !PROJECT_VARIABLES.contains(" $name ") && !env.any({ e => e.starts_with("$name=") }) {
             env.push("$name=$value")
