@@ -679,3 +679,18 @@ test "amounts are numbers from 1 up" {
     assert refused("Found is function\nFound lines at-least many").contains("not `many`")
     assert refused("Found is function\nFound lines").contains("a number")
 }
+
+test "a match is only added once, however many there are" {
+    let out: Vec<Vec<u64>> = [[7, 7]]
+    let seen: Set<Vec<u64>> = Set.new()
+    for _ in 0..2 {
+        for i in 0..MANY_MATCHES * 3 {
+            push_new(mut out, 1, mut seen, [i, 1])
+        }
+    }
+    assert out.len() == MANY_MATCHES * 3 + 1
+    // What was there before `first` doesn't count.
+    push_new(mut out, 1, mut seen, [7, 7])
+    assert out.len() == MANY_MATCHES * 3 + 2
+    assert out[1] == [0, 1] && out[MANY_MATCHES * 3] == [MANY_MATCHES * 3 - 1, 1]
+}
