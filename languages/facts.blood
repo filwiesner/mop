@@ -56,6 +56,7 @@ pub const LAST: u64 = term("last")
 pub const PASSED: u64 = term("passed")
 pub const LOCAL: u64 = term("local")
 const LAMBDA: u64 = term("lambda")
+pub const BODY: u64 = term("body")
 const CONDITION: u64 = term("condition")
 const GUARD: u64 = term("guard")
 const CODE_MARKS: Marks = marks(" branch body ")
@@ -448,13 +449,20 @@ pub fn SourceFile.invokes(f: SourceFile, c: u64, d: u64) -> bool {
     closest == d
 }
 
+/// Whether `e` is the body of a function, `init` or the like. It's the same block as the function, and only `has`
+/// finds it.
+pub fn SourceFile.is_own_body(f: SourceFile, e: u64) -> bool {
+    let one = f.entities[e]
+    one.kind() == BODY && one.inside() != NONE && OWNER_MARKS.has(f.entities[one.inside()].kind())
+}
+
 /// The closest thing around `e` that has statements in it: a function, type, lambda, branch or the like.
 pub fn SourceFile.block_of(f: SourceFile, e: u64) -> u64 {
     let i = e
     while i > 0 {
         i -= 1
         let one = f.entities[i]
-        if one.next() > e && (one.is_owner() || BLOCK_MARKS.has(one.kind())) {
+        if one.next() > e && (one.is_owner() || (BLOCK_MARKS.has(one.kind()) && !f.is_own_body(i))) {
             return i
         }
     }
@@ -651,7 +659,8 @@ priv fn Entity.label(e: Entity) -> str {
 }
 
 priv fn SourceFile.name_path(f: SourceFile, e: u64) -> str {
-    let out = f.entities[e].label()
+    // Apart from the bodies of loops in it, whose numbers in ignores would change.
+    let out = if f.is_own_body(e) { "own-body" } else { f.entities[e].label() }
     let at = f.entities[e].parent()
     while at != NONE {
         out = "${f.entities[at].label()}.$out"

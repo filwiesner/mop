@@ -33,6 +33,15 @@ test "a config turns rules on and changes how serious they are" {
     }
 }
 
+test "several rules can be turned on for one run" {
+    let text = definition("m", "is").replace("filed", "optional\nfiled")
+    let p = Program.link(parse_definitions("$text${text.replace("team.x", "team.y")}${text.replace("team.x", "other.z")}")?)?
+    let c = parse_config("rules a\n")?
+    c.turn_on(p, ["team.x", "other"])?
+    assert [d.name.clone() for d in p.definitions if d.report is .Some(_) && c.runs(d)] == ["team.x", "other.z"]
+    assert (try c.turn_on(p, ["team.y", "tea"])).is_err()
+}
+
 test "a config can require authors, for the project's own rules" {
     let text = definition("m", "is").replace("author \"a\"\n", "")
     let own = parse_definitions(text)?
