@@ -37,8 +37,7 @@ To release, set the same version in `package.blood` and `main.blood`, build for 
 the binaries to a GitHub release, each in an archive with `LICENSE` and `THIRD-PARTY.txt`. When the
 version of Blood changes, copy its `THIRD-PARTY-NOTICES.md` into `THIRD-PARTY.txt`. There's no CI, so this is done by hand:
 
-- **Every system** gets `--lto full`, which makes a check take about 10% less processor time. It hasn't been tried on
-  Windows yet.
+- **Every system** gets `--lto full`, which makes a check take about 10% less processor time.
 - **Linux** builds on a Mac with `--target x86_64-unknown-linux-musl`, which gives one static binary for
   every distribution. It needs LLVM's Clang and `ld.lld` (`BLOOD_CC`), and a folder with Alpine's
   `musl-dev`, `gcc` and `linux-headers` packages (`BLOOD_MUSL_SYSROOT`).

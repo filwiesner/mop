@@ -1,0 +1,223 @@
+rule bench.wildcard {
+  filed 2026-12-29
+  author "mop"
+  reason "Only for comparing how fast linters are."
+  when kotlin {
+    Import is import
+    Import named /\*$/
+  }
+  warning at Import "wildcard"
+  kotlin {
+    bad """
+      import a.*
+    """
+  }
+}
+rule bench.class-name {
+  filed 2026-12-29
+  author "mop"
+  reason "Only for comparing how fast linters are."
+  when kotlin {
+    Type is type-declaration
+    not Type named /^[A-Z][a-zA-Z0-9]*$/
+  }
+  warning at Type "class-name"
+  kotlin {
+    bad """
+      class a_b
+    """
+  }
+}
+rule bench.function-name {
+  filed 2026-12-29
+  author "mop"
+  reason "Only for comparing how fast linters are."
+  when kotlin {
+    Fun is function
+    not Fun is "override"
+    Fun named /^[A-Z0-9_][a-zA-Z0-9_]*$/
+    not Fun annotated "Composable"
+    not { Fun has result Made
+    Made named Fun }
+  }
+  warning at Fun "function-name"
+  kotlin {
+    bad """
+      fun A_b() { }
+    """
+  }
+}
+rule bench.enum-name {
+  filed 2026-12-29
+  author "mop"
+  reason "Only for comparing how fast linters are."
+  when kotlin {
+    Entry is enum-entry
+    not Entry named /^[A-Z][_a-zA-Z0-9]*$/
+  }
+  warning at Entry "enum-name"
+  kotlin {
+    bad """
+      enum class A { b }
+    """
+  }
+}
+rule bench.parameter-name {
+  filed 2026-12-29
+  author "mop"
+  reason "Only for comparing how fast linters are."
+  when kotlin {
+    Fun is function
+    not Fun is "override"
+    Fun has parameter Param
+    not Param named /^[a-z][A-Za-z0-9]*$/
+  }
+  warning at Param "parameter-name"
+  kotlin {
+    bad """
+      fun a(B: C) { }
+    """
+  }
+}
+rule bench.constructor-parameter-name {
+  filed 2026-12-29
+  author "mop"
+  reason "Only for comparing how fast linters are."
+  when kotlin {
+    Type is type-declaration
+    Type has parameter Param
+    not Param is "override"
+    not Param named /^[a-z][A-Za-z0-9]*$/
+  }
+  warning at Param "constructor-parameter-name"
+  kotlin {
+    bad """
+      class A(val B: C)
+    """
+  }
+}
+rule bench.generic-catch {
+  filed 2026-12-29
+  author "mop"
+  reason "Only for comparing how fast linters are."
+  when kotlin {
+    Catch is catch
+    Catch has type Caught
+    Caught named /^(ArrayIndexOutOfBoundsException|Error|Exception|IllegalMonitorStateException|IndexOutOfBoundsException|NullPointerException|RuntimeException|Throwable)$/
+  }
+  warning at Catch "generic-catch"
+  kotlin {
+    bad """
+      fun a() { try { b() } catch (e: Exception) { c() } }
+    """
+  }
+}
+rule bench.generic-throw {
+  filed 2026-12-29
+  author "mop"
+  reason "Only for comparing how fast linters are."
+  when kotlin {
+    Throw is throw
+    Throw evaluates-to Made
+    Made named /^(Error|Exception|RuntimeException|Throwable)$/
+  }
+  warning at Throw "generic-throw"
+  kotlin {
+    bad """
+      fun a() { throw Exception("b") }
+    """
+  }
+}
+rule bench.empty-catch {
+  filed 2026-12-29
+  author "mop"
+  reason "Only for comparing how fast linters are."
+  when kotlin {
+    Catch is catch
+    Catch is empty
+    not Catch contains comment Note
+    not Catch named /^(_|(ignore|expected).*)$/
+  }
+  warning at Catch "empty-catch"
+  kotlin {
+    bad """
+      fun a() { try { b() } catch (e: C) { } }
+    """
+  }
+}
+rule bench.garbage-collection {
+  filed 2026-12-29
+  author "mop"
+  reason "Only for comparing how fast linters are."
+  when kotlin {
+    Call calls /^(gc|runFinalization)$/
+    Call written /^(System|Runtime\.getRuntime\(\))\./
+  }
+  warning at Call "garbage-collection"
+  kotlin {
+    bad """
+      fun a() { System.gc() }
+    """
+  }
+}
+rule bench.many-parameters {
+  filed 2026-12-29
+  author "mop"
+  reason "Only for comparing how fast linters are."
+  when kotlin {
+    Fun is function
+    not Fun is "override"
+    at-least 6 Param { Fun has parameter Param }
+  }
+  warning at Fun "many-parameters"
+  kotlin {
+    bad """
+      fun a(b: C, d: C, e: C, f: C, g: C, h: C) { }
+    """
+  }
+}
+rule bench.lateinit {
+  filed 2026-12-29
+  author "mop"
+  reason "Only for comparing how fast linters are."
+  when kotlin {
+    Late is property
+    Late is "lateinit"
+  }
+  warning at Late "lateinit"
+  kotlin {
+    bad """
+      class A { lateinit var b: C }
+    """
+  }
+}
+rule bench.not-implemented {
+  filed 2026-12-29
+  author "mop"
+  reason "Only for comparing how fast linters are."
+  when kotlin {
+    Call is call
+    Call written /^(TODO|NotImplementedError)$/
+  }
+  warning at Call "not-implemented"
+  kotlin {
+    bad """
+      fun a() { TODO() }
+    """
+  }
+}
+rule bench.return-from-finally {
+  filed 2026-12-29
+  author "mop"
+  reason "Only for comparing how fast linters are."
+  when kotlin {
+    Finally is finally
+    Finally contains return Out
+  }
+  warning at Out "return-from-finally"
+  kotlin {
+    bad """
+      fun a() { try { b() } finally { return } }
+    """
+  }
+}

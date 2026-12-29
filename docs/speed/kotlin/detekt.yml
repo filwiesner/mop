@@ -1,0 +1,9 @@
+config: {validation: false}
+processors: {active: false}
+console-reports:
+  active: true
+  exclude: [ProjectStatisticsReport, ComplexityReport, NotificationReport, FindingsReport, FileBasedFindingsReport]
+output-reports: {active: false}
+bench:
+  active: true
+  Checks: {active: true}

@@ -1,0 +1,214 @@
+rule bench.force-cast {
+  filed 2026-12-29
+  author "mop"
+  reason "Only for comparing how fast linters are."
+  when swift {
+    Cast is operation
+    Cast named "as!"
+  }
+  warning at Cast "force-cast"
+  swift {
+    bad """
+      let a = b as! C
+    """
+  }
+}
+rule bench.force-try {
+  filed 2026-12-29
+  author "mop"
+  reason "Only for comparing how fast linters are."
+  when swift {
+    Try is try
+    Try is forced
+  }
+  warning at Try "force-try"
+  swift {
+    bad """
+      let a = try! b()
+    """
+  }
+}
+rule bench.weak-delegate {
+  filed 2026-12-29
+  author "mop"
+  reason "Only for comparing how fast linters are."
+  when swift {
+    Prop is property
+    Prop named /[dD]elegate$/
+    not Prop is "weak"
+    not Prop is "unowned"
+    not Prop is local
+    Home is class
+    Home has property Prop
+  }
+  warning at Prop "weak-delegate"
+  swift {
+    bad """
+      class A { var delegate: B? }
+    """
+  }
+}
+rule bench.fatal-error-message {
+  filed 2026-12-29
+  author "mop"
+  reason "Only for comparing how fast linters are."
+  when swift {
+    Call calls "fatalError"
+    any { not Call has argument Any
+    all { Call has argument Text
+    Text written /^""$/ } }
+  }
+  warning at Call "fatal-error-message"
+  swift {
+    bad """
+      func a() { fatalError() }
+    """
+  }
+}
+rule bench.explicit-init {
+  filed 2026-12-29
+  author "mop"
+  reason "Only for comparing how fast linters are."
+  when swift {
+    Call is call
+    Call named "init"
+    Call has receiver Made
+    Made written /^[A-Z][A-Za-z0-9_.<>]*$/
+  }
+  warning at Call "explicit-init"
+  swift {
+    bad """
+      let a = B.init(c: 1)
+    """
+  }
+}
+rule bench.large-tuple {
+  filed 2026-12-29
+  author "mop"
+  reason "Only for comparing how fast linters are."
+  when swift {
+    Tuple named "tuple"
+    at-least 5 Part { Tuple has type-argument Part }
+  }
+  warning at Tuple "large-tuple"
+  swift {
+    bad """
+      let a: (B, B, B, B, B)
+    """
+  }
+}
+rule bench.legacy-random {
+  filed 2026-12-29
+  author "mop"
+  reason "Only for comparing how fast linters are."
+  when swift {
+    Call calls /^(arc4random|arc4random_uniform|drand48)$/
+  }
+  warning at Call "legacy-random"
+  swift {
+    bad """
+      let a = arc4random()
+    """
+  }
+}
+rule bench.legacy-constructor {
+  filed 2026-12-29
+  author "mop"
+  reason "Only for comparing how fast linters are."
+  when swift {
+    Call calls /^(CGRectMake|CGPointMake|CGSizeMake|CGVectorMake|NSMakePoint|NSMakeSize|NSMakeRect|NSMakeRange|UIEdgeInsetsMake|NSEdgeInsetsMake|UIOffsetMake)$/
+  }
+  warning at Call "legacy-constructor"
+  swift {
+    bad """
+      let a = NSMakeRange(1, 2)
+    """
+  }
+}
+rule bench.direct-init {
+  filed 2026-12-29
+  author "mop"
+  reason "Only for comparing how fast linters are."
+  when swift {
+    Call calls /^(Bundle|NSError|UIDevice)$/
+    not Call has argument Any
+  }
+  warning at Call "direct-init"
+  swift {
+    bad """
+      let a = Bundle()
+    """
+  }
+}
+rule bench.fail-message {
+  filed 2026-12-29
+  author "mop"
+  reason "Only for comparing how fast linters are."
+  when swift {
+    Call calls "XCTFail"
+    any { not Call has argument Any
+    all { Call has argument Text
+    Text written /^""$/ } }
+  }
+  warning at Call "fail-message"
+  swift {
+    bad """
+      func a() { XCTFail() }
+    """
+  }
+}
+rule bench.delegate-protocol {
+  filed 2026-12-29
+  author "mop"
+  reason "Only for comparing how fast linters are."
+  when swift {
+    Type is protocol
+    Type named /Delegate$/
+    not Type has supertype Any
+    not Type annotated "objc"
+  }
+  warning at Type "delegate-protocol"
+  swift {
+    bad """
+      protocol ADelegate { }
+    """
+  }
+}
+rule bench.private-over-fileprivate {
+  filed 2026-12-29
+  author "mop"
+  reason "Only for comparing how fast linters are."
+  when swift {
+    Thing is top-level
+    Thing is "fileprivate"
+    not Thing is extension
+  }
+  warning at Thing "private-over-fileprivate"
+  swift {
+    bad """
+      fileprivate class A { }
+    """
+  }
+}
+rule bench.single-test-class {
+  filed 2026-12-29
+  author "mop"
+  reason "Only for comparing how fast linters are."
+  when swift {
+    First is class
+    First has supertype One
+    One named /^(XCTestCase|QuickSpec)$/
+    Second is class
+    Second has supertype Two
+    Two named /^(XCTestCase|QuickSpec)$/
+    any { First before Second
+    Second before First }
+  }
+  warning at First "single-test-class"
+  swift {
+    bad """
+      final class A: XCTestCase { }
+      final class B: XCTestCase { }
+    """
+  }
+}
