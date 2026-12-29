@@ -195,8 +195,8 @@ rule kotlin.readable.single-use-function {
     Fun is "private"
     Fun lines at-most 3
     not Fun has annotation Mark
-    # Has no code to put elsewhere
-    not Fun is "external"
+    # An `external` one has no code to put elsewhere
+    Fun has body Body
     Use is call
     Use named Fun
     not Fun contains call Use
