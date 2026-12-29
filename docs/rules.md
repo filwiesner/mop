@@ -301,7 +301,8 @@ Item is nullable
   `written` as anything.
 - In Swift, `protocol A: B, C`, `protocol A: B & C` and `protocol A where Self: B & C` mean the same, so each has the
   supertypes `B` and `C`. An extension's `where Self: B` is only a condition, which rules can't see yet.
-- A `type-parameter` has a `type` for each thing it has to be: `T` in `<T : Shape>` has the type `Shape`.
+- A `type-parameter` has a `type` for each thing it has to be: `T` in `<T : Shape>` has the type `Shape`, and in Swift's
+  `<T: Shape & Sendable>` it has two.
 
 Many types aren't written down. `typed` and `returns` also find those that are clear from the rest of the file:
 

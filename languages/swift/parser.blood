@@ -679,7 +679,7 @@ fn SwiftParser.type_parameters(mut p: SwiftParser, mut e: Draft) {
         p.expect(.Name)
         if p.kind() == .Colon {
             p.advance()
-            t.bounds.push(p.type_form())
+            t.bounds = p.type_form().each_of()
         }
         t.from = p.tokens[start].start
         t.to = std.num.max(t.from, p.end())
