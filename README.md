@@ -84,6 +84,7 @@ You don't have to write these yourself: show your agent some code you don't like
 | [Ice Cubes](https://github.com/Dimillian/IceCubesApp) | Swift | 45,000 | 0.05 s | 29 MB |
 | [Wikipedia for iOS](https://github.com/wikimedia/wikipedia-ios) | Swift | 283,000 | 0.12 s | 62 MB |
 | [DuckDuckGo for Android](https://github.com/duckduckgo/Android) | Kotlin | 1,112,000 | 0.40 s | 184 MB |
+| [DuckDuckGo for macOS](https://github.com/duckduckgo/apple-browsers) | Swift | 1,176,000 | 0.37 s | 134 MB |
 
 [How that compares to detekt, ktlint and SwiftLint](docs/speed.md#next-to-other-linters)
 

@@ -8,63 +8,97 @@ A full check with mop 0.2.1 and the general rules, on an Apple M5 Pro:
 | [Ice Cubes](https://github.com/Dimillian/IceCubesApp) | Swift | 45,000 | 0.05 s | 29 MB |
 | [Wikipedia for iOS](https://github.com/wikimedia/wikipedia-ios) | Swift | 283,000 | 0.12 s | 62 MB |
 | [DuckDuckGo for Android](https://github.com/duckduckgo/Android) | Kotlin | 1,112,000 | 0.40 s | 184 MB |
+| [DuckDuckGo for macOS](https://github.com/duckduckgo/apple-browsers) | Swift | 1,176,000 | 0.37 s | 134 MB |
 
 These are medians of 11 runs, without the time to fetch the rules, which happens at most once an hour. `mop` uses up to
-six cores. On a small CI machine with two, the largest one took 2.1 s with mop 0.1.4.
+six cores. On a small CI machine with two, DuckDuckGo for Android took 2.1 s with mop 0.1.4.
 
 ## Next to other linters
 
-This only compares how fast they are, so each linter had the same few rules and everything else turned off:
+This compares how fast linters are and how much memory they need when they do the same work: over a million lines of code,
+with the same rules and everything else turned off. mop had rules written for this.
 
 <p><picture>
   <source media="(prefers-color-scheme: dark)" srcset="images/speed-dark.svg">
-  <img alt="How long a check takes when each linter has the same rules. 1.1 million lines of Kotlin with 2 rules: mop 0.33 seconds, ktlint 3.4, detekt 3.6. 283,000 lines of Swift with 3 rules: mop 0.07 seconds, SwiftLint 0.17." src="images/speed.svg">
+  <img alt="How long a check of over a million lines takes when both linters have the same rules. Kotlin with 14 rules: mop 0.38 seconds, detekt 4.3. Kotlin with 8 rules: mop 0.35 seconds, ktlint 4.3. Swift with 13 rules: mop 0.29 seconds, SwiftLint 0.65." src="images/speed.svg">
 </picture></p>
 
-| Project | Rules | Linter | Time | Processor time | Memory |
-|---|---|---|---|---|---|
-| Now in Android | 2 | mop | 0.02 s | 0.05 s | 10 MB |
-| | | ktlint | 0.83 s | 5.3 s | 436 MB |
-| | | detekt | 1.02 s | 6.9 s | 341 MB |
-| DuckDuckGo for Android | 2 | mop | 0.33 s | 1.3 s | 122 MB |
-| | | ktlint | 3.35 s | 24.8 s | 506 MB |
-| | | detekt | 3.63 s | 39.8 s | 4.5 GB |
-| DuckDuckGo for Android | 5 | mop | 0.37 s | 1.5 s | 130 MB |
-| | | detekt | 3.81 s | 41.0 s | 5.0 GB |
-| Ice Cubes | 3 | mop | 0.01 s | 0.06 s | 14 MB |
-| | | SwiftLint | 0.08 s | 0.30 s | 70 MB |
-| Wikipedia for iOS | 3 | mop | 0.07 s | 0.38 s | 43 MB |
-| | | SwiftLint | 0.17 s | 1.3 s | 104 MB |
+And the most memory that they needed at any time:
 
-ktlint and detekt need about half a second to start, even for a single file. That's most of their time in a small project.
+<p><picture>
+  <source media="(prefers-color-scheme: dark)" srcset="images/memory-dark.svg">
+  <img alt="How much memory the same checks need. Kotlin with 14 rules: mop 133 MB, detekt 2.4 GB. Kotlin with 8 rules: mop 125 MB, ktlint 526 MB. Swift with 13 rules: mop 73 MB, SwiftLint 184 MB." src="images/memory.svg">
+</picture></p>
+
+| Code | Rules | Linter | Time | Processor time | Memory |
+|---|---|---|---|---|---|
+| DuckDuckGo for Android | 14 | mop | 0.38 s | 1.6 s | 133 MB |
+| | | detekt, with a 2 GB heap | 4.33 s | 48.6 s | 2.4 GB |
+| | | detekt, with a 1 GB heap | 7.92 s | 90.4 s | 1.4 GB |
+| | | detekt, without a limit | 4.07 s | 44.9 s | 5.6 GB |
+| DuckDuckGo for Android | 8 | mop | 0.35 s | 1.4 s | 125 MB |
+| | | ktlint | 4.34 s | 29.5 s | 526 MB |
+| DuckDuckGo for macOS | 13 | mop | 0.29 s | 1.4 s | 73 MB |
+| | | SwiftLint | 0.65 s | 6.1 s | 184 MB |
+
+Java takes more memory when there's a lot of it, so the charts have detekt with a 2 GB heap: that's almost as fast. With
+512 MB it ran out. ktlint sets its own limit of 512 MB.
 
 ### What they looked for
 
-mop had rules written for this. These are the places that each linter found in the two large projects:
+These are the places that each found, and how many of those are the same:
 
-| Rule | mop | ktlint | detekt | SwiftLint |
-|---|---|---|---|---|
-| Wildcard imports | 762 | 762 | 762 | |
-| Names of classes | 48 | 35 | 37 | |
-| Names of functions | 7,297 | | 7,295 | |
-| `catch` for any exception | 355 | | 355 | |
-| Functions with 6 parameters or more | 313 | | 309 | |
-| `as!` | 310 | | | 310 |
-| `try!` | 14 | | | 14 |
-| Functions with 6 parameters or more, without those that have a default | 50 | | | 50 |
+| Same rules as detekt | mop | detekt | Both |
+|---|---|---|---|
+| `FunctionNaming` | 7,297 | 7,295 | 7,294 |
+| `LateinitUsage` | 3,326 | 3,325 | 3,325 |
+| `WildcardImport` | 762 | 762 | 762 |
+| `TooGenericExceptionCaught` | 355 | 355 | 355 |
+| `LongParameterList`, for functions | 313 | 313 | 313 |
+| `NotImplementedDeclaration` | 84 | 78 | 78 |
+| `TooGenericExceptionThrown` | 41 | 41 | 41 |
+| `ClassNaming` | 37 | 37 | 37 |
+| `ConstructorParameterNaming` | 28 | 28 | 28 |
+| `ExplicitGarbageCollectionCall` | 3 | 3 | 3 |
+| `FunctionParameterNaming` | 1 | 1 | 1 |
+| `EmptyCatchBlock`, `EnumNaming`, `ReturnFromFinally` | 0 | 0 | 0 |
 
-The first two are the "2 rules" and the first five the "5 rules". ktlint and detekt leave out classes with a `@Suppress` for
-them, which mop doesn't know about. ktlint can check the names of functions too, but it skips tests, so that isn't the
-same.
+| Same rules as ktlint | mop | ktlint | Both |
+|---|---|---|---|
+| `function-expression-body` | 3,227 | 3,283 | 3,225 |
+| `no-wildcard-imports` | 762 | 762 | 762 |
+| `function-naming` | 451 | 451 | 451 |
+| `property-naming` | 244 | 242 | 242 |
+| `class-naming` | 48 | 48 | 48 |
+| `mixed-condition-operators` | 9 | 9 | 9 |
+| `no-unit-return` | 4 | 4 | 4 |
+| `enum-entry-name-case` | 0 | 0 | 0 |
+
+| Same rules as SwiftLint | mop | SwiftLint | Both |
+|---|---|---|---|
+| `force_try` | 230 | 230 | 230 |
+| `force_cast` | 221 | 221 | 221 |
+| `weak_delegate` | 73 | 69 | 69 |
+| `single_test_class` | 50 | 50 | 50 |
+| `fatal_error_message` | 33 | 33 | 33 |
+| `large_tuple` | 24 | 28 | 24 |
+| `explicit_init` | 5 | 5 | 5 |
+| `legacy_random` | 4 | 4 | 4 |
+| `class_delegate_protocol`, `discouraged_direct_init`, `legacy_constructor`, `private_over_fileprivate`, `xctfail_message` | 0 | 0 | 0 |
+
+- **SwiftLint:** DuckDuckGo uses these rules itself. Two more of its rules are regexes that it wrote. With those, SwiftLint took
+  2.0 s and 1.7 GB, and mop as long as before.
+- **ktlint:** almost all of its rules are about layout, such as spaces and line breaks. mop doesn't look at that, so these
+  are the only ones that they share. DuckDuckGo uses all of them except `no-wildcard-imports`.
+- **detekt:** DuckDuckGo doesn't use it, so these are rules that mop can check too.
 
 ### How this was measured
 
 - On 29 December 2026, with mop 0.2.1, detekt 1.23.8, ktlint 2.0.0 and SwiftLint 0.65.1, on an M5 Pro with 18 cores and
-  64 GB of memory.
-- Each checked the same Kotlin or Swift files. These are medians of 11 runs, taking turns. Other programs were running.
-- ktlint and detekt ran from the command line on Java 21, without Gradle. ktlint also comes as a program that doesn't need
-  Java, but the one for macOS crashed.
-- detekt had `--parallel`, which is faster, and didn't look up types. Java takes more memory when there's a lot of it.
+  64 GB of memory. These are medians of 11 runs, taking turns. Other programs were running.
+- The code is 1,112,000 lines of Kotlin, and 1,176,000 lines of Swift from the `macOS` and `SharedPackages` folders of
+  [apple-browsers](https://github.com/duckduckgo/apple-browsers). Comments and annotations that turn off rules were
+  disabled, because mop doesn't know those of other linters.
+- detekt and ktlint ran from the command line on Java 21, without Gradle. detekt had `--parallel`, which is faster, and
+  didn't look up types. ktlint also comes as a program that doesn't need Java, but the one for macOS crashed.
 - SwiftLint ran without its cache, because mop reads every file again too.
-- With more rules, each of them takes longer. mop's general rules also need to know what's in other files, so checking one
-  file with them takes almost as long as checking them all.
