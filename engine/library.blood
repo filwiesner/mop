@@ -528,7 +528,7 @@ pub fn fetch_rules(url: str, cache: str, force: bool) -> Library needs { std.sys
     try {
         std.sys.Fs.make_dir_all(dir)?
         if copy is .None || (pin_of(url).1.is_empty() && (force || is_due(dir))) {
-            look_and_say_so(url, dir, force)?
+            with_spinner() { look_for_newer(url, dir, force)? }
             copy = read_copy(file, url)
         }
         problem = std.sys.Fs.read_text(looked_file(dir))?
@@ -542,20 +542,22 @@ pub fn fetch_rules(url: str, cache: str, force: bool) -> Library needs { std.sys
     library
 }
 
-/// Looks for newer rules, and says so on a terminal because it can take a few seconds.
-priv fn look_and_say_so(url: str, dir: str, force: bool) needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Process, std.tasks.Tasks } fails { std.sys.IoError } {
-    if !std.sys.Stdio.is_tty(2) {
-        return look_for_newer(url, dir, force)?
-    }
+/// Shows a spinner on a terminal during `work`, which can take a few seconds.
+/// Inline, so that `work` can use services that have to stay on this thread.
+@inline
+pub fn with_spinner<T>(work: || -> T from { work } fails E) -> T needs { std.sys.Stdio, std.tasks.Tasks } fails { E } {
     scope {
         let spinner = fork { spin("Updating rules") }
         defer std.tasks.Task.cancel(move spinner)
-        look_for_newer(url, dir, force)?
+        work()?
     }
 }
 
-/// Shows a spinner until it's cancelled, and then clears the line.
+/// Shows a spinner on a terminal until it's cancelled, and then clears the line.
 priv fn spin(what: str) needs { std.sys.Stdio, std.tasks.Tasks } {
+    if !std.sys.Stdio.is_tty(2) {
+        return
+    }
     let frames = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"]
     let i: u64 = 0
     try {
@@ -667,8 +669,9 @@ pub fn short(commit: str) -> str {
 /// In a Git hook, these would point Git at the project being checked.
 const PROJECT_VARIABLES: str = " GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_PREFIX GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES "
 
-/// Runs Git. It fails instead of asking for a password. A folder in a project can look like a
-/// repository of its own, with settings that run programs, so Git may only use one that has a `.git`.
+/// Runs Git. It fails instead of asking for a password in the terminal, though a program in `GIT_ASKPASS` can still give
+/// one. A folder in a project can look like a repository of its own, with settings that run programs, so Git may only
+/// use one that has a `.git`.
 priv fn git(args: Vec<str>, seconds: u64) -> str needs { std.sys.Env, std.sys.Process } fails { Stop } {
     let env: Vec<str> = ["GIT_TERMINAL_PROMPT=0", "SSH_ASKPASS=false", "SSH_ASKPASS_REQUIRE=force"]
     for (name, value) in std.sys.Env.vars() {

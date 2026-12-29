@@ -350,7 +350,8 @@ priv fn update(a: Args) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, st
         if pinned.is_empty() {
             continue
         }
-        let newest = newest_commit(address, cache_folder()?)?
+        let folder = cache_folder()?
+        let newest = with_spinner() { newest_commit(address, folder)? }
         if newest != pinned {
             say("There are newer rules than the pinned ${short(pinned)}. To use them, change the line in $CONFIG_FILE to:\n  rules $address at $newest\n")?
         }
