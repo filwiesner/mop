@@ -679,6 +679,14 @@ public class Facts {
     typeParameters(p, me);
     form("receiver", p.getReceiverTypeReference(), me, p);
     form("type", p.getTypeReference(), me, p);
+    for (var a : p.getAccessors()) {
+      var place = at(a.getNamePlaceholder().getTextOffset());
+      var name = a.isGetter() ? "get" : "set";
+      line(place, "accessor", name, detail("in", me), branches(a), details("modifiers", modifiers(a)));
+      var it = "accessor " + name + "@" + place;
+      for (var n : annotations(a.getAnnotationEntries())) line(place, "annotation", n, detail("in", it), branches(a));
+      if (a.getBodyExpression() != null) body(a.getBodyExpression(), it);
+    }
     return me;
   }
 

@@ -21,6 +21,10 @@ app/Stops.kt:13:5: warning: `refresh` is a suspend function, so it doesn't need
 
 It comes with [general rules](rules) for Kotlin, Compose, Swift and SwiftUI. Teams and projects can add their own.
 
+> [!WARNING]
+> `mop` is experimental. Everything about the syntax of `.mop` files can still change, and a new version may not
+> understand rules that worked before.
+
 ## Install
 
 Paste this to your coding agent, in the root of your project:
@@ -35,7 +39,7 @@ and sets up `AGENTS.md` and a Git hook. It doesn't touch your code.
 
 You can [read what it's told](docs/install.md) first, or [install it by hand](docs/install-by-hand.md).
 
-`mop` is still a prototype. It's written in [Blood](https://github.com/anomalyco/blood).
+`mop` is written in [Blood](https://github.com/anomalyco/blood).
 
 ## How it works
 

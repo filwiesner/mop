@@ -57,7 +57,7 @@ pub struct VerbSpec {
 }
 
 /// What a variable can be. `type` is any of class, interface, object, enum, struct, protocol and actor.
-pub const KINDS: str = " function init deinit constructor parameter property context class interface object enum enum-entry struct protocol actor extension type-declaration import comment call reference macro if guard when switch loop do defer try catch await return throw break continue assignment operation ternary branch condition subject body finally target value operand doc tag type type-argument type-parameter annotation supertype receiver input result argument lambda default "
+pub const KINDS: str = " function init deinit constructor parameter property accessor context class interface object enum enum-entry struct protocol actor extension type-declaration import comment call reference macro if guard when switch loop do defer try catch await return throw break continue assignment operation ternary branch condition subject body finally target value operand doc tag type type-argument type-parameter annotation supertype receiver input result argument lambda default "
 
 /// What `is` can ask about besides kinds. The languages' own modifiers are in quotes: `Fun is "suspend"`.
 pub const WORDS: str = " top-level local last nullable delegated safe-call callable repeated passed rethrows null string number boolean empty else alone leaving unused left right forced optional labelled function-type tuple "

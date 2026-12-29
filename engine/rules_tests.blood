@@ -34,6 +34,34 @@ test "Kotlin that rules leave alone" {
         let p = compile("rules", [])?
         let cases: Vec<(str, str)> = [
             ("kotlin.strict.no-empty-catch", "fun a() { try { save() } catch (alreadySaved: IOException) { } }")
+            ("kotlin.readable.nested-lambdas", "val a = b { c { d() } }")
+            ("kotlin.readable.long-lambda-line", """
+            val names = subscribersOfThisNewsletter
+                .filter { it.isActive && it.hasConfirmedTheirAddress && !it.hasUnsubscribed && it.wantsNews }
+                .map { it.name }
+            """)
+            ("kotlin.readable.long-lambda-line", """
+            val names = subscribersOfThisNewsletter.filter { it.isActive && it.hasConfirmedTheirAddress && !it.isGone }
+                .map { it.name }
+            """)
+            ("kotlin.readable.mixed-conditions", "fun a() { if (isLate || isLost || isClosed) stop() }")
+            ("kotlin.readable.mixed-conditions", "fun a() { if (isOpen && stops.any { it.isLate || it.isLost }) stop() }")
+            ("kotlin.readable.mixed-without-parentheses", "fun a() { if ((b) && (c || d)) stop() }")
+            ("kotlin.readable.mixed-without-parentheses", "fun a() { if ((b && c) || (d && e)) stop() }")
+            ("kotlin.readable.busy-if", "fun a(): Error? { if (b || c) return failure(1, \"d\"); return null }")
+            ("kotlin.readable.busy-if", "fun a() { val b = if (c != null && d != null) c.cut(d) else c ?: d }")
+            ("kotlin.readable.single-use-function", "private fun a() = 1\nval b = a() + a()")
+            ("kotlin.readable.single-use-function", "private external fun a(): Int\nval b = a()")
+            ("kotlin.readable.single-use-function", "private fun a() = 1\nval b = a()\nval c = ::a")
+            ("kotlin.readable.single-use-function", """
+            private fun total(): Int {
+                val all = stops.map { it.count }
+                val open = all.filter { it > 0 }
+                return open.sum()
+            }
+
+            val shown = total()
+            """)
             ("kotlin.strict.no-empty-catch", "fun a() { try { file.close() } catch (_: IOException) { } }")
             ("kotlin.strict.no-empty-catch", "fun a(): Int { try { return text.toInt() } catch (_: NumberFormatException) { }; return 0 }")
             ("kotlin.strict.no-empty-catch", "fun a() { try { save() } catch (e: IOException) { /* only a cache */ } }")
@@ -339,6 +367,9 @@ test "Kotlin that rules report" {
     provide { std.sys.Host } {
         let p = compile("rules", [])?
         let cases: Vec<(str, str)> = [
+            ("kotlin.readable.mixed-without-parentheses", "fun a() { if ((b) && c || d) stop() }")
+            ("kotlin.readable.mixed-without-parentheses", "fun a() { if (b || c || d && (e)) stop() }")
+            ("kotlin.readable.mixed-conditions", "fun a() {\n    if (b ||\n        c && d) stop()\n}")
             ("compose.one-layout", """
             @Composable
             fun Stop() {

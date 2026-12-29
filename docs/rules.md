@@ -1,5 +1,9 @@
 # Writing rules
 
+> [!WARNING]
+> `mop` is experimental, and all of this syntax can still change. After updating `mop`, run `mop test` to see whether
+> your rules still work.
+
 A **matcher** describes a pattern and gives it a name. A **rule** combines matchers and conditions, and
 says what to report.
 
@@ -63,6 +67,7 @@ rule compose.element-takes-modifier {
 | `type-argument` | a type or call, such as `Text` in `List<Text>` or `load<Text>()` |
 | `type-parameter` | a declaration, such as `T` in `class Box<T>` |
 | `default` | a parameter or property |
+| `accessor` | a property, such as [`get` or `didSet`](#accessors) |
 | `annotation`, `supertype` | a declaration. Types have annotations too |
 | `doc` | a declaration |
 
@@ -99,7 +104,7 @@ Most have parts of their own:
 | `condition` | `if`, `guard`, `when`, `switch`, a `while` loop, a Swift `for … where` or `catch` |
 | `branch` | `if`, `when`, `switch`. The last one can be `else`. A `guard` only has an `else` |
 | `subject` | what a `when` or `switch` looks at, or what a `for` loop goes through |
-| `body` | a loop, a Kotlin `try`, a Swift `do` or `defer`, or a [function](#bodies-of-functions) |
+| `body` | a loop, a Kotlin `try`, a Swift `do` or `defer`, a [function](#bodies-of-functions) or an [accessor](#accessors) |
 | `catch`, `finally` | a Kotlin `try`. A Swift `do` has `catch` |
 | `value` | `return`, `throw` and `assignment` |
 | `target` | what an `assignment` changes. `a++` and `a += 1` are assignments too |
@@ -169,8 +174,37 @@ not Body uses Param
 
 - Only `has` finds the body of a function. `Code is body` and `Code contains body Inner` are about the other ones.
 - It isn't a block of its own: what `Fun contains-directly`, `Body` does too.
-- The code of a `get`, `set` or `didSet` isn't a `body`, because rules can't ask about those themselves. Neither is that
-  of an anonymous function. A lambda is a `lambda`.
+- The code of a `get`, `set` or `didSet` is the `body` of that [`accessor`](#accessors), and works the same way. That of an
+  anonymous function isn't a `body`. A lambda is a `lambda`.
+
+### Accessors
+
+What a property does when it's read or changed is an `accessor`, named after its keyword: `"get"`, `"set"`, and in Swift
+also `"willSet"`, `"didSet"` or a rare one such as `"_read"`, `"_modify"` or `"init"`. This finds delegates that should be `weak`, without those that are computed:
+
+```
+Home is class
+Home has property Prop
+Prop named /[dD]elegate$/
+not Prop is "weak"
+not {
+  Prop has accessor Getter
+  Getter named "get"
+}
+```
+
+- Swift can leave out the `get`, as in `var size: Int { width * height }`. That's a `"get"` too.
+- They're what the code says. `var size: Int { get }` in a protocol has a `"get"`, and Kotlin's `private set` is a `"set"`.
+- Only one with code has a `body`, so `Getter has body Body` leaves those two out. `Setter is empty` finds `set { }`.
+- What's in front of one, or Swift's `async` and `throws` after it, is about that one: `Getter annotated "MainActor"`,
+  `Setter is "private"`.
+- In Kotlin, a property with a `get` can still store a value, when that uses `field`. Add `not Getter uses "field"` to find
+  only those that are computed.
+- `Setter contains call Save` asks about the code in one, and `Setter before Getter` about their order.
+- `Setter uses "newValue"` only finds setters that don't name the value themselves, as in Swift's `set(size) { }`. Rules
+  can't see that name.
+- An accessor isn't a block of its own: what it contains, `Prop contains-directly` too.
+- Swift's `subscript` isn't something rules can see, so neither are its accessors.
 
 ## Lines
 
@@ -300,7 +334,10 @@ Item is nullable
 - `some View` and `any View` are both named `"View"`, and are `"some"` and `"any"`. Swift's `View!` is `forced`.
 - A function that doesn't say what it returns still has a `result` named `"Unit"` or `"Void"`, but that isn't
   `written` as anything.
-- A `type-parameter` has a `type` for each thing it has to be: `T` in `<T : Shape>` has the type `Shape`.
+- In Swift, `protocol A: B, C`, `protocol A: B & C` and `protocol A where Self: B & C` mean the same, so each has the
+  supertypes `B` and `C`. An extension's `where Self: B` is only a condition, which rules can't see yet.
+- A `type-parameter` has a `type` for each thing it has to be: `T` in `<T : Shape>` has the type `Shape`, and in Swift's
+  `<T: Shape & Sendable>` it has two.
 
 Many types aren't written down. `typed` and `returns` also find those that are clear from the rest of the file:
 
@@ -511,7 +548,8 @@ warning at Time "`{Call}({Time})` doesn't say which unit it is"
 - `optional` keeps a rule off until a project turns it on with `use`. A shared rule should be on only when it needs
   nothing but the language and its UI toolkit, and either prevents a real problem or follows advice most people accept.
   Put the group into the name of an optional one, so that projects can turn on all of it: `kotlin.style.…` when the code
-  does the same either way, `kotlin.strict.…` when it can cause problems but is sometimes fine.
+  does the same either way, `kotlin.strict.…` when it can cause problems but is sometimes fine, and
+  `kotlin.readable.…` when it works but is hard to follow in a review.
 - `needs app` keeps a rule out of projects whose config says `library`.
 - `needs kotlin "2.4"` keeps a rule out of projects that use an older version. It knows `kotlin`, `swift`
   and `ios`, which is the oldest iOS the app supports.

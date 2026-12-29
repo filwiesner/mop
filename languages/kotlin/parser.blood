@@ -753,7 +753,7 @@ priv fn KotlinParser.function(mut p: KotlinParser, move e: Draft, parent: u64, i
     if !p.file.entities[me].types.any({ t => t.0 == "type" }) && p.kind() != .Assign {
         p.file.entities[me].set_type(TypeForm { name: "Unit" })
     }
-    p.own_body(me, me)
+    p.own_body(me, me, me)
     p.close(me)
 }
 
@@ -763,19 +763,20 @@ priv fn KotlinParser.type_of(mut p: KotlinParser, e: u64) {
     p.file.entities[e].set_type(t)
 }
 
-/// Reads the body of function or constructor `e` as a part of it, if it has one.
-priv fn KotlinParser.own_body(mut p: KotlinParser, e: u64, target: u64) {
+/// Reads the body of `e` as a part of it, if it has one. The code in there belongs to `parent`: function or constructor
+/// `e` itself, or the property of accessor `e`.
+priv fn KotlinParser.own_body(mut p: KotlinParser, e: u64, parent: u64, target: u64) {
     let is_block = p.kind() == .OpenBrace
     if !is_block && p.kind() != .Assign {
         return
     }
     let first = std.num.min(p.at + 1, p.tokens.len() - 1)
-    let me = p.open_flow("body", "", e, e)
+    let me = p.open_flow("body", "", parent, e)
     let is_leaving = p.tokens[first].kind is .Return | .Throw
     if !is_block {
         p.file.entities[me].at = p.tokens[first].start
     }
-    p.body(e, target)
+    p.body(parent, target)
     if is_block && p.was_empty {
         p.file.entities[e].words.push("empty")
         p.file.entities[me].words.push("empty")
@@ -955,8 +956,8 @@ priv fn KotlinParser.accessor(mut p: KotlinParser, property: u64) -> bool {
     if p.kind() == .Semicolon {
         p.advance()
     }
-    let ignored = p.entity("", property)
-    p.modifiers(mut ignored)
+    let before = p.entity("", property)
+    p.modifiers(mut before)
     if p.is_name("field") && (p.ahead(1) is .Assign | .Colon) {
         // An explicit backing field: `field = mutableListOf()`.
         p.advance()
@@ -970,24 +971,32 @@ priv fn KotlinParser.accessor(mut p: KotlinParser, property: u64) -> bool {
     if !p.is_name("get") && !p.is_name("set") {
         return p.back_to(start, error)
     }
-    let word = p.text(p.at)
-    p.file.skip_doc(p.tokens[start].start)
-    p.advance()
-    if p.kind() == .OpenParen {
-        let after = p.after_group(p.at)
+    let has_code = p.ahead(1) == .OpenParen
+    if has_code {
+        let after = p.after_group(p.at + 1)
         if after == NONE || !(p.tokens[after].kind is .OpenBrace | .Assign | .Colon) {
             return p.back_to(start, error)
         }
+    } else if !(p.tokens[p.at + 1].newline || p.ahead(1) is .Semicolon | .CloseBrace | .End) {
+        return p.back_to(start, error)
+    }
+    p.file.skip_doc(p.tokens[start].start)
+    let word = p.text(p.at)
+    let me = p.open_flow("accessor", word, property, property)
+    p.file.describe_accessor(me, before.annotations, before.modifiers)
+    p.advance()
+    if has_code {
         p.skip_group()
         if p.kind() == .Colon {
             p.advance()
             p.skip_type()
         }
-        p.body(property, NONE)
-    } else if !(p.tokens[p.at].newline || p.kind() is .Semicolon | .CloseBrace | .End) {
-        return p.back_to(start, error)
+        p.own_body(me, property, NONE)
     }
-    for m in ignored.modifiers {
+    p.file.entities[me].from = p.file.entities[me].at
+    p.file.entities[me].to = p.tokens[p.at - 1].end
+    p.close(me)
+    for m in before.modifiers {
         // `private set`
         p.file.entities[property].modifiers.push("$m $word")
     }
@@ -1113,7 +1122,7 @@ priv fn KotlinParser.initializer(mut p: KotlinParser, parent: u64) -> bool {
             }
         }
     }
-    p.own_body(me, NONE)
+    p.own_body(me, me, NONE)
     p.close(me)
     true
 }
