@@ -227,6 +227,22 @@ pub fn SourceFile.modifies(f: SourceFile, e: u64, c: u64) -> bool {
     link != SMALL_NONE && f.links[link.to_u64()].modifies.contains(c)
 }
 
+/// The closest thing that each entity is nested in, or `NONE`. That's not always what it's `inside`: a reference in an
+/// argument is `inside` nothing.
+pub fn SourceFile.nesting(f: SourceFile) -> Vec<u64> {
+    let out: Vec<u64> = Vec.with_capacity(f.entities.len())
+    let last = NONE
+    for e in 0..f.entities.len() {
+        // The one before it, or something around that.
+        while last != NONE && f.entities[last].next() <= e {
+            last = out[last]
+        }
+        out.push(last)
+        last = e
+    }
+    out
+}
+
 /// The calls that call `e` is chained onto, in the order they're written.
 pub fn SourceFile.chained_onto(f: SourceFile, e: u64) -> Vec<u64> {
     let link = f.entities[e].link

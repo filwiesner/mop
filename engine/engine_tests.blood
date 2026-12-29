@@ -277,6 +277,18 @@ test "what doesn't depend on the match is only worked out once" {
     assert among_calls("First is call\nHome is function\nHome uses /d/\nHome contains call First", 3000, 0)? == "3001"
     assert among_calls("First is call\nnot {\nHome uses /e/\nHome contains call First\n}", 3000, 0)? == "3001"
     assert among_calls("First is call\nfile uses /d/", 3000, 0)? == "3001"
+    // Neither side is about the match.
+    assert among_calls("First is call\nLater evaluates-to Value\nLater is argument", 3000, 0)? == "3001"
+    assert among_calls("First is call\nnot {\nHome is class\nHome uses /b/\n}", 3000, 0)? == "3001"
+    assert among_calls("First is call\nnot Home is \"private\"", 3000, 0)? == "3001"
+}
+
+test "what's around something is found without going through the file" {
+    for around in ["contains", "encloses", "contains-directly"] {
+        assert among_calls("First is call\nHome $around call First", 3000, 0)? == "3001"
+    }
+    assert among_calls("First is argument\nHome has argument First", 3000, 0)? == "3001"
+    assert reported("Inner calls \"c\"\nFound contains call Inner", "fun a() { b({ c() }) }\nfun d() { c() }")? == "a b   d"
 }
 
 test "mop gives up on conditions that look at too much" {
