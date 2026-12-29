@@ -86,7 +86,7 @@ You don't have to write these yourself: show your agent some code you don't like
 | [DuckDuckGo for Android](https://github.com/duckduckgo/Android) | Kotlin | 1,112,000 | 0.40 s | 184 MB |
 | [DuckDuckGo for macOS](https://github.com/duckduckgo/apple-browsers) | Swift | 1,176,000 | 0.37 s | 134 MB |
 
-[How that compares to detekt, ktlint and SwiftLint](docs/speed.md#next-to-other-linters)
+[How that compares to detekt, ktlint, SwiftLint and swift-format](docs/speed.md#next-to-other-linters)
 
 ## Documentation
 

@@ -46,7 +46,7 @@ And the most memory that they needed at any time:
 
 ### The rules
 
-The rules that come with these linters differ in small ways, and most of them only exist in one. So all of them got rules
+The rules that come with these linters differ in small ways, and some only exist in one. So all of them got rules
 written for this, [which are here](speed/README.md) with all the settings. Each linter found this many places:
 
 | Kotlin | Places | Swift | Places |
