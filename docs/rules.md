@@ -329,7 +329,10 @@ Item is nullable
 - `some View` and `any View` are both named `"View"`, and are `"some"` and `"any"`. Swift's `View!` is `forced`.
 - A function that doesn't say what it returns still has a `result` named `"Unit"` or `"Void"`, but that isn't
   `written` as anything.
-- A `type-parameter` has a `type` for each thing it has to be: `T` in `<T : Shape>` has the type `Shape`.
+- In Swift, `protocol A: B, C`, `protocol A: B & C` and `protocol A where Self: B & C` mean the same, so each has the
+  supertypes `B` and `C`. An extension's `where Self: B` is only a condition, which rules can't see yet.
+- A `type-parameter` has a `type` for each thing it has to be: `T` in `<T : Shape>` has the type `Shape`, and in Swift's
+  `<T: Shape & Sendable>` it has two.
 
 Many types aren't written down. `typed` and `returns` also find those that are clear from the rest of the file:
 
@@ -525,7 +528,8 @@ matcher team.outside-callbacks(Outer, Call) {
 - `optional` keeps a rule off until a project turns it on with `use`. A shared rule should be on only when it needs
   nothing but the language and its UI toolkit, and either prevents a real problem or follows advice most people accept.
   Put the group into the name of an optional one, so that projects can turn on all of it: `kotlin.style.…` when the code
-  does the same either way, `kotlin.strict.…` when it can cause problems but is sometimes fine.
+  does the same either way, `kotlin.strict.…` when it can cause problems but is sometimes fine, and
+  `kotlin.readable.…` when it works but is hard to follow in a review.
 - `needs app` keeps a rule out of projects whose config says `library`.
 - `needs kotlin "2.4"` keeps a rule out of projects that use an older version. It knows `kotlin`, `swift`
   and `ios`, which is the oldest iOS the app supports.

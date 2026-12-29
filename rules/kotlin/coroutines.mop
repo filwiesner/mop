@@ -157,7 +157,9 @@ rule kotlin.cancellable-suspend-coroutine {
     """
 
     good """
-      suspend fun read(): String = suspendCancellableCoroutine { c -> reader.read { c.resume(it) } }
+      suspend fun read(): String = suspendCancellableCoroutine { c ->
+          reader.read { c.resume(it) }
+      }
     """
   }
 }

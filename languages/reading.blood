@@ -59,6 +59,8 @@ pub struct TypeForm {
     pub takes: Vec<TypeForm> = []
     pub returns: Vec<TypeForm> = []
     pub bounds: Vec<TypeForm> = []
+    /// What Swift's `A & B` is made of.
+    pub all_of: Vec<TypeForm> = []
 }
 
 /// Declares `e` with this type, unless it couldn't be read.
@@ -77,6 +79,30 @@ pub fn Draft.only_type(mut e: Draft, part: str, t: TypeForm) {
     }
 }
 
+/// What Swift's `A & B` is made of, or just the type itself. What's in front of it goes for each, as in
+/// `@unchecked Sendable & A`.
+pub fn TypeForm.each_of(t: TypeForm) -> Vec<TypeForm> {
+    if t.all_of.is_empty() {
+        return [t.clone()]
+    }
+    let out = t.all_of.clone()
+    for i in 0..out.len() {
+        out[i].annotations.append_move(t.annotations.clone())
+        out[i].modifiers.append_move(t.modifiers.clone())
+    }
+    out
+}
+
+/// Says that `e` extends `t`. Swift's `A & B` means the same as `A, B` there, so those are two supertypes. One that's
+/// said twice, as in `protocol A: B where Self: B`, is still one.
+pub fn Draft.extend(mut e: Draft, t: TypeForm) {
+    for one in t.each_of() {
+        if !e.types.any({ known => known.0 == "supertype" && known.1.name == one.name }) {
+            e.types.push(("supertype", one.clone()))
+        }
+    }
+}
+
 /// The name of its type, or nothing.
 pub fn Draft.type_name(e: Draft) -> str {
     for (part, t) in e.types {
@@ -91,7 +117,7 @@ pub fn Draft.type_name(e: Draft) -> str {
 pub fn Draft.bind(mut e: Draft, name: str, bound: TypeForm) {
     for i in 0..e.types.len() {
         if e.types[i].0 == "type-parameter" && e.types[i].1.name == name {
-            e.types[i].1.bounds.push(bound.clone())
+            e.types[i].1.bounds.append_move(bound.each_of())
         }
     }
 }

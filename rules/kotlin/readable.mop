@@ -1,0 +1,241 @@
+# Code that's hard to follow in a review. Fixes keep the code where it's read, so none of them is "move it to a function".
+
+rule kotlin.readable.nested-lambdas {
+  filed 2026-12-29
+  optional
+  reason "Two lambdas on one line have to be read from the inside out, while keeping track of whose `it` is whose."
+
+  when kotlin {
+    Outer is lambda
+    Outer lines 1
+    Outer contains lambda Inner
+    # Short ones can be read twice
+    Outer line-length at-least 80
+  }
+  warning at Outer "there's a lambda inside this one; put the inner one on its own line"
+
+  kotlin {
+    bad """
+      val hasOverlap = shifts.any { shift -> shifts.any { it != shift && it.overlaps(shift) } }
+    """
+
+    good """
+      val hasOverlap = shifts.any { shift ->
+          shifts.any { it != shift && it.overlaps(shift) }
+      }
+    """
+  }
+}
+
+rule kotlin.readable.long-lambda-line {
+  filed 2026-12-29
+  optional
+  reason "What comes after a lambda is easy to miss on a long line, because the reader is still busy with what's in it."
+
+  when kotlin {
+    Step has lambda Block
+    Block line-length at-least 90
+    any {
+      all {
+        Next has receiver Before
+        Before evaluates-to Step
+        Before lines 1
+        # Not on a line of its own, which is usually shorter
+        Next line-length at-least 90
+      }
+      all {
+        Next is operation
+        Next named "?:"
+        Next lines 1
+        Next has operand Side
+        Side evaluates-to Step
+      }
+    }
+  }
+  info at Step "this line goes on after a lambda; put each step on its own line, or name a part of it with a `val` right above"
+
+  kotlin {
+    bad """
+      val names = stops.filter { it.isOpen && it.hasShelter }.map { it.name.trim().uppercase() }.sorted()
+    """
+
+    good """
+      val names = stops
+          .filter { it.isOpen && it.hasShelter }
+          .map { it.name.trim().uppercase() }
+          .sorted()
+    """
+
+    good """
+      // Long, but nothing comes after the lambda
+      val late = departures.filter { it.isRealtime && !it.isCancelled && it.expected > it.planned + tolerance }
+    """
+  }
+}
+
+rule kotlin.readable.mixed-conditions {
+  filed 2026-12-29
+  optional
+  reason "In a long condition with both `&&` and `||`, a reader has to work out what belongs together before what it means. A name says what it means, and the details are still right there."
+
+  when kotlin {
+    Choice has condition Condition
+    Condition contains-directly operation And
+    And named "&&"
+    Condition contains-directly operation Or
+    Or named "||"
+    any {
+      Condition lines at-least 2
+      Condition line-length at-least 81
+    }
+  }
+  warning at Condition "this long condition mixes `&&` and `||`; name its parts with a `val` right above, not with a function"
+
+  kotlin {
+    bad """
+      if (order.isPaid && (order.address != null || order.isPickup || order.isDigital)) ship(order)
+    """
+
+    good """
+      val canBeDelivered = order.address != null || order.isPickup || order.isDigital
+      if (order.isPaid && canBeDelivered) ship(order)
+    """
+
+    good """
+      // Short enough to see what belongs together
+      if (order.isPaid && (order.isPickup || order.isDigital)) ship(order)
+    """
+  }
+}
+
+rule kotlin.readable.mixed-without-parentheses {
+  filed 2026-12-29
+  optional
+  reason "`&&` goes before `||`, but a reader shouldn't have to think of that to know what belongs together."
+
+  when kotlin {
+    Choice has condition Condition
+    # `kotlin.readable.mixed-conditions` reports longer ones
+    Condition lines 1
+    Condition line-length at-most 80
+    Condition contains-directly operation Or
+    Or named "||"
+    Or has operand Side
+    Side evaluates-to And
+    And named "&&"
+    # With parentheses, the side has more in it than the operation
+    Side written And
+  }
+  warning at And "put parentheses around this `&&`, to show that it goes before the `||`"
+
+  kotlin {
+    bad """
+      if (cart.isEmpty() || user == null && !allowsGuests) close()
+    """
+
+    good """
+      if (cart.isEmpty() || (user == null && !allowsGuests)) close()
+    """
+  }
+}
+
+rule kotlin.readable.busy-if {
+  filed 2026-12-29
+  optional
+  reason "The condition and what it does both need attention here, and one line gives no place to stop in between."
+
+  when kotlin {
+    Choice is if
+    Choice lines 1
+    Choice has condition Condition
+    Condition contains-directly operation Joined
+    Joined named /^(&&|\|\|)$/
+    Choice has branch Branch
+    any {
+      all {
+        Branch contains call Outer
+        Outer has argument Value
+        Value contains call Inner
+        Inner has argument Any
+      }
+      all {
+        Branch contains operation Fallback
+        Fallback named "?:"
+        Fallback contains call Any
+      }
+    }
+  }
+  info at Choice "both halves of this `if` do a lot; put the second one in braces, on its own lines"
+
+  kotlin {
+    bad """
+      if (user != null && cart.isNotEmpty()) orders += Order(user.id, cart.total(user.discount))
+    """
+
+    good """
+      if (user != null && cart.isNotEmpty()) {
+          orders += Order(user.id, cart.total(user.discount))
+      }
+    """
+
+    good """
+      // Simple enough for one line
+      if (user == null) return Checkout(cart, emptyList())
+    """
+  }
+}
+
+rule kotlin.readable.single-use-function {
+  filed 2026-12-29
+  optional
+  reason "To review the caller, a reader has to go and find this. A small function is worth that when it's used more than once."
+
+  when kotlin {
+    Fun is function
+    Fun is "private"
+    Fun lines at-most 3
+    not Fun has annotation Mark
+    # An `external` one has no code to put elsewhere
+    Fun has body Body
+    Use is call
+    Use named Fun
+    not Fun contains call Use
+    not {
+      at-least 2 Same {
+        # First, because few things have this name
+        Same named Fun
+        any {
+          Same is call
+          # `::isEmpty`
+          Same is reference
+        }
+      }
+    }
+    not {
+      at-least 2 Overload {
+        Overload is function
+        Overload named Fun
+      }
+    }
+  }
+  info at Fun "`{Fun}` is only used once; put its code there, with a `val` to name the result"
+
+  kotlin {
+    bad """
+      class Timetable(private val departures: List<Departure>) {
+          fun title() = if (isOver()) "No more buses today" else "Next buses"
+
+          private fun isOver() = departures.none { it.isUpcoming }
+      }
+    """
+
+    good """
+      class Timetable(private val departures: List<Departure>) {
+          fun title(): String {
+              val isOver = departures.none { it.isUpcoming }
+              return if (isOver) "No more buses today" else "Next buses"
+          }
+      }
+    """
+  }
+}

@@ -822,3 +822,43 @@ test "a match is only added once, however many there are" {
     assert out.len() == MANY_MATCHES * 3 + 2
     assert out[1] == [0, 1] && out[MANY_MATCHES * 3] == [MANY_MATCHES * 3 - 1, 1]
 }
+
+test "delegate protocols are for classes, as SwiftLint sees it" {
+    let rule = """
+        rule team.class-delegate {
+          filed 2026-12-29
+          reason "Test."
+          when swift {
+            Delegate is protocol
+            Delegate named /Delegate$/
+            not Delegate annotated "objc"
+            not {
+              Delegate has supertype Parent
+              Parent named /^(class|AnyObject|NSObjectProtocol|Actor)$|Delegate$/
+            }
+          }
+          warning at Delegate "found"
+          swift {
+            bad "protocol ADelegate { }"
+          }
+        }
+        """
+    let p = Program.link(parse_definitions(rule)?)?
+    let k = p.find("team.class-delegate") ?? NONE
+    // The examples of `class_delegate_protocol` in SwiftLint 0.65.1.
+    for (code, is_found) in [
+        ("protocol FooDelegate: class {}", false), ("protocol FooDelegate: class, BarDelegate {}", false), ("protocol Foo {}", false),
+        ("class FooDelegate {}", false), ("@objc protocol FooDelegate {}", false), ("@objc(MyFooDelegate)\n protocol FooDelegate {}", false),
+        ("protocol FooDelegate: BarDelegate {}", false), ("protocol FooDelegate: AnyObject {}", false), ("protocol FooDelegate: AnyObject & Foo {}", false),
+        ("protocol FooDelegate: Foo, AnyObject & Foo {}", false), ("protocol FooDelegate: Foo & AnyObject & Bar {}", false),
+        ("protocol FooDelegate: NSObjectProtocol {}", false), ("protocol FooDelegate where Self: BarDelegate {}", false),
+        ("protocol FooDelegate where Self: BarDelegate & Bar {}", false), ("protocol FooDelegate where Self: Foo & BarDelegate & Bar {}", false),
+        ("protocol FooDelegate where Self: AnyObject {}", false), ("protocol FooDelegate where Self: NSObjectProtocol {}", false),
+        ("protocol FooDelegate: Actor {}", false),
+        ("protocol FooDelegate {}", true), ("protocol FooDelegate: Bar {}", true), ("protocol FooDelegate: Foo & Bar {}", true),
+        ("protocol FooDelegate where Self: StringProtocol {}", true), ("protocol FooDelegate where Self: A & B {}", true),
+    ] {
+        let f = read_all(.Swift, "A.swift", code.clone(), false).finish()
+        assert !p.run(k, f).is_empty() == is_found
+    }
+}
