@@ -472,18 +472,31 @@ fn SwiftParser.type_itself(mut p: SwiftParser) -> TypeForm {
     } else {
         t = p.type_part(start)
         if p.kind() == .And && !t.name.is_empty() && p.is_type_start(p.at + 1) {
+            let all_of = p.parts_of(t, start)
             while p.kind() == .And && p.is_type_start(p.at + 1) {
                 p.advance()
                 let after = p.at
-                let _ = p.type_part(after)
+                let part = p.type_part(after)
+                all_of.append_move(p.parts_of(part, after))
             }
-            t = TypeForm { name: p.written_from(start) }
+            t = TypeForm { name: p.written_from(start), all_of }
         }
     }
     t.from = p.tokens[start].start
     t.to = std.num.max(t.from, p.end())
     p.depth -= 1
     t
+}
+
+/// The types that `t`, which was just read from token `start` on, adds to an `A & B`. For `(B & C)` that's two.
+fn SwiftParser.parts_of(p: SwiftParser, t: TypeForm, start: u64) -> Vec<TypeForm> {
+    if !t.all_of.is_empty() {
+        return t.all_of.clone()
+    }
+    let one = t.clone()
+    one.from = p.tokens[start].start
+    one.to = std.num.max(one.from, p.end())
+    [one]
 }
 
 /// Reads one type, up to a `&`.
@@ -679,7 +692,7 @@ fn SwiftParser.type_parameters(mut p: SwiftParser, mut e: Draft) {
     p.expect(.Greater)
 }
 
-/// Reads `where A: B, C == D` onto the type parameters of `e`.
+/// Reads `where A: B, C == D` onto the type parameters of `e`. For a protocol, `where Self: A` is a supertype.
 fn SwiftParser.constraints(mut p: SwiftParser, mut e: Draft) {
     if p.kind() != .Where {
         return
@@ -690,7 +703,11 @@ fn SwiftParser.constraints(mut p: SwiftParser, mut e: Draft) {
         if p.kind() == .Colon {
             p.advance()
             let bound = p.type_form()
-            e.bind(one.name, bound)
+            if e.kind == "protocol" && one.name == "Self" {
+                e.extend(bound)
+            } else {
+                e.bind(one.name, bound)
+            }
         } else if p.kind() == .Assign && p.tokens[p.at].close == p.at + 2 {
             p.skip(2)
             let _ = p.type_form()
@@ -846,7 +863,7 @@ fn SwiftParser.type_declaration(mut p: SwiftParser, move e: Draft) {
 fn SwiftParser.supertypes(mut p: SwiftParser, mut e: Draft) {
     loop {
         p.advance()
-        e.types.push(("supertype", p.type_form()))
+        e.extend(p.type_form())
         if p.kind() != .Comma {
             break
         }
