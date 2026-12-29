@@ -76,8 +76,16 @@ You don't have to write these yourself: show your agent some code you don't like
 
 ## Speed
 
-`mop` checks 1.1 million lines of Kotlin in 0.45 seconds on an Apple M5 Pro, so it can run on every commit.
-[More measurements](docs/speed.md)
+`mop` is fast enough to run on every commit. This is a full check on an Apple M5 Pro:
+
+| Project | Language | Lines | Time | Memory |
+|---|---|---|---|---|
+| [Now in Android](https://github.com/android/nowinandroid) | Kotlin | 31,000 | 0.05 s | 19 MB |
+| [Ice Cubes](https://github.com/Dimillian/IceCubesApp) | Swift | 45,000 | 0.05 s | 29 MB |
+| [Wikipedia for iOS](https://github.com/wikimedia/wikipedia-ios) | Swift | 283,000 | 0.12 s | 62 MB |
+| [DuckDuckGo for Android](https://github.com/duckduckgo/Android) | Kotlin | 1,112,000 | 0.40 s | 184 MB |
+
+[How that compares to detekt, ktlint and SwiftLint](docs/speed.md#next-to-other-linters)
 
 ## Documentation
 
