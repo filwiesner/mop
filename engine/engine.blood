@@ -1586,8 +1586,8 @@ priv fn Program.step(p: Program, c: Condition, f: SourceFile, m: Vec<u64>, mut o
             for alternative in inner {
                 let found: Vec<Vec<u64>> = []
                 p.step(alternative, f, m, mut found, mut answers)
-                for x in found {
-                    add_new(x.clone(), first, mut out, mut seen)
+                for x in move found {
+                    add_new(move x, first, mut out, mut seen)
                 }
             }
         }
