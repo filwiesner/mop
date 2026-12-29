@@ -197,6 +197,8 @@ pub struct Atom {
     pub text: str = ""
     /// `text` is a regex. It's compiled when the definitions are linked, and is then number `pattern`.
     pub is_regex: bool = false
+    /// The regex has a `\.`, so it's about more than the last part of a name.
+    pub has_dot: bool = false
     pub pattern: u64 = NONE
     pub object: u64 = NONE
     /// Which of the matcher's texts goes here, or `NONE`.
