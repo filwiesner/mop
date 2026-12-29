@@ -3,16 +3,12 @@ namespace mop
 // Finds conditions that can never be true, such as a function that has an argument. It works out what
 // each variable could be from every condition about it, and complains when nothing is left.
 
-/// A set of kinds, one bit for each word in `KINDS`.
-priv fn kinds(words: str) -> u64 {
-    let out: u64 = 0
-    let bit: u64 = 1
-    for k in std.text.split_whitespace(KINDS) {
+/// The kinds among `words`, which have a space around each. `type-declaration` isn't one of its own, but several.
+priv fn kinds(words: str) -> Marks {
+    let out = NO_MARKS
+    for k in std.text.split_whitespace(words) {
         if k != "type-declaration" {
-            if words.contains(" $k ") {
-                out = out | bit
-            }
-            bit = bit * 2
+            out = out.with(term(k))
         }
     }
     out
@@ -24,16 +20,17 @@ const FORMS: str = " type type-argument supertype receiver input result "
 /// What can be a single value.
 const VALUES: str = " argument default branch condition subject value operand "
 
-priv fn any_kind() -> u64 {
-    kinds(KINDS)
-}
+// These are asked for with every condition, so they're worked out while building.
+const ANY_KIND: Marks = kinds(KINDS)
+/// What code can be in, at any depth.
+const ANY_CODE: Marks = FLOW_MARKS.either(kinds("$TYPES extension enum-entry function init deinit constructor parameter property call macro argument lambda "))
 
-priv fn one_kind(word: str) -> u64 {
+priv fn one_kind(word: str) -> Marks {
     if word == "type-declaration" { kinds(TYPES) } else { kinds(" $word ") }
 }
 
 /// What can directly have something of this kind. Code can be in almost anything, but parts can't.
-priv fn holders(kind: str) -> u64 {
+priv fn holders(kind: str) -> Marks {
     match kind {
         "argument" => kinds(" call ")
         "parameter" => kinds(" function init class enum ")
@@ -60,7 +57,7 @@ priv fn holders(kind: str) -> u64 {
         "default" => kinds(" parameter property ")
         "supertype" => kinds("$TYPES extension ")
         "annotation" => kinds("$TYPES extension enum-entry accessor function init deinit constructor parameter property context catch type-parameter$FORMS")
-        "lambda" => any_code()
+        "lambda" => ANY_CODE
         // `if let a = b`
         "property" => kinds("$TYPES extension condition ")
         // Members. What's local to a function is code inside it.
@@ -68,14 +65,8 @@ priv fn holders(kind: str) -> u64 {
     }
 }
 
-/// What code can be in, at any depth.
-priv fn any_code() -> u64 {
-    let flow = std.text.join([k.clone() for k in std.text.split_whitespace(KINDS) if is_flow(k)], " ")
-    kinds("$TYPES extension enum-entry function init deinit constructor parameter property call macro argument lambda $flow ")
-}
-
 /// What a word that isn't a kind can be said of.
-priv fn word_kinds(word: str) -> u64 {
+priv fn word_kinds(word: str) -> Marks {
     match word {
         "null" => kinds(VALUES)
         "string" => kinds(VALUES)
@@ -97,7 +88,7 @@ priv fn word_kinds(word: str) -> u64 {
         "repeated" => kinds(" call ")
         "passed" => kinds(" property ")
         "rethrows" => kinds(" catch ")
-        "last" => any_kind()
+        "last" => ANY_KIND
         _ => kinds("$TYPES extension enum-entry function init deinit constructor parameter property ")
     }
 }
@@ -105,14 +96,14 @@ priv fn word_kinds(word: str) -> u64 {
 /// What each of a definition's variables could be.
 priv struct Sense {
     /// For each definition, what its variables could be. Starts at anything and only gets narrower.
-    known: Vec<Vec<u64>>
+    known: Vec<Vec<Marks>>
     problem: Option<BadDefinition> = .None
 }
 
-priv fn kind_names(set: u64) -> str {
+priv fn kind_names(set: Marks) -> str {
     let out: Vec<str> = []
     for k in std.text.split_whitespace(KINDS) {
-        if k != "type-declaration" && set & one_kind(k) != 0 {
+        if k != "type-declaration" && set.has(term(k)) {
             out.push(if " aeiou".contains(k[0..1]) { "an $k" } else { "a $k" })
         }
     }
@@ -126,8 +117,8 @@ priv fn kind_names(set: u64) -> str {
 }
 
 /// What the subject and the object of a condition could be, when it's true.
-priv fn sides(a: Atom) -> (u64, u64) {
-    let all = any_kind()
+priv fn sides(a: Atom) -> (Marks, Marks) {
+    let all = ANY_KIND
     match a.verb {
         .Is => {
             if a.hole != NONE {
@@ -141,14 +132,14 @@ priv fn sides(a: Atom) -> (u64, u64) {
             }
         }
         .HasModifier => (kinds("$TYPES comment doc extension accessor function init deinit constructor parameter property type-parameter$FORMS"), all)
-        .Has => if a.hole != NONE { (any_kind(), all) } else { (holders(a.text), if a.text == "property" { kinds(" property parameter ") } else { one_kind(a.text) }) }
+        .Has => if a.hole != NONE { (ANY_KIND, all) } else { (holders(a.text), if a.text == "property" { kinds(" property parameter ") } else { one_kind(a.text) }) }
         .Encloses => if a.hole != NONE { (all, all) } else { (kinds("$TYPES extension enum-entry function init deinit constructor parameter property call macro "), if a.text == "property" { kinds(" property parameter ") } else { one_kind(a.text) }) }
         .Written => (kinds(" comment doc tag reference operation ternary operand branch condition subject body finally target value try await return throw assignment call argument default receiver type type-argument type-parameter input result annotation supertype import "), all)
         .Contains => if a.hole != NONE { (all, all) } else { (all, if a.text == "property" { kinds(" property parameter ") } else { one_kind(a.text) }) }
         .ContainsDirectly => if a.hole != NONE { (all, all) } else { (all, if a.text == "property" { kinds(" property parameter ") } else { one_kind(a.text) }) }
         // Only the name of an annotation is known, not where it is.
-        .Lines => (all ^ kinds(" annotation "), all)
-        .LineLength => (all ^ kinds(" annotation "), all)
+        .Lines => (all.without(kinds(" annotation ")), all)
+        .LineLength => (all.without(kinds(" annotation ")), all)
         .Calls => (kinds(" call "), all)
         .Inferred => (kinds(" function property "), all)
         .CallsMatching => (kinds(" call "), all)
@@ -161,9 +152,9 @@ priv fn sides(a: Atom) -> (u64, u64) {
     }
 }
 
-priv fn Sense.narrow(mut s: Sense, p: Program, d: u64, line: u64, mut could: Vec<u64>, variable: u64, to: u64) {
-    let left = could[variable] & to
-    if left == 0 && could[variable] != 0 && s.problem is .None {
+priv fn Sense.narrow(mut s: Sense, p: Program, d: u64, line: u64, mut could: Vec<Marks>, variable: u64, to: Marks) {
+    let left = could[variable].both(to)
+    if left == NO_MARKS && could[variable] != NO_MARKS && s.problem is .None {
         let one = p.definitions[d]
         s.problem = .Some(BadDefinition { name: one.name.clone(), problem: Problem {
             line
@@ -173,7 +164,7 @@ priv fn Sense.narrow(mut s: Sense, p: Program, d: u64, line: u64, mut could: Vec
     could[variable] = left
 }
 
-priv fn Sense.go(mut s: Sense, p: Program, d: u64, conditions: Vec<Condition>, mut could: Vec<u64>) {
+priv fn Sense.go(mut s: Sense, p: Program, d: u64, conditions: Vec<Condition>, mut could: Vec<Marks>) {
     for c in conditions {
         match c {
             .Test(a) => {
@@ -198,12 +189,12 @@ priv fn Sense.go(mut s: Sense, p: Program, d: u64, conditions: Vec<Condition>, m
                 s.go(p, d, inner, mut inside)
             }
             .Any(inner) => {
-                let together: Vec<u64> = [0 for _ in could]
+                let together: Vec<Marks> = [NO_MARKS for _ in could]
                 for alternative in inner {
                     let one = could.clone()
                     s.go(p, d, [alternative.clone()], mut one)
                     for i in 0..one.len() {
-                        together[i] = together[i] | one[i]
+                        together[i] = together[i].either(one[i])
                     }
                 }
                 for i in 0..could.len() {
@@ -221,18 +212,18 @@ priv fn Sense.go(mut s: Sense, p: Program, d: u64, conditions: Vec<Condition>, m
 
 /// Fails for the first condition that can never be true.
 pub fn Program.check_sense(p: Program) fails { Stop } {
-    let s = Sense { known: [[any_kind() for _ in d.variables] for d in p.definitions] }
+    let s = Sense { known: [[ANY_KIND for _ in d.variables] for d in p.definitions] }
     // Matchers can use each other, so this repeats until nothing gets narrower.
     let changed = true
     while changed {
         changed = false
         for d in 0..p.definitions.len() {
-            let all: Vec<u64> = [0 for _ in p.definitions[d].variables]
+            let all: Vec<Marks> = [NO_MARKS for _ in p.definitions[d].variables]
             for v in p.definitions[d].variants {
-                let could: Vec<u64> = [any_kind() for _ in p.definitions[d].variables]
+                let could: Vec<Marks> = [ANY_KIND for _ in p.definitions[d].variables]
                 s.go(p, d, v.conditions, mut could)
                 for i in 0..all.len() {
-                    all[i] = all[i] | could[i]
+                    all[i] = all[i].either(could[i])
                 }
             }
             if all != s.known[d] {
