@@ -27,10 +27,10 @@ for a in org/jetbrains/kotlin/kotlin-compiler-embeddable/$kotlin org/jetbrains/k
 done
 "$here/../../../mop" facts "$repo" | grep -E '^[^	]*\.kts?	' |
   # The compiler's side doesn't list some parts of other things, or say what's empty.
-  awk -F'\t' '$3 !~ /^(argument|lambda|default)$/ && !($3 == "receiver" && $5 ~ /^in=(call|reference) /) && !($3 == "annotation" && $5 !~ /^in=(type|type-argument|type-parameter|supertype|receiver|input|result) /)' |
+  awk -F'\t' '$3 !~ /^(argument|lambda|default)$/ && !($3 == "receiver" && $5 ~ /^in=(call|reference) /) && !($3 == "annotation" && $5 !~ /^in=(type|type-argument|type-parameter|supertype|receiver|input|result|accessor) /)' |
   sed -E 's/	inferred=[^	]*$//
   /	(comment|doc|tag)	|	in=tag /s/	written=[^	]*//
-  /	(function|init|constructor|catch|tag)	/{
+  /	(function|init|constructor|accessor|catch|tag)	/{
     s/	words=empty(	|$)/\1/
     s/(	words=[^	]*),empty/\1/
     s/(	words=)empty,/\1/

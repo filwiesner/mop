@@ -100,7 +100,7 @@ Most have parts of their own:
 | `condition` | `if`, `guard`, `when`, `switch`, a `while` loop, a Swift `for … where` or `catch` |
 | `branch` | `if`, `when`, `switch`. The last one can be `else`. A `guard` only has an `else` |
 | `subject` | what a `when` or `switch` looks at, or what a `for` loop goes through |
-| `body` | a loop, a Kotlin `try`, a Swift `do` or `defer`, or a [function](#bodies-of-functions) |
+| `body` | a loop, a Kotlin `try`, a Swift `do` or `defer`, a [function](#bodies-of-functions) or an [accessor](#accessors) |
 | `catch`, `finally` | a Kotlin `try`. A Swift `do` has `catch` |
 | `value` | `return`, `throw` and `assignment` |
 | `target` | what an `assignment` changes. `a++` and `a += 1` are assignments too |
@@ -170,13 +170,13 @@ not Body uses Param
 
 - Only `has` finds the body of a function. `Code is body` and `Code contains body Inner` are about the other ones.
 - It isn't a block of its own: what `Fun contains-directly`, `Body` does too.
-- The code of a `get`, `set` or `didSet` isn't a `body` but in an [`accessor`](#accessors). That of an anonymous function
-  isn't a `body` either. A lambda is a `lambda`.
+- The code of a `get`, `set` or `didSet` is the `body` of that [`accessor`](#accessors), and works the same way. That of an
+  anonymous function isn't a `body`. A lambda is a `lambda`.
 
 ### Accessors
 
 What a property does when it's read or changed is an `accessor`, named after its keyword: `"get"`, `"set"`, and in Swift
-also `"willSet"` or `"didSet"`. This finds delegates that should be `weak`, without those that are computed:
+also `"willSet"`, `"didSet"` or a rare one such as `"_read"`, `"_modify"` or `"init"`. This finds delegates that should be `weak`, without those that are computed:
 
 ```
 Home is class
@@ -190,10 +190,15 @@ not {
 ```
 
 - Swift can leave out the `get`, as in `var size: Int { width * height }`. That's a `"get"` too.
-- They're what the code says. `var size: Int { get }` in a protocol has a `"get"`, and Kotlin's `private set` is a `"set"`,
-  both without code.
-- `Setter contains call Save` and `not Setter uses "newValue"` ask about the code in one, and `Setter before Getter` about
-  their order.
+- They're what the code says. `var size: Int { get }` in a protocol has a `"get"`, and Kotlin's `private set` is a `"set"`.
+- Only one with code has a `body`, so `Getter has body Body` leaves those two out. `Setter is empty` finds `set { }`.
+- What's in front of one, or Swift's `async` and `throws` after it, is about that one: `Getter annotated "MainActor"`,
+  `Setter is "private"`.
+- In Kotlin, a property with a `get` can still store a value, when that uses `field`. Add `not Getter uses "field"` to find
+  only those that are computed.
+- `Setter contains call Save` asks about the code in one, and `Setter before Getter` about their order.
+- `Setter uses "newValue"` only finds setters that don't name the value themselves, as in Swift's `set(size) { }`. Rules
+  can't see that name.
 - An accessor isn't a block of its own: what it contains, `Prop contains-directly` too.
 - Swift's `subscript` isn't something rules can see, so neither are its accessors.
 
