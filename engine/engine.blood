@@ -1442,6 +1442,7 @@ priv fn Program.step(p: Program, c: Condition, f: SourceFile, m: Vec<u64>, mut o
                 start[i] = m[args[i]]
             }
             let first = out.len()
+            let seen: Set<Vec<u64>> = Set.new()
             let is_shared = args.len() <= 2
             let key = (k, if args.is_empty() { NONE } else { start[0] }, if args.len() < 2 { NONE } else { start[1] })
             let solved: Vec<Vec<u64>> = []
@@ -1463,9 +1464,7 @@ priv fn Program.step(p: Program, c: Condition, f: SourceFile, m: Vec<u64>, mut o
                     extended[args[i]] = inner[i]
                 }
                 // The matcher's own variables are gone, so different matches can now look alike.
-                if !contains_match(out, first, extended) {
-                    out.push(move extended)
-                }
+                push_new(mut out, first, mut seen, move extended)
             }
         }
         .Not(inner) => {
@@ -1475,13 +1474,12 @@ priv fn Program.step(p: Program, c: Condition, f: SourceFile, m: Vec<u64>, mut o
         }
         .Any(inner) => {
             let first = out.len()
+            let seen: Set<Vec<u64>> = Set.new()
             for alternative in inner {
                 let found: Vec<Vec<u64>> = []
                 p.step(alternative, f, m, mut found, mut answers)
-                for x in found {
-                    if !contains_match(out, first, x) {
-                        out.push(x.clone())
-                    }
+                for x in move found {
+                    push_new(mut out, first, mut seen, move x)
                 }
             }
         }
@@ -1515,6 +1513,25 @@ priv fn without_repeats(move matches: Vec<Vec<u64>>, needed: Vec<u64>, kept: Vec
         }
     }
     out
+}
+
+/// Adds a match, unless it's the same as one after `first`. Comparing it with each of them is quickest while there are
+/// few. After that they're also in `seen`, because a file can have thousands.
+priv fn push_new(mut out: Vec<Vec<u64>>, first: u64, mut seen: Set<Vec<u64>>, move m: Vec<u64>) {
+    if out.len() - first < MANY_MATCHES {
+        if !contains_match(out, first, m) {
+            out.push(move m)
+        }
+        return
+    }
+    if seen.is_empty() {
+        for i in first..out.len() {
+            let _ = seen.insert(out[i].clone())
+        }
+    }
+    if seen.insert(m.clone()) {
+        out.push(move m)
+    }
 }
 
 priv fn contains_match(all: Vec<Vec<u64>>, from: u64, m: Vec<u64>) -> bool {
