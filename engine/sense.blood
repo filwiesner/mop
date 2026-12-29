@@ -38,6 +38,7 @@ priv fn holders(kind: str) -> u64 {
         "argument" => kinds(" call ")
         "parameter" => kinds(" function init class enum ")
         "context" => kinds(" function property ")
+        "accessor" => kinds(" property ")
         "enum-entry" => kinds(" enum ")
         "catch" => kinds(" try do ")
         "finally" => kinds(" try ")

@@ -150,7 +150,7 @@ test "rules see the bodies of functions" {
 }
 
 test "conditions that can never be true are refused" {
-    for (body, is_possible) in [("Found is function\nFound has argument Value", false), ("Found is function\nFound has parameter Param\nParam has argument Any", false), ("Found calls \"a\"\nnot Found has parameter Param", false), ("Found calls \"a\"\nFound is \"suspend\"", false), ("any {\nFound is function\nFound calls \"a\"\n}\nFound has argument Value", true), ("Found has receiver Scope", true), ("Found is function\nFound has operand Side", false), ("Found is call\nFound is forced", false), ("Found is annotation\nFound lines 1", false), ("Found is function\nFound has body Body\nBody is empty", true), ("Found is property\nFound has body Body", false)] {
+    for (body, is_possible) in [("Found is function\nFound has argument Value", false), ("Found is function\nFound has parameter Param\nParam has argument Any", false), ("Found calls \"a\"\nnot Found has parameter Param", false), ("Found calls \"a\"\nFound is \"suspend\"", false), ("any {\nFound is function\nFound calls \"a\"\n}\nFound has argument Value", true), ("Found has receiver Scope", true), ("Found is function\nFound has operand Side", false), ("Found is call\nFound is forced", false), ("Found is annotation\nFound lines 1", false), ("Found is function\nFound has body Body\nBody is empty", true), ("Found is property\nFound has body Body", false), ("Found is property\nFound has accessor Getter", true), ("Found is function\nFound has accessor Getter", false)] {
         let p = Program.link(parse_definitions("matcher a.b(Found) {\nreason \"r\"\nwhen {\n$body\n}\n}")?)?
         assert (try p.check_sense()).is_ok() == is_possible
     }
@@ -586,6 +586,67 @@ test "types can be asked about" {
     assert reported("Found has result Result\nFound is function\nResult written \"Unit\"", code)? == "a"
     assert reported("Found has result Result\nFound is function\nResult named \"Unit\"", code)? == "a f"
     assert reported("Found has type Type\nType has receiver Scope\nScope named \"H\"", code)? == "g"
+}
+
+/// The names that a rule for Swift with these conditions reports in some code.
+priv fn found_in_swift(conditions: str, code: str) -> str fails { Problem, BadDefinition } {
+    let text = """
+        rule x {
+        filed 2026-12-29
+        reason "r"
+        when swift { $conditions }
+        info at Found "m"
+        swift { bad "x" }
+        }
+        """
+    let p = Program.link(parse_definitions(text)?)?
+    let f = read_code(.Swift, "a.swift", code.clone(), false)
+    std.text.join([f.entities[found.entity].name.clone() for found in p.run(0, f)], " ")
+}
+
+test "accessors can be asked about" {
+    let swift = "class A { var a = 1; var b: B { c() }; var d: D { set { e = newValue } get { e } }; var f = 2 { didSet { g() } }; var h: H { get { i } set { } } }"
+    assert found_in_swift("Found has accessor Getter\nGetter named \"get\"", swift)? == "b d h"
+    assert found_in_swift("Found is property\nnot Found has accessor Any", swift)? == "a"
+    assert found_in_swift("Found has accessor Setter\nSetter named \"set\"\nnot Setter uses \"newValue\"", swift)? == "h"
+    assert found_in_swift("Found has accessor Setter\nSetter named \"set\"\nFound has accessor Getter\nGetter named \"get\"\nSetter before Getter", swift)? == "d"
+    assert found_in_swift("Watcher is accessor\nWatcher named \"didSet\"\nWatcher contains call Found", swift)? == "g"
+    assert found_in_swift("Prop is property\nProp contains-directly call Found", swift)? == "c g"
+    assert reported("Found has accessor Getter\nGetter named \"get\"", "class A {\n  val a = 1\n  val b: Int get() = c()\n  var d = 1\n    private set\n  val e by lazy { 1 }\n}")? == "b"
+    assert reported("Found has accessor Setter\nSetter named \"set\"", "class A {\n  val b: Int get() = c()\n  var d = 1\n    private set\n}")? == "d"
+}
+
+test "delegates are weak, as SwiftLint sees it" {
+    let rule = """
+        Home is class
+        Home has property Found
+        Found named /[dD]elegate$$/
+        not Found is "weak"
+        not Found is "unowned"
+        not Found annotated /^(UIApplication|NSApplication|WKExtension)DelegateAdaptor$$/
+        not {
+          Found has accessor Getter
+          Getter named "get"
+        }
+        """
+    // The examples of `weak_delegate` in SwiftLint 0.65.1.
+    for (code, found) in [
+        ("class Foo {\n  weak var delegate: SomeProtocol?\n}", ""), ("class Foo {\n  weak var someDelegate: SomeDelegateProtocol?\n}", ""),
+        ("class Foo {\n  weak var delegateScroll: ScrollDelegate?\n}", ""), ("class Foo {\n  var scrollHandler: ScrollDelegate?\n}", ""),
+        ("func foo() {\n  var delegate: SomeDelegate\n}", ""), ("class Foo {\n  var delegateNotified: Bool?\n}", ""),
+        ("protocol P {\n var delegate: AnyObject? { get set }\n}", ""), ("class Foo {\n protocol P {\n var delegate: AnyObject? { get set }\n}\n}", ""),
+        ("class Foo {\n var computedDelegate: ComputedDelegate {\n return bar() \n} \n}", ""),
+        ("class Foo {\n var computedDelegate: ComputedDelegate {\n get {\n return bar()\n }\n }\n}", ""),
+        ("struct Foo {\n @UIApplicationDelegateAdaptor(AppDelegate.self) var appDelegate \n}", ""),
+        ("struct Foo {\n @NSApplicationDelegateAdaptor(AppDelegate.self) var appDelegate \n}", ""),
+        ("struct Foo {\n @WKExtensionDelegateAdaptor(ExtensionDelegate.self) var extensionDelegate \n}", ""),
+        ("class Foo {\n func makeDelegate() -> SomeDelegate {\n let delegate = SomeDelegate()\n return delegate\n }\n}", ""),
+        ("class Foo {\n var bar: Bool {\n let appDelegate = AppDelegate.bar\n return appDelegate.bar\n }\n}", ""), ("private var appDelegate: String?", ""),
+        ("class Foo {\n  var delegate: SomeProtocol?\n}", "delegate"), ("class Foo {\n  var scrollDelegate: ScrollDelegate?\n}", "scrollDelegate"),
+        ("class Foo {\n var delegate: SomeProtocol? {\n didSet {\n print(\"Updated delegate\")\n }\n }\n}", "delegate"),
+    ] {
+        assert found_in_swift(rule, code)? == found
+    }
 }
 
 test "comments can be asked about" {

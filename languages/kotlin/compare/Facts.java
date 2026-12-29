@@ -679,6 +679,7 @@ public class Facts {
     typeParameters(p, me);
     form("receiver", p.getReceiverTypeReference(), me, p);
     form("type", p.getTypeReference(), me, p);
+    for (var a : p.getAccessors()) line(at(a.getNamePlaceholder().getTextOffset()), "accessor", a.isGetter() ? "get" : "set", detail("in", me), branches(a));
     return me;
   }
 

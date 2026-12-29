@@ -130,7 +130,7 @@ pub fn is_part(kind: str) -> bool {
 }
 
 priv fn is_flow_part(kind: str) -> bool {
-    kind is "branch" | "condition" | "subject" | "body" | "finally" | "target" | "value" | "operand"
+    kind is "branch" | "condition" | "subject" | "body" | "accessor" | "finally" | "target" | "value" | "operand"
 }
 
 /// The kinds in `TYPES`. This is asked of everything in a file, so it doesn't build text to look for.

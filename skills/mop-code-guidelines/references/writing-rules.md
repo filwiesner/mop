@@ -80,6 +80,7 @@ rule shop.no-run-blocking {
 | a call to something | `Call calls "launch"`, which also finds `scope.launch { }` |
 | a part of it | `Fun has parameter Param`, `Call has argument Arg`, `Arg has lambda Block` |
 | that a function has code, unlike an `abstract` one | `Fun has body Body` |
+| that a property is computed, or what it does when it changes | `Prop has accessor Getter`, `Getter named "get"` |
 | its type | `Param typed "Modifier"`, `Fun returns "Flow"` |
 | a supertype, as written on the class itself | `Type extends "ViewModel"` |
 | an annotation | `Fun annotated "Composable"` |

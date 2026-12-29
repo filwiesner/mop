@@ -63,6 +63,7 @@ rule compose.element-takes-modifier {
 | `type-argument` | a type or call, such as `Text` in `List<Text>` or `load<Text>()` |
 | `type-parameter` | a declaration, such as `T` in `class Box<T>` |
 | `default` | a parameter or property |
+| `accessor` | a property, such as [`get` or `didSet`](#accessors) |
 | `annotation`, `supertype` | a declaration. Types have annotations too |
 | `doc` | a declaration |
 
@@ -169,8 +170,32 @@ not Body uses Param
 
 - Only `has` finds the body of a function. `Code is body` and `Code contains body Inner` are about the other ones.
 - It isn't a block of its own: what `Fun contains-directly`, `Body` does too.
-- The code of a `get`, `set` or `didSet` isn't a `body`, because rules can't ask about those themselves. Neither is that
-  of an anonymous function. A lambda is a `lambda`.
+- The code of a `get`, `set` or `didSet` isn't a `body` but in an [`accessor`](#accessors). That of an anonymous function
+  isn't a `body` either. A lambda is a `lambda`.
+
+### Accessors
+
+What a property does when it's read or changed is an `accessor`, named after its keyword: `"get"`, `"set"`, and in Swift
+also `"willSet"` or `"didSet"`. This finds delegates that should be `weak`, without those that are computed:
+
+```
+Home is class
+Home has property Prop
+Prop named /[dD]elegate$/
+not Prop is "weak"
+not {
+  Prop has accessor Getter
+  Getter named "get"
+}
+```
+
+- Swift can leave out the `get`, as in `var size: Int { width * height }`. That's a `"get"` too.
+- They're what the code says. `var size: Int { get }` in a protocol has a `"get"`, and Kotlin's `private set` is a `"set"`,
+  both without code.
+- `Setter contains call Save` and `not Setter uses "newValue"` ask about the code in one, and `Setter before Getter` about
+  their order.
+- An accessor isn't a block of its own: what it contains, `Prop contains-directly` too.
+- Swift's `subscript` isn't something rules can see, so neither are its accessors.
 
 ## Lines
 
