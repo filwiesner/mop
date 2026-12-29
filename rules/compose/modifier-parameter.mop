@@ -240,7 +240,7 @@ private matcher main-content(Fun, Content) {
     Fun has parameter Content
     Content is last
     Content has type Type
-    Type is function-type
+    Type has result Output
     any {
       Content named /([cC]ontent|^onDraw)$/
       first-slot(Fun, Content)

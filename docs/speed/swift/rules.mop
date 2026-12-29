@@ -87,7 +87,7 @@ rule bench.large-tuple {
   author "mop"
   reason "Only for comparing how fast linters are."
   when swift {
-    Tuple is tuple
+    Tuple written /^\(/
     at-least 5 Part { Tuple has type-argument Part }
   }
   warning at Tuple "large-tuple"

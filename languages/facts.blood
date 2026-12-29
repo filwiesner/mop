@@ -513,20 +513,36 @@ pub fn SourceFile.shown(f: SourceFile, e: u64) -> str {
         let (from, to) = f.extent(e)
         code = f.src[from..to].clone()
     }
-    let line = std.text.join(std.text.split_whitespace(code), " ")
-    if line.is_empty() {
-        return one.name.clone()
-    }
+    let line = start_of_line(code)
+    if line.is_empty() { one.name.clone() } else { line }
+}
+
+/// Code on one line, up to `MOST_SHOWN` characters. It stops there, because the code can be a whole class.
+priv fn start_of_line(code: str) -> str {
+    let out = ""
     let n: u64 = 0
-    for i in 0..line.len() {
-        if line.is_char_boundary(i) {
-            if n == MOST_SHOWN {
-                return "${line[..i].trim()}…"
+    let is_apart = false
+    for i in 0..code.len() {
+        let b = code.byte(i)
+        if b == ' ' || (b >= 9 && b <= 13) {
+            is_apart = n > 0
+        } else if code.is_char_boundary(i) {
+            n += if is_apart { 2 } else { 1 }
+            if n > MOST_SHOWN {
+                return "$out…"
             }
-            n += 1
+            if is_apart {
+                out.push(" ")
+                is_apart = false
+            }
+            let end = i + 1
+            while !code.is_char_boundary(end) {
+                end += 1
+            }
+            out.push(code[i..end])
         }
     }
-    line
+    out
 }
 
 /// Where all of `e` starts and ends. A declaration or call starts at its name.
