@@ -86,10 +86,11 @@ These are the places that each found, and how many of those are the same:
 | `legacy_random` | 4 | 4 | 4 |
 | `class_delegate_protocol`, `discouraged_direct_init`, `legacy_constructor`, `private_over_fileprivate`, `xctfail_message` | 0 | 0 | 0 |
 
-- **SwiftLint:** DuckDuckGo uses these rules itself. Two more of its rules are regexes that it wrote. With those, SwiftLint took
+- **SwiftLint:** DuckDuckGo uses these rules itself, though not in every folder. Two more of its rules are regexes that it wrote. With those, SwiftLint took
   2.0 s and 1.7 GB, and mop as long as before.
 - **ktlint:** almost all of its rules are about layout, such as spaces and line breaks. mop doesn't look at that, so these
-  are the only ones that they share. DuckDuckGo uses all of them except `no-wildcard-imports`.
+  are the only ones that they share. DuckDuckGo has an older ktlint, where only `class-naming`, `enum-entry-name-case` and
+  `no-unit-return` are on.
 - **detekt:** DuckDuckGo doesn't use it, so these are rules that mop can check too.
 
 ### How this was measured
