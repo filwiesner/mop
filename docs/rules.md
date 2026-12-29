@@ -1,5 +1,9 @@
 # Writing rules
 
+> [!WARNING]
+> `mop` is experimental, and all of this syntax can still change. After updating `mop`, run `mop test` to see whether
+> your rules still work.
+
 A **matcher** describes a pattern and gives it a name. A **rule** combines matchers and conditions, and
 says what to report.
 
