@@ -586,7 +586,7 @@ fn SwiftParser.parenthesized_type(mut p: SwiftParser, mut t: TypeForm, parent: u
     }
     p.expect(.CloseParen)
     if is_function {
-        t.name = "function"
+        t.words.push("function-type")
         t.takes = items
         p.effects(mut t.modifiers)
         p.expect(.Arrow)
@@ -594,7 +594,11 @@ fn SwiftParser.parenthesized_type(mut p: SwiftParser, mut t: TypeForm, parent: u
     } else if items.len() == 1 {
         t = items[0].clone()
     } else {
-        t.name = if items.is_empty() { "Void" } else { "tuple" }
+        if items.is_empty() {
+            t.name = "Void"
+        } else {
+            t.words.push("tuple")
+        }
         t.arguments = items
     }
 }

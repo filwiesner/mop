@@ -616,6 +616,15 @@ priv fn found_in_swift(conditions: str, code: str) -> str fails { Problem, BadDe
     std.text.join([f.entities[found.entity].name.clone() for found in p.run(0, f)], " ")
 }
 
+test "function types and tuples have no name" {
+    let code = "fun a(b: () -> Unit, c: function, d: (() -> Unit)?) { }\nfun e(): () -> Unit = f"
+    assert reported("Found has type Type\nType is function-type", code)? == "b d"
+    assert reported("Found has result Made\nMade is function-type", code)? == "e"
+    assert reported("Found typed \"function\"", code)? == "c"
+    assert found_in_swift("Found has type Type\nType is tuple", "let a: (B, C); let b: tuple; let c: (B); let d: ()")? == "a"
+    assert refused_when("when kotlin { Found is tuple }") == "nothing is `tuple` in Kotlin"
+}
+
 test "accessors can be asked about" {
     let swift = "class A { var a = 1; var b: B { c() }; var d: D { set { e = newValue } get { e } }; var f = 2 { didSet { g() } }; var h: H { get { i } set { } } }"
     assert found_in_swift("Found has accessor Getter\nGetter named \"get\"", swift)? == "b d h"
