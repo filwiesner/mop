@@ -243,6 +243,32 @@ test "nothing is reported when a followed matcher has too much to try" {
     assert !p.can_tell(1) && p.gave_up_in.contains("b.kt")
 }
 
+test "checks that are made before a match is copied count as well" {
+    let code = "fun a() {\n"
+    for _ in 0..3000 {
+        code.push("b(1)\n")
+    }
+    code.push("}\n")
+    let f = kotlin_file("a.kt", code, false)
+    for checks in ["Later named \"c\"", "Later uses /c/", "Later is alone\nLater lines 1\nLater named \"c\""] {
+        let text = """
+            rule x {
+            filed 2026-12-24
+            reason "r"
+            when { First is call
+            Later is call
+            $checks
+            First before Later }
+            info at First "m"
+            kotlin { bad "x" }
+            }
+            """
+        let p = Program.link(parse_definitions(text)?)?
+        let answers = Answers.new()
+        assert p.run_sharing(0, f, mut answers).is_empty() && answers.is_partial
+    }
+}
+
 test "a followed matcher can't negate the calls it follows" {
     assert refusal("Call calls a") == ""
     assert refusal("not Call calls a").contains("inside `not`")

@@ -1307,12 +1307,12 @@ priv fn Program.solve(p: Program, conditions: Vec<Condition>, f: SourceFile, mov
         for m in move current {
             if conditions[i] is .Test(a) && a.only_checks(m) {
                 // Most conditions are about what's been found already, so there's nothing to copy.
-                if answers.may_try() && p.is_true(a, f, m) {
+                if answers.may_try(1) && p.is_true(a, f, m) {
                     next.push(move m)
                 }
             } else if conditions[i] is .Test(a) && a.finds_by_kind(m) {
-                if answers.may_try() {
-                    p.find_by_kind(a, conditions[i + 1..], f, m, mut next)
+                if answers.may_try(1) {
+                    p.find_by_kind(a, conditions[i + 1..], f, m, mut next, mut answers)
                 }
             } else {
                 p.step(conditions[i], f, m, mut next, mut answers)
@@ -1353,11 +1353,12 @@ priv fn Atom.finds_by_kind(a: Atom, m: Vec<u64>) -> bool {
 
 /// Everything a condition that `finds_by_kind` is true of. Leaves out what the checks right after it refuse, because
 /// a file has thousands of calls and each match is a copy.
-priv fn Program.find_by_kind(p: Program, a: Atom, after: [Condition], f: SourceFile, m: Vec<u64>, mut out: Vec<Vec<u64>>) {
+priv fn Program.find_by_kind(p: Program, a: Atom, after: [Condition], f: SourceFile, m: Vec<u64>, mut out: Vec<Vec<u64>>, mut answers: Answers) {
     let (from, to) = f.places(a.only_kind())
     for place in from..to {
         let s = f.at_place(place)
         let fits = p.holds(a, f, s)
+        let tried: u64 = 0
         for c in after {
             if !fits {
                 break
@@ -1367,6 +1368,11 @@ priv fn Program.find_by_kind(p: Program, a: Atom, after: [Condition], f: SourceF
                 break
             }
             fits = p.holds(next, f, s)
+            tried += 1
+        }
+        // The checks of what fits are counted when it's their turn.
+        if !fits && !answers.may_try(tried) {
+            return
         }
         if fits {
             let next = m.clone()
@@ -1376,9 +1382,9 @@ priv fn Program.find_by_kind(p: Program, a: Atom, after: [Condition], f: SourceF
     }
 }
 
-/// Counts one more condition. False when there have been too many.
-priv fn Answers.may_try(mut a: Answers) -> bool {
-    a.steps += 1
+/// Counts this many more conditions. False when there have been too many.
+priv fn Answers.may_try(mut a: Answers, more: u64) -> bool {
+    a.steps += more
     a.gave_up = a.gave_up || a.steps > MOST_STEPS
     !a.gave_up
 }
@@ -1394,13 +1400,17 @@ priv fn Program.is_true(p: Program, a: Atom, f: SourceFile, m: Vec<u64>) -> bool
 }
 
 priv fn Program.step(p: Program, c: Condition, f: SourceFile, m: Vec<u64>, mut out: Vec<Vec<u64>>, mut answers: Answers) {
-    if !answers.may_try() {
+    if !answers.may_try(1) {
         return
     }
     match c {
         .Test(a) => {
             if !a.follows() {
-                p.step_atom(a, f, m, mut out)
+                if a.finds_by_kind(m) {
+                    p.find_by_kind(a, [], f, m, mut out, mut answers)
+                } else {
+                    p.step_atom(a, f, m, mut out)
+                }
                 return
             }
             if m[a.subject] == NONE && a.verb == .CallsMatching {
@@ -1549,10 +1559,6 @@ priv fn Program.step_atom(p: Program, a: Atom, f: SourceFile, m: Vec<u64>, mut o
                 out.push(move next)
             }
         }
-        return
-    }
-    if a.finds_by_kind(m) {
-        p.find_by_kind(a, [], f, m, mut out)
         return
     }
     let (from, to) = candidates(m[a.subject], f)

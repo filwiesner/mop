@@ -120,7 +120,7 @@ priv fn is_blank(src: str, from: u64, to: u64) -> bool {
     let at = to
     while at > from {
         at -= 1
-        if !(src.byte(at) is ' ' | '\t' | '\r' | '\n') {
+        if !std.text.is_ascii_space(src.byte(at)) {
             return false
         }
     }

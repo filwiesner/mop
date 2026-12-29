@@ -864,6 +864,11 @@ test "documentation in Kotlin" {
     assert notes(f) == "/** [e]: D\n/** [constructor]: G\n/** [C]: I\n/** [C]: A\n// []: s\n/** [t]: K|@param l M|  n|```|@O|```|@param[p]|@see q|@return r\ntag param [doc]: @param l M|  n|```|@O|```\nsubject l [param]\ntag param empty [doc]: @param[p]\nsubject p [param]\ntag see [doc]: @see q\nsubject q [see]\ntag return [doc]: @return r"
 }
 
+test "documentation belongs to what's after any kind of space" {
+    let f = read_kotlin("a.kt", "/** Says a. */\n\u{c}\t\r\nfun a() {}", false).finish()
+    assert f.entities.any({ e => e.is(term("doc")) }) && !f.entities.any({ e => e.is(term("comment")) })
+}
+
 test "comments between case and its pattern don't end it" {
     let f = read_all(.Swift, "a.swift", "switch a {\ncase // b\n// c\n  d:\n  return e\n// f\ncase g: h()\n}", false)
     let written = [f.written(i).clone() for i in 0..f.entities.len() if f.entities[i].kind == "branch"]
