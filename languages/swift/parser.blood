@@ -475,18 +475,31 @@ fn SwiftParser.type_itself(mut p: SwiftParser) -> TypeForm {
     } else {
         t = p.type_part(start)
         if p.kind() == .And && !t.name.is_empty() && p.is_type_start(p.at + 1) {
+            let all_of = p.parts_of(t, start)
             while p.kind() == .And && p.is_type_start(p.at + 1) {
                 p.advance()
                 let after = p.at
-                let _ = p.type_part(after)
+                let part = p.type_part(after)
+                all_of.append_move(p.parts_of(part, after))
             }
-            t = TypeForm { name: p.written_from(start) }
+            t = TypeForm { name: p.written_from(start), all_of }
         }
     }
     t.from = p.tokens[start].start
     t.to = std.num.max(t.from, p.end())
     p.depth -= 1
     t
+}
+
+/// The types that `t`, which was just read from token `start` on, adds to an `A & B`. For `(B & C)` that's two.
+fn SwiftParser.parts_of(p: SwiftParser, t: TypeForm, start: u64) -> Vec<TypeForm> {
+    if !t.all_of.is_empty() {
+        return t.all_of.clone()
+    }
+    let one = t.clone()
+    one.from = p.tokens[start].start
+    one.to = std.num.max(one.from, p.end())
+    [one]
 }
 
 /// Reads one type, up to a `&`.
@@ -669,7 +682,7 @@ fn SwiftParser.type_parameters(mut p: SwiftParser, mut e: Draft) {
         p.expect(.Name)
         if p.kind() == .Colon {
             p.advance()
-            t.bounds.push(p.type_form())
+            t.bounds = p.type_form().each_of()
         }
         t.from = p.tokens[start].start
         t.to = std.num.max(t.from, p.end())
@@ -682,7 +695,7 @@ fn SwiftParser.type_parameters(mut p: SwiftParser, mut e: Draft) {
     p.expect(.Greater)
 }
 
-/// Reads `where A: B, C == D` onto the type parameters of `e`.
+/// Reads `where A: B, C == D` onto the type parameters of `e`. For a protocol, `where Self: A` is a supertype.
 fn SwiftParser.constraints(mut p: SwiftParser, mut e: Draft) {
     if p.kind() != .Where {
         return
@@ -693,7 +706,11 @@ fn SwiftParser.constraints(mut p: SwiftParser, mut e: Draft) {
         if p.kind() == .Colon {
             p.advance()
             let bound = p.type_form()
-            e.bind(one.name, bound)
+            if e.kind == "protocol" && one.name == "Self" {
+                e.extend(bound)
+            } else {
+                e.bind(one.name, bound)
+            }
         } else if p.kind() == .Assign && p.tokens[p.at].after == p.at + 2 {
             p.skip(2)
             let _ = p.type_form()
@@ -849,7 +866,7 @@ fn SwiftParser.type_declaration(mut p: SwiftParser, move e: Draft) {
 fn SwiftParser.supertypes(mut p: SwiftParser, mut e: Draft) {
     loop {
         p.advance()
-        e.types.push(("supertype", p.type_form()))
+        e.extend(p.type_form())
         if p.kind() != .Comma {
             break
         }
@@ -938,10 +955,11 @@ fn SwiftParser.body(mut p: SwiftParser, parent: u64, returns_from: u64, drops: b
     p.leave_block(outer)
 }
 
-/// Reads the braces of function or initializer `e` as a part of it.
-fn SwiftParser.own_body(mut p: SwiftParser, e: u64, returns_from: u64, drops: bool) {
-    let me = p.open_flow("body", "", e, e)
-    p.body(e, returns_from, drops)
+/// Reads the braces of `e` as a part of it. The code in there belongs to `parent`: function or initializer `e` itself,
+/// or the property of accessor `e`.
+fn SwiftParser.own_body(mut p: SwiftParser, e: u64, parent: u64, returns_from: u64, drops: bool) {
+    let me = p.open_flow("body", "", parent, e)
+    p.body(parent, returns_from, drops)
     if p.was_empty {
         p.file.entities[e].words.push("empty")
         p.file.entities[me].words.push("empty")
@@ -988,7 +1006,7 @@ fn SwiftParser.function(mut p: SwiftParser, move e: Draft) {
     p.constraints_of(me)
     if p.kind() == .OpenBrace {
         let returns_nothing = p.file.entities[me].type_name() == "Void"
-        p.own_body(me, if returns_nothing { NONE } else { me }, returns_nothing)
+        p.own_body(me, me, if returns_nothing { NONE } else { me }, returns_nothing)
         if !p.was_empty && p.only != NONE && !returns_nothing && p.file.entities[me].values.is_empty() {
             // `func a() -> B { b() }`
             let value = p.only
@@ -1027,7 +1045,7 @@ fn SwiftParser.initializer(mut p: SwiftParser, move e: Draft) {
         p.constraints_of(me)
     }
     if p.kind() == .OpenBrace {
-        p.own_body(me, NONE, true)
+        p.own_body(me, me, NONE, true)
     }
     p.close(me)
 }
@@ -1203,10 +1221,18 @@ fn SwiftParser.accessor_at(p: SwiftParser, i: u64) -> u64 {
     if is_one { k } else { NONE }
 }
 
-/// Reads `{ get { } set { } }`, `{ didSet { } }` or just the code of a getter.
+/// Reads `{ get { } set { } }`, `{ didSet { } }` or just the code of a getter, as parts of property `parent`. Those of
+/// a `subscript` aren't part of anything, because rules can't see it.
 fn SwiftParser.accessors(mut p: SwiftParser, parent: u64) {
+    let is_seen = parent != NONE && p.file.entities[parent].kind == "property"
     if p.accessor_at(p.at + 1) == NONE {
-        p.body(parent, NONE, false)
+        if is_seen {
+            let me = p.open_flow("accessor", "get", parent, parent)
+            p.own_body(me, parent, NONE, false)
+            p.close_accessor(me)
+        } else {
+            p.body(parent, NONE, false)
+        }
         return
     }
     p.advance()
@@ -1217,19 +1243,47 @@ fn SwiftParser.accessors(mut p: SwiftParser, parent: u64) {
             break
         }
         let gives = p.is_one_of(word, " get _read read borrow ")
-        p.at = word + 1
+        let annotations: Vec<str> = []
+        let modifiers: Vec<str> = []
+        while p.at < word {
+            if p.kind() == .At {
+                p.attribute(mut annotations)
+            } else {
+                let after = std.num.max(p.at + 1, p.after_modifier(p.at))
+                modifiers.push(p.file.src[p.tokens[p.at].start..p.tokens[after - 1].end].clone())
+                p.at = after
+            }
+        }
+        let me = if is_seen { p.open_flow("accessor", p.text(word), parent, parent) } else { NONE }
+        p.advance()
         if p.kind() == .OpenParen {
             p.skip_group()
         }
-        let ignored: Vec<str> = []
-        p.effects(mut ignored)
+        p.effects(mut modifiers)
         while p.says(p.at, "initializes") || p.says(p.at, "accesses") {
             p.advance()
             p.skip_group()
         }
+        if is_seen {
+            p.file.describe_accessor(me, annotations, modifiers)
+        }
         if p.kind() == .OpenBrace {
-            p.body(parent, NONE, !gives)
+            if is_seen {
+                p.own_body(me, parent, NONE, !gives)
+            } else {
+                p.body(parent, NONE, !gives)
+            }
+        }
+        if is_seen {
+            p.close_accessor(me)
         }
     }
     p.expect(.CloseBrace)
+}
+
+/// Ends an accessor before the current token.
+fn SwiftParser.close_accessor(mut p: SwiftParser, e: u64) {
+    p.file.entities[e].from = p.file.entities[e].at
+    p.file.entities[e].to = p.end()
+    p.close(e)
 }

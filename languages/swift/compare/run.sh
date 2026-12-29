@@ -16,8 +16,9 @@ fi
 "$here/../../../mop" facts "$repo" | grep -E '^[^	]*\.swift	' > "$out/mop-raw.txt" || true
 # The same six columns as the compiler's: names without what's before them, what it's in by place, and written types.
 awk -F'\t' '
-  BEGIN { OFS = "\t"; split("class struct enum actor protocol enum-entry extension function init deinit parameter property type result argument call reference macro lambda assignment operation ternary if guard switch return throw break continue loop do catch defer try await", k, " "); for (i in k) kinds[k[i]] = 1
-    split("lambda assignment ternary if guard switch return throw break continue loop do catch defer try await extension type result", k, " "); for (i in k) nameless[k[i]] = 1 }
+  BEGIN { OFS = "\t"; split("class struct enum actor protocol enum-entry extension function init deinit parameter property accessor type result supertype annotation argument call reference macro lambda assignment operation ternary if guard switch return throw break continue loop do catch defer try await", k, " "); for (i in k) kinds[k[i]] = 1
+    split("lambda assignment ternary if guard switch return throw break continue loop do catch defer try await extension type result supertype", k, " "); for (i in k) nameless[k[i]] = 1
+    split("class struct enum actor protocol enum-entry extension function init deinit parameter property accessor supertype macro", k, " "); for (i in k) holders[k[i]] = 1 }
   $3 == "not-fully-checked" { print $1, $2, $3; next }
   !($3 in kinds) { next }
   { name = ($3 in nameless) ? "" : $4; owner = ""; written = ""
@@ -25,13 +26,14 @@ awk -F'\t' '
     gsub(/[ `]/, "", name)
     for (i = 5; i <= NF; i++) { if ($i ~ /^in=/) { owner = $i; sub(/.*@/, "", owner); within = $i } if ($i ~ /^written=/) written = substr($i, 9) }
     if ($3 == "type" && within !~ /^in=(property|parameter) /) next
-    if ($3 != "type" && $3 != "result") written = ""
+    # Attributes are in a declaration or supertype. The compiler says what that is in.
+    if ($3 in holders) around[$1, $2] = owner
+    if ($3 == "annotation") { holder = within; sub(/^in=/, "", holder); sub(/[ @].*/, "", holder); if (!(holder in holders)) next; owner = around[$1, owner] }
+    if ($3 != "type" && $3 != "result" && $3 != "supertype") written = ""
     if ($3 == "result" && (written == "" || within !~ /^in=function /)) next
     # These are in a part of something: an argument, or the `do`.
     if ($3 == "lambda" || $3 == "catch") owner = ""
-    print $1, $2, $3, name, owner, written
-    # Attributes are listed with what they belong to.
-    for (i = 5; i <= NF; i++) if ($i ~ /^annotations=/) { count = split(substr($i, 13), names, ","); for (n = 1; n <= count; n++) print $1, $2, "annotation", names[n], owner, "" } }' "$out/mop-raw.txt" | sort > "$out/mop-all.txt"
+    print $1, $2, $3, name, owner, written }' "$out/mop-raw.txt" | sort > "$out/mop-all.txt"
 (cd "$repo" && git -c core.quotepath=off ls-files -co --exclude-standard '*.swift') | grep -v -E '(^|/)\.' | "$out/facts" "$repo" | sort > "$out/official-all.txt"
 
 # Broken files only need to be noticed. Everything else has to match exactly.

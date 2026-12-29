@@ -150,9 +150,9 @@ test "broken code never hangs or crashes the parser" {
     }
 }
 
-/// `engine/sense.blood` keeps sets of kinds in the bits of one number.
-test "there are few enough kinds" {
-    assert KIND_COUNT <= 64
+/// `Marks` has one bit for each.
+test "there are few enough kinds and words" {
+    assert KIND_COUNT + count_words(WORDS) <= 128
 }
 
 test "Kotlin can have any character in it" {
@@ -837,12 +837,22 @@ test "types in Swift" {
         ("func a(b: @escaping (inout C) async -> ()) { }", "type (inout C) async -> () (async); input C (inout); result ()"),
         ("func a<B: C>() -> some D where B: E { }", "type-parameter B: C; type C; type E; result some D (some)"),
         ("struct A: B<C> { let d: (any E)? }", "type (any E)? (nullable any); supertype B<C>; type-argument C"),
+        ("protocol A: B & C<D>, E { }", "supertype B; supertype C<D>; type-argument D; supertype E"),
+        ("class A: (B & C) & D { }", "supertype B; supertype C; supertype D"),
+        ("protocol A: B where Self: C & D, Self: E { }", "supertype B; supertype C; supertype D; supertype E"),
+        ("protocol A: B, C where Self: B & D { }", "supertype B; supertype C; supertype D"),
+        ("protocol A where B: C { }", ""),
+        ("func a<T: B & C>() where T: D & E { }", "type-parameter T: B & C; type B; type C; type D; type E"),
+        ("extension A where Self: B { }", ""),
+        ("let a: B & C", "type B & C"),
     ] {
         assert types(read_all(.Swift, "a.swift", code.clone(), false)) == expected
     }
     let f = read_all(.Swift, "a.swift", "extension A<B> { }\nfinal class C { class func d(e: inout F, g: H...) { } }", false)
     assert outline(f) == "extension A top-level\nclass C final top-level\n  function d: Void class empty\n    parameter e: F inout\n    parameter g: H ...\n"
     assert f.names_in(0, "type-argument") == ["B"]
+    let both = read_all(.Swift, "a.swift", "class A: @unchecked Sendable & B { }", false)
+    assert [both.entities[e.inside].name.clone() for e in both.entities if e.kind == "annotation" && e.name == "unchecked"] == ["Sendable", "B"]
 }
 
 test "modifiers in Kotlin" {

@@ -80,16 +80,45 @@ final class Facts: SyntaxVisitor {
     let bare = t.as(AttributedTypeSyntax.self)?.baseType ?? t
     say(kind, "", bare, of: n, written: bare.trimmedDescription)
   }
-  override func visit(_ n: ClassDeclSyntax) -> SyntaxVisitorContinueKind { declared("class", n.name, n) }
-  override func visit(_ n: StructDeclSyntax) -> SyntaxVisitorContinueKind { declared("struct", n.name, n) }
-  override func visit(_ n: EnumDeclSyntax) -> SyntaxVisitorContinueKind { declared("enum", n.name, n) }
-  override func visit(_ n: ActorDeclSyntax) -> SyntaxVisitorContinueKind { declared("actor", n.name, n) }
-  override func visit(_ n: ProtocolDeclSyntax) -> SyntaxVisitorContinueKind { declared("protocol", n.name, n) }
+  /// Everything that's extended, where `A & B` is two. The attributes in front of a type go for all of it.
+  func supertypes(_ n: some DeclGroupSyntax) {
+    var known: Set<String> = []
+    func add(_ t: TypeSyntax, _ attributes: [String]) {
+      if let a = t.as(AttributedTypeSyntax.self) {
+        add(a.baseType, attributes + a.attributes.compactMap { $0.as(AttributeSyntax.self).map { bareName($0.attributeName) } })
+      } else if let c = t.as(CompositionTypeSyntax.self) {
+        c.elements.forEach { add($0.type, attributes) }
+      } else if let p = t.as(TupleTypeSyntax.self), p.elements.count == 1, let one = p.elements.first?.type, one.is(CompositionTypeSyntax.self) {
+        add(one, attributes)
+      } else {
+        // `B<C>` twice is also one.
+        let name = t.as(IdentifierTypeSyntax.self)?.name.text ?? t.trimmedDescription
+        guard known.insert(name).inserted else { return }
+        say("supertype", "", t, of: Syntax(n.memberBlock), written: t.trimmedDescription)
+        for a in attributes { say("annotation", a, t, of: Syntax(n.memberBlock)) }
+      }
+    }
+    n.inheritanceClause?.inheritedTypes.forEach { add($0.type, []) }
+    guard n.is(ProtocolDeclSyntax.self) else { return }
+    for r in n.genericWhereClause?.requirements ?? [] {
+      if case .conformanceRequirement(let c) = r.requirement, c.leftType.trimmedDescription == "Self" { add(c.rightType, []) }
+    }
+  }
+  func group(_ kind: String, _ name: TokenSyntax, _ n: some DeclGroupSyntax) -> SyntaxVisitorContinueKind {
+    supertypes(n)
+    return declared(kind, name, n)
+  }
+  override func visit(_ n: ClassDeclSyntax) -> SyntaxVisitorContinueKind { group("class", n.name, n) }
+  override func visit(_ n: StructDeclSyntax) -> SyntaxVisitorContinueKind { group("struct", n.name, n) }
+  override func visit(_ n: EnumDeclSyntax) -> SyntaxVisitorContinueKind { group("enum", n.name, n) }
+  override func visit(_ n: ActorDeclSyntax) -> SyntaxVisitorContinueKind { group("actor", n.name, n) }
+  override func visit(_ n: ProtocolDeclSyntax) -> SyntaxVisitorContinueKind { group("protocol", n.name, n) }
   override func visit(_ n: EnumCaseElementSyntax) -> SyntaxVisitorContinueKind {
     if let d = n.parent?.parent?.as(EnumCaseDeclSyntax.self) { attributes(d.attributes, n.name, of: n) }
     return declared("enum-entry", n.name, n)
   }
   override func visit(_ n: ExtensionDeclSyntax) -> SyntaxVisitorContinueKind {
+    supertypes(n)
     say("extension", "", n.extendedType, of: n)
     attributes(n.attributes, n.extendedType, of: n)
     return .visitChildren
@@ -108,6 +137,17 @@ final class Facts: SyntaxVisitor {
     say("property", n.pattern.trimmedDescription, n.pattern, of: n)
     if let d = n.parent?.parent?.as(VariableDeclSyntax.self) { attributes(d.attributes, n.pattern, of: n) }
     if let t = n.typeAnnotation { type("type", t.type, of: t) }
+    if let b = n.accessorBlock {
+      switch b.accessors {
+      case .getter: say("accessor", "get", b, of: b)
+      case .accessors(let all):
+        for a in all {
+          say("accessor", a.accessorSpecifier.text, a.accessorSpecifier, of: a)
+          attributes(a.attributes, a.accessorSpecifier, of: a)
+        }
+      @unknown default: break
+      }
+    }
     return .visitChildren
   }
   override func visit(_ n: OptionalBindingConditionSyntax) -> SyntaxVisitorContinueKind {
