@@ -577,6 +577,15 @@ test "Swift that rules leave alone" {
             """)
             ("swiftui.button-for-taps", """
             struct StopRow: View {
+                @FocusState.Binding var isEditing: Bool
+
+                var body: some View {
+                    Text(note).onTapGesture { isEditing = true }
+                }
+            }
+            """)
+            ("swiftui.button-for-taps", """
+            struct StopRow: View {
                 var body: some View {
                     Text(message).onTapGesture { dismissToast() }
                 }
