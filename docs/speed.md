@@ -66,6 +66,17 @@ written for this, [which are here](speed/README.md) with all the settings. Each 
 | Empty `catch` | 0 | `fileprivate` at the top level | 0 |
 | `return` in `finally` | 0 | | |
 
+Three of the Swift rules check less than SwiftLint's own, because of what mop can't see yet. They do in all three linters,
+so the work is still the same:
+
+- **Tuples:** those in a `typealias` don't count. SwiftLint's own rule finds 28 places instead of 24.
+- **Delegates that aren't `weak`:** computed properties count too, although they can't be `weak`. SwiftLint's own rule finds
+  69 places instead of 73.
+- **Delegate protocols:** these only count when they don't extend anything. SwiftLint also looks at what they extend, and at
+  `where Self: AnyObject`. Its own rule finds none here either.
+
+There are issues for [the first two](https://github.com/filwiesner/mop/issues/23) and [for `where`](https://github.com/filwiesner/mop/issues/25).
+
 ### Making the others fast
 
 - **All of them:** the rules are in one piece of code that goes through each file once. In detekt that took a third less time than
