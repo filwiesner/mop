@@ -85,7 +85,7 @@ priv fn commit(repo: str, text: str) needs { std.sys.Fs, std.sys.Env, std.sys.Pr
 }
 
 test "rules come from Git, and ones that don't work are never used" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
         let dir = std.r#test.TempDir.with_prefix("mop")?
         defer std.r#test.TempDir.close_quiet(move dir)
         let repo = std.path.join(portable(dir.path()), "repo")
@@ -119,7 +119,7 @@ test "rules come from Git, and ones that don't work are never used" {
 }
 
 test "pinned rules stay the same until the line changes" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
         let dir = std.r#test.TempDir.with_prefix("mop")?
         defer std.r#test.TempDir.close_quiet(move dir)
         let repo = std.path.join(portable(dir.path()), "repo")
@@ -182,7 +182,7 @@ test "a project's own rules can use shared ones" {
 }
 
 test "shared rules that don't fit a project's own are left for later" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
         let dir = std.r#test.TempDir.with_prefix("mop")?
         defer std.r#test.TempDir.close_quiet(move dir)
         let repo = std.path.join(portable(dir.path()), "repo")

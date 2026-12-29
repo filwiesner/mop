@@ -330,7 +330,7 @@ pub fn is_address(source: str) -> bool {
 /// Everything a project's `sources` come to, and the Git repositories among them. A folder's rules
 /// can use those from the sources before it. When the newest shared rules don't fit the project's own,
 /// such as when both define the same name, it uses the last ones that did.
-pub fn load_sources(root: str, sources: Vec<str>, cache: str, force: bool) -> (Program, Vec<Library>) needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process } fails { Stop, std.sys.IoError, std.Malformed } {
+pub fn load_sources(root: str, sources: Vec<str>, cache: str, force: bool) -> (Program, Vec<Library>) needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Process, std.tasks.Tasks } fails { Stop, std.sys.IoError, std.Malformed } {
     let newest: Vec<Library> = []
     for s in sources {
         if is_address(s) {
@@ -520,7 +520,7 @@ pub fn newest_commit(address: str, folder: str, interactive: bool) -> str needs 
 /// The rules in a Git repository, through a tested copy in `cache`. Looks for newer ones when the
 /// last look was over an hour ago, or always with `force`. If those can't be fetched or don't work,
 /// the copy stays in use. Ones pinned to a commit never change, so they're only fetched once.
-pub fn fetch_rules(url: str, cache: str, force: bool) -> Library needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process } fails { Stop, std.sys.IoError, std.Malformed } {
+pub fn fetch_rules(url: str, cache: str, force: bool) -> Library needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Process, std.tasks.Tasks } fails { Stop, std.sys.IoError, std.Malformed } {
     let dir = std.path.join(cache, cache_name(url))
     let file = std.path.join(dir, "rules.mop")
     let copy = read_copy(file, url)
@@ -528,7 +528,7 @@ pub fn fetch_rules(url: str, cache: str, force: bool) -> Library needs { std.sys
     try {
         std.sys.Fs.make_dir_all(dir)?
         if copy is .None || (pin_of(url).1.is_empty() && (force || is_due(dir))) {
-            look_for_newer(url, dir, force)?
+            look_and_say_so(url, dir, force)?
             copy = read_copy(file, url)
         }
         problem = std.sys.Fs.read_text(looked_file(dir))?
@@ -540,6 +540,39 @@ pub fn fetch_rules(url: str, cache: str, force: bool) -> Library needs { std.sys
     let .Some(library) = copy else { fail Stop { why: "can't get the rules from $url: $problem" } }
     library.problem = problem
     library
+}
+
+/// Looks for newer rules, and says so on a terminal because it can take a few seconds.
+priv fn look_and_say_so(url: str, dir: str, force: bool) needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Process, std.tasks.Tasks } fails { std.sys.IoError } {
+    if !std.sys.Stdio.is_tty(2) {
+        return look_for_newer(url, dir, force)?
+    }
+    if force {
+        // Git may ask for a password, which a spinner would write over.
+        std.sys.Stdio.eprintln("Updating rules…")
+        return look_for_newer(url, dir, force)?
+    }
+    scope {
+        let spinner = fork { spin("Updating rules") }
+        defer std.tasks.Task.cancel(move spinner)
+        look_for_newer(url, dir, force)?
+    }
+}
+
+/// Shows a spinner until it's cancelled, and then clears the line.
+priv fn spin(what: str) needs { std.sys.Stdio, std.tasks.Tasks } {
+    let frames = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"]
+    let i: u64 = 0
+    try {
+        loop {
+            std.sys.Stdio.write_err_bytes(std.bytes.of_str("\r${frames[i % frames.len()]} $what"))?
+            std.tasks.sleep(std.time.millis(80))?
+            i += 1
+        }
+    } catch {
+        _ => {}
+    }
+    let _ = try std.sys.Stdio.write_err_bytes(std.bytes.of_str("\r${std.text.repeat(" ", what.len() + 2)}\r"))
 }
 
 priv fn look_for_newer(url: str, dir: str, force: bool) needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process } fails { std.sys.IoError } {
