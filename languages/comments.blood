@@ -101,7 +101,7 @@ pub fn Reading.doc_before(f: Reading, at: u64) -> u64 {
     while i > 0 {
         i -= 1
         let c = f.comments[i]
-        if !f.src[c.to..at].trim().is_empty() {
+        if !is_blank(f.src, c.to, at) {
             return NONE
         }
         if c.opener is "///" | "/**" {
@@ -113,6 +113,18 @@ pub fn Reading.doc_before(f: Reading, at: u64) -> u64 {
         at = c.from
     }
     NONE
+}
+
+/// Whether there's only space from `from` to `to`. Starts at the end, because the closest comment can be far away.
+priv fn is_blank(src: str, from: u64, to: u64) -> bool {
+    let at = to
+    while at > from {
+        at -= 1
+        if !std.text.is_ascii_space(src.byte(at)) {
+            return false
+        }
+    }
+    true
 }
 
 /// For declarations that aren't entities: what's documented there isn't a comment on its own.

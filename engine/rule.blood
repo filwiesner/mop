@@ -30,6 +30,8 @@ pub enum Verb {
     InsteadOf
     Invokes
     Inferred
+    Lines
+    LineLength
     FileImports
     FilePath
 }
@@ -44,6 +46,7 @@ pub enum Operand {
     Matcher
     VariableOrPattern
     KindAndVariable
+    Amount
 }
 
 pub struct VerbSpec {
@@ -179,6 +182,8 @@ pub fn verbs() -> Vec<VerbSpec> {
         VerbSpec { word: "before", verb: .Before, operand: .Variable, help: "comes earlier in the same declaration" }
         VerbSpec { word: "runs-before", verb: .RunsBefore, operand: .Variable, help: "comes earlier, and both can run" }
         VerbSpec { word: "instead-of", verb: .InsteadOf, operand: .Variable, help: "comes earlier, but only one of them runs: they're in different branches" }
+        VerbSpec { word: "lines", verb: .Lines, operand: .Amount, help: "how many lines it's on, from its name or first word to its end: Block lines 1, Fun lines at-least 60 or Block lines at-most 3" }
+        VerbSpec { word: "line-length", verb: .LineLength, operand: .Amount, help: "how many characters are on the line where it starts, without the spaces in front: Block line-length at-least 90" }
         VerbSpec { word: "imports", verb: .FileImports, operand: .Name, help: "file only: imports this package or something in it" }
         VerbSpec { word: "path", verb: .FilePath, operand: .Pattern, help: "file only: its path matches" }
     ]
@@ -198,6 +203,9 @@ pub struct Atom {
     pub hole: u64 = NONE
     /// `text` as a term, when it's a kind or word.
     pub term: u64 = NONE
+    /// The smallest and largest amount that's true.
+    pub least: u64 = 0
+    pub most: u64 = NONE
     pub line: u64 = 0
 }
 
@@ -931,6 +939,7 @@ priv fn Parser.one_condition(mut p: Parser, mut d: Definition) -> Condition fail
         .Matcher => {
             a.text = p.take(.Word, "a matcher's name")?
         }
+        .Amount => p.amount(mut a)?
         .KindAndVariable => {
             a.text = p.take(.Word, "a kind such as `parameter`")?
             a.hole = text_hole(d, a.text)
@@ -965,6 +974,27 @@ pub fn wrong_relation(a: Atom) -> str {
         "`${a.text}` is code inside something, so use `contains`, or `encloses` for the closest one around it"
     } else {
         ""
+    }
+}
+
+/// Reads `3`, `at-least 3` or `at-most 3`.
+priv fn Parser.amount(mut p: Parser, mut a: Atom) fails { Problem } {
+    let line = p.line()
+    let word = p.take(.Word, "a number, `at-least` or `at-most`")?
+    let is_least = word == "at-least"
+    let is_most = word == "at-most"
+    if is_least || is_most {
+        word = p.take(.Word, "a number")?
+    }
+    let n = std.num.parse_u64(word) ?? 0
+    if n == 0 {
+        fail Problem { line, why: "this needs a number from 1 up, as in `3`, `at-least 3` or `at-most 3`, not `$word`" }
+    }
+    if !is_most {
+        a.least = n
+    }
+    if !is_least {
+        a.most = n
     }
 }
 

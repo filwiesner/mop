@@ -1586,6 +1586,8 @@ priv fn KotlinParser.refer(mut p: KotlinParser, mut c: Chain, parent: u64) -> u6
         before: p.before_dot(c.start, c.dot, if c.is_single() { c.before } else { NONE })
     })
     p.close(me)
+    // What's after it has been read already.
+    p.file.entities[me].end = p.tokens[node].end
     c.last = NONE
     node
 }

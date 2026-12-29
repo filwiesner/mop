@@ -133,6 +133,11 @@ priv fn is_flow_part(kind: str) -> bool {
     kind is "branch" | "condition" | "subject" | "body" | "finally" | "target" | "value" | "operand"
 }
 
+/// The kinds in `TYPES`. This is asked of everything in a file, so it doesn't build text to look for.
+priv fn is_type_kind(kind: str) -> bool {
+    kind is "class" | "interface" | "object" | "enum" | "struct" | "protocol" | "actor"
+}
+
 pub fn is_statement(kind: str) -> bool {
     kind is "if" | "guard" | "when" | "switch" | "loop" | "try" | "do" | "defer" | "await" | "return" | "throw" | "break" | "continue" | "assignment" | "operation" | "ternary"
 }
@@ -164,7 +169,7 @@ fn marks_of_kinds(flow: bool) -> Marks {
 /// Whether code can be said to be in this: a function, type, macro or property. Local properties and
 /// parameters don't count, only what they're in.
 pub fn Draft.is_owner(e: Draft) -> bool {
-    e.kind is "function" | "init" | "deinit" | "constructor" | "macro" | "extension" || TYPES.contains(" ${e.kind} ") || (e.kind == "property" && !e.words.contains("local"))
+    e.kind is "function" | "init" | "deinit" | "constructor" | "macro" | "extension" || is_type_kind(e.kind) || (e.kind == "property" && !e.words.contains("local"))
 }
 
 /// Adds a type and everything in it.
@@ -289,8 +294,9 @@ priv fn Reading.parts_of(mut f: Reading, e: u64) {
         let name = f.entities[e].name.clone()
         let dot = std.text.rfind(name, ".") ?? 0
         let r = f.part(e, e, "receiver", if f.entities[e].receiver.is_empty() { name[..dot].clone() } else { f.entities[e].receiver.clone() })
+        f.entities[r].from = before.from
+        f.entities[r].end = before.to
         if f.entities[r].name.is_empty() || name.starts_with(".") {
-            f.entities[r].from = before.from
             f.entities[r].to = before.to
         }
         if before.value != NONE {
@@ -304,12 +310,11 @@ priv fn Reading.parts_of(mut f: Reading, e: u64) {
         let d = f.part(e, e, "default", "")
         f.entities[d].words = literal_words(f.src[from..to])
         if f.entities[e].kind == "parameter" {
+            // Only here, because what a Kotlin property starts with can be long.
             f.entities[d].name = f.src[from..to].clone()
-        } else {
-            // What a Kotlin property starts with can be long, so it isn't copied.
-            f.entities[d].from = from
-            f.entities[d].to = to
         }
+        f.entities[d].from = from
+        f.entities[d].to = to
     }
 }
 
@@ -463,6 +468,7 @@ pub fn Reading.finish(move r: Reading) -> SourceFile {
             next: small(e.next)
             from: if is_own { small(e.from) } else { 0 }
             to: if is_own { small(e.to) } else { 0 }
+            end: small(e.end)
             link: small(link)
             value: small(value)
             modifiers: set_number(mut modifiers, e.modifiers)

@@ -145,6 +145,9 @@ priv fn sides(a: Atom) -> (u64, u64) {
         .Written => (kinds(" comment doc tag reference operation ternary operand branch condition subject body finally target value try await return throw assignment call argument default receiver type type-argument type-parameter input result annotation supertype import "), all)
         .Contains => if a.hole != NONE { (all, all) } else { (all, if a.text == "property" { kinds(" property parameter ") } else { one_kind(a.text) }) }
         .ContainsDirectly => if a.hole != NONE { (all, all) } else { (all, if a.text == "property" { kinds(" property parameter ") } else { one_kind(a.text) }) }
+        // Only the name of an annotation is known, not where it is.
+        .Lines => (all ^ kinds(" annotation "), all)
+        .LineLength => (all ^ kinds(" annotation "), all)
         .Calls => (kinds(" call "), all)
         .Inferred => (kinds(" function property "), all)
         .CallsMatching => (kinds(" call "), all)
