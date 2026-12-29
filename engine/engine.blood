@@ -1234,15 +1234,36 @@ pub fn Program.run_sharing(p: Program, rule: u64, f: SourceFile, mut answers: An
         if entity == NONE || !seen.insert(entity) {
             continue
         }
-        let message = report.message.clone()
-        for i in 0..d.variables.len() {
-            if match_[i] != NONE {
-                message = message.replace("{${d.variables[i]}}", f.entities[match_[i]].name)
-            }
-        }
-        out.push(Finding { entity, message })
+        out.push(Finding { entity, message: d.fill_message(report.message, f, match_) })
     }
     out
+}
+
+/// A message with what was found in place of each `{Name}`. That can be code with braces, so it isn't looked at again.
+priv fn Definition.fill_message(d: Definition, message: str, f: SourceFile, match_: Vec<u64>) -> str {
+    let out = ""
+    let from: u64 = 0
+    loop {
+        let open = message.find_from("{", from) ?? message.len()
+        out.push(message[from..open])
+        if open == message.len() {
+            return out
+        }
+        let close = message.find_from("}", open) ?? message.len()
+        let found = NONE
+        for i in 0..d.variables.len() {
+            if d.variables[i] == message[open + 1..close] {
+                found = match_[i]
+            }
+        }
+        if found == NONE {
+            out.push("{")
+            from = open + 1
+        } else {
+            out.push(f.shown(found))
+            from = close + 1
+        }
+    }
 }
 
 priv fn unbound(d: Definition) -> Vec<u64> {

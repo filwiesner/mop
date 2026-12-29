@@ -292,10 +292,11 @@ Type has type-argument Item
 Item is nullable
 ```
 
-- Every function type is named `"function"`. It has an `input` for each parameter, a `result`, and in Kotlin
-  maybe a `receiver`, as in `RowScope.() -> Unit`.
-- Swift's `[Int]` is named `"Array"`, `[String: Int]` is `"Dictionary"`, `()` is `"Void"` and `(Int, Int)` is `"tuple"`. To
-  find only one way of writing it, use `written`: `Type written /^Array</`.
+- `(Int) -> Unit` has no name, but it's a `function-type`: `Type is function-type`. It has an `input` for each parameter, a
+  `result`, and in Kotlin maybe a `receiver`, as in `RowScope.() -> Unit`.
+- Swift's `(Int, Int)` has no name either. It's a `tuple`, with a `type-argument` for each value.
+- Swift's `[Int]` is named `"Array"`, `[String: Int]` is `"Dictionary"` and `()` is `"Void"`. To find only one way of writing
+  it, use `written`: `Type written /^Array</`.
 - `some View` and `any View` are both named `"View"`, and are `"some"` and `"any"`. Swift's `View!` is `forced`.
 - A function that doesn't say what it returns still has a `result` named `"Unit"` or `"Void"`, but that isn't
   `written` as anything.
@@ -477,6 +478,21 @@ matcher team.outside-callbacks(Outer, Call) {
 - A matcher can have one `when` block per language, like expect/actual. `ui.element` in
   `rules/matchers/ui.mop` is a composable in Kotlin and a `View` struct in Swift, and rules that use it
   cover both.
+
+## Messages
+
+A name in braces shows what was found:
+
+```
+Call calls "delay"
+Call has argument Time
+warning at Time "`{Call}({Time})` doesn't say which unit it is"
+```
+
+- What has a name of its own shows that: a function, class, parameter, property or call.
+- Everything else shows its code, such as an argument, type, condition or comment. For `delay(5000)` and
+  `delay(timeMillis = 5000)`, `{Time}` is `5000` in both.
+- Code is put on one line, and cut after 60 characters.
 
 ## What a rule needs
 

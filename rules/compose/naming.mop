@@ -73,7 +73,10 @@ rule compose.remember-prefix {
     Fun evaluates-to Remember
     Remember calls "androidx.compose.runtime.remember"
     any {
-      Fun returns "function"
+      all {
+        Fun has result Made
+        Made is function-type
+      }
       all {
         Remember encloses call Created
         Created named /^([A-Z][A-Za-z0-9]*|mutable[A-Za-z]*Of)$/

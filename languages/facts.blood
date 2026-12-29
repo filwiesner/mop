@@ -99,6 +99,10 @@ pub const TYPES: str = " class interface object enum struct protocol actor "
 pub const TYPE_MARKS: Marks = marks(TYPES)
 const OWNER_MARKS: Marks = marks(" function init deinit constructor macro extension class interface object enum struct protocol actor ")
 const BLOCK_MARKS: Marks = marks(" lambda branch body catch finally ")
+/// Kinds with a name of their own, which messages show.
+const NAMED_MARKS: Marks = marks(" function init deinit constructor parameter property context class interface object enum enum-entry struct protocol actor extension import call macro type-parameter annotation ")
+/// How many characters of code a message shows.
+const MOST_SHOWN: u64 = 60
 /// Kinds whose names are types.
 pub const TYPE_NAME_MARKS: Marks = marks(" type type-argument annotation supertype receiver input result ")
 
@@ -482,6 +486,34 @@ pub fn SourceFile.written(f: SourceFile, e: u64) -> str {
     } else {
         one.name.trim()
     }
+}
+
+/// How a message shows `e`: its name, or its code on one line when it has none of its own. An argument's label belongs
+/// to what's called.
+pub fn SourceFile.shown(f: SourceFile, e: u64) -> str {
+    let one = f.entities[e]
+    if NAMED_MARKS.has(one.kind()) && !one.name.is_empty() {
+        return one.name.clone()
+    }
+    let code = f.written(e)
+    if code.is_empty() {
+        let (from, to) = f.extent(e)
+        code = f.src[from..to].clone()
+    }
+    let line = std.text.join(std.text.split_whitespace(code), " ")
+    if line.is_empty() {
+        return one.name.clone()
+    }
+    let n: u64 = 0
+    for i in 0..line.len() {
+        if line.is_char_boundary(i) {
+            if n == MOST_SHOWN {
+                return "${line[..i].trim()}…"
+            }
+            n += 1
+        }
+    }
+    line
 }
 
 /// Where all of `e` starts and ends. A declaration or call starts at its name.
