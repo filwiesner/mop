@@ -50,10 +50,12 @@ kotlin 2.3
 ios 16
 ```
 
-Some rules are off until a project asks for them. `mop list` shows which. Most are in one of two groups:
+Some rules are off until a project asks for them. `mop list` shows which. Most are in one of three groups:
 
 - `style` is a matter of taste. The code does the same either way.
 - `strict` finds what can cause problems, but is sometimes fine or a lot of work to change.
+- `readable` finds code that works, but is hard to follow in a review, such as a lambda inside another one on one line.
+  So far it's only for Kotlin.
 
 Turn them on in the config, one by one or by the first part of their names:
 
