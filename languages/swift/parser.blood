@@ -354,7 +354,8 @@ fn SwiftParser.attribute(mut p: SwiftParser, mut out: Vec<str>) {
     let has_arguments = p.tokens[p.at - 1].kind == .CloseParen && p.tokens[start].kind != .OpenParen
     let last = p.at - 1
     if has_arguments {
-        while last > start && p.tokens[last].close != p.at - 1 {
+        // An operator has a `close` too, such as the `*` in `@available(iOS 15, *)`.
+        while last > start && !(p.tokens[last].kind == .OpenParen && p.tokens[last].close == p.at - 1) {
             last -= 1
         }
         last -= 1

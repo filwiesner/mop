@@ -113,3 +113,12 @@ test "Swift that's easy to misread" {
     assert swift_code("let a = 0x1.Cp+2; let b = 0xA.count()") == "property a (let), property b (let), call count"
     assert swift_code("func f() { unsafe try g(); unsafe !h(); unsafe (0 ..< i()) }") == "function f, try, call g, call h, call i"
 }
+
+test "attributes are named without their arguments" {
+    for (code, name) in [("@available(iOS 15, *)", "available"), ("@available(*, deprecated)", "available"), ("@available(iOS, deprecated: 15)", "available"), ("@objc(b)", "objc"), ("@objc", "objc"),
+        ("@A.B(c: (d * e), [f])", "A.B"), ("@A<B>(c)", "A<B>"), ("@A(b: *)", "A")] {
+        let f = read_all(.Swift, "a.swift", "$code func a() { }", false)
+        assert f.error_at is .None
+        assert f.names_in(0, "annotation") == [name.clone()]
+    }
+}
