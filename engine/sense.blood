@@ -82,8 +82,6 @@ priv fn word_kinds(word: str) -> Marks {
         "right" => kinds(" operand ")
         "nullable" => kinds(" function parameter property catch$FORMS")
         "optional" => kinds(" try operation ")
-        "function-type" => kinds(FORMS)
-        "tuple" => kinds(FORMS)
         "labelled" => kinds(" return break continue ")
         "safe-call" => kinds(" call reference ")
         "callable" => kinds(" reference ")

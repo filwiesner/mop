@@ -84,7 +84,7 @@ test "Kotlin declarations become entities" {
         function Foo: Unit @Composable internal top-level
           parameter a: List nullable
           parameter b: Int = 3
-          parameter slot = null nullable
+          parameter slot: function = null nullable
           call Text
             call Inner
         enum S enum top-level
@@ -313,7 +313,7 @@ priv fn parts(f: Reading) -> str {
 test "parts of Kotlin code" {
     let f = kotlin("@A fun B.c(d: @E (F) -> G = {}) { h.i(1, j = null) { k(\"ž\") } }")
     assert f.error_at is .None
-    assert parts(f) == "parameter > lambda  empty\nparameter > type @E (F) -> G function-type\ntype > annotation E\ntype > input F\ntype > result G\nparameter > default {}\nfunction > body h.i(1, j = null) { k(\"ž\") }\ncall > argument 1 number\ncall > argument null null\ncall > lambda \ncall > argument \"ž\" string\ncall > receiver h\nfunction > annotation A\nfunction > receiver B\nfunction > result Unit"
+    assert parts(f) == "parameter > lambda  empty\nparameter > type @E (F) -> G\ntype > annotation E\ntype > input F\ntype > result G\nparameter > default {}\nfunction > body h.i(1, j = null) { k(\"ž\") }\ncall > argument 1 number\ncall > argument null null\ncall > lambda \ncall > argument \"ž\" string\ncall > receiver h\nfunction > annotation A\nfunction > receiver B\nfunction > result Unit"
 }
 
 test "a Kotlin property has what it starts with" {
@@ -825,7 +825,7 @@ priv fn kotlin_types(code: str) -> str {
 
 test "types in Kotlin" {
     assert kotlin_types("val a: B<in C, *>?") == "type B<in C, *>? (nullable); type-argument in C (in); type-argument *"
-    assert kotlin_types("fun a(b: suspend C?.(D) -> E) { }") == "type suspend C?.(D) -> E (function-type suspend); receiver C? (nullable); input D; result E"
+    assert kotlin_types("fun a(b: suspend C?.(D) -> E) { }") == "type suspend C?.(D) -> E (suspend); receiver C? (nullable); input D; result E"
     assert kotlin_types("fun <reified A : B> C<D>?.e() where A : F { }") == "type-parameter reified A : B (reified); type B; type F; receiver C<D>? (nullable); type-argument D"
     assert kotlin_types("class A<out B>(c: (D)?) : E<B>()") == "type (D)? (nullable); type-parameter out B (out); supertype E<B>; type-argument B"
     assert kotlin_types("val a = b<C<D>>() as E<F>") == "type-argument C<D>; type-argument D; type E<F>; type-argument F"
@@ -834,9 +834,8 @@ test "types in Kotlin" {
 test "types in Swift" {
     for (code, expected) in [
         ("let a: [B: C?]!", "type [B: C?]! (forced); type-argument B; type-argument C? (nullable)"),
-        ("func a(b: @escaping (inout C) async -> ()) { }", "type (inout C) async -> () (function-type async); input C (inout); result ()"),
+        ("func a(b: @escaping (inout C) async -> ()) { }", "type (inout C) async -> () (async); input C (inout); result ()"),
         ("func a<B: C>() -> some D where B: E { }", "type-parameter B: C; type C; type E; result some D (some)"),
-        ("let a: (B, c: C)?", "type (B, c: C)? (tuple nullable); type-argument B; type-argument C"),
         ("struct A: B<C> { let d: (any E)? }", "type (any E)? (nullable any); supertype B<C>; type-argument C"),
         ("protocol A: B & C<D>, E { }", "supertype B; supertype C<D>; type-argument D; supertype E"),
         ("class A: (B & C) & D { }", "supertype B; supertype C; supertype D"),

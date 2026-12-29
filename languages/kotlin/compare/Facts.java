@@ -514,6 +514,7 @@ public class Facts {
 
   static String typeName(KtTypeElement t) {
     if (t instanceof KtNullableType n) return typeName(n.getInnerType());
+    if (t instanceof KtFunctionType) return "function";
     if (t instanceof KtDynamicType) return "dynamic";
     if (t instanceof KtIntersectionType i) return i.getLeftTypeRef() == null ? "" : typeName(i.getLeftTypeRef().getTypeElement());
     if (t instanceof KtUserType u) {
@@ -542,7 +543,6 @@ public class Facts {
   static void form(String kind, KtTypeReference ref, PsiElement all, List<String> more, String owner, PsiElement place) {
     var words = new ArrayList<String>();
     nullable(ref, words);
-    if (bare(ref) instanceof KtFunctionType) words.add("function-type");
     var modifiers = new ArrayList<String>(more);
     var annotations = new ArrayList<String>();
     // Parentheses can put a modifier list in a nullable type.

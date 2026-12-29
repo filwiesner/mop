@@ -327,11 +327,10 @@ Type has type-argument Item
 Item is nullable
 ```
 
-- `(Int) -> Unit` has no name, but it's a `function-type`: `Type is function-type`. It has an `input` for each parameter, a
-  `result`, and in Kotlin maybe a `receiver`, as in `RowScope.() -> Unit`.
-- Swift's `(Int, Int)` has no name either. It's a `tuple`, with a `type-argument` for each value.
-- Swift's `[Int]` is named `"Array"`, `[String: Int]` is `"Dictionary"` and `()` is `"Void"`. To find only one way of writing
-  it, use `written`: `Type written /^Array</`.
+- Every function type is named `"function"`. It has an `input` for each parameter, a `result`, and in Kotlin
+  maybe a `receiver`, as in `RowScope.() -> Unit`.
+- Swift's `[Int]` is named `"Array"`, `[String: Int]` is `"Dictionary"`, `()` is `"Void"` and `(Int, Int)` is `"tuple"`. To
+  find only one way of writing it, use `written`: `Type written /^Array</`.
 - `some View` and `any View` are both named `"View"`, and are `"some"` and `"any"`. Swift's `View!` is `forced`.
 - A function that doesn't say what it returns still has a `result` named `"Unit"` or `"Void"`, but that isn't
   `written` as anything.

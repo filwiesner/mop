@@ -1246,11 +1246,12 @@ priv fn Definition.fill_message(d: Definition, message: str, f: SourceFile, matc
     let from: u64 = 0
     loop {
         let open = message.find_from("{", from) ?? message.len()
-        out.push(message[from..open])
-        if open == message.len() {
+        let close = message.find_from("}", open) ?? message.len()
+        if close == message.len() {
+            out.push(message[from..])
             return out
         }
-        let close = message.find_from("}", open) ?? message.len()
+        out.push(message[from..open])
         let found = NONE
         for i in 0..d.variables.len() {
             if d.variables[i] == message[open + 1..close] {

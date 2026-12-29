@@ -767,25 +767,17 @@ priv fn messages(lang: Lang, conditions: str, message: str, code: str) -> str fa
 test "messages show names, or code without one" {
     let wait = "Call calls \"delay\"\nCall has argument Found"
     assert messages(.Kotlin, wait, "{Call}({Found}), {Other} {", "fun a() { delay(5_000); delay(timeMillis = 5) }")? == "delay(5_000), {Other} {\ndelay(5), {Other} {"
+    assert messages(.Kotlin, wait, "{Call} {Found", "fun a() { delay(5) }")? == "delay {Found"
     // Code that looks like a name in braces stays as it is.
     assert messages(.Kotlin, wait, "{Found} {Call}", "fun a() { delay(b {Call}) }")? == "b {Call} delay"
     assert messages(.Kotlin, "Fun has parameter Found\nFound has type Type", "{Fun} {Found}: {Type}", "fun a(b: List<Int>?, c: (Int) -> Unit) { }")? == "a b: List<Int>?\na c: (Int) -> Unit"
     assert messages(.Kotlin, "Found is comment", "{Found}", "// b\n// c\nval a = 1")? == "b c"
     assert messages(.Kotlin, "Found is lambda", "{Found}", "val a = b {\n  c()\n}")? == "{ c() }"
-    assert messages(.Swift, "Found is tuple", "{Found}", "let a: (B, C)")? == "(B, C)"
+    assert messages(.Swift, "Prop has type Found", "{Found}", "let a: (B, C)")? == "(B, C)"
     assert messages(.Swift, "Prop has accessor Found\nFound has body Body", "{Prop} {Found}: {Body}", "var a: Int { get { 1 } }")? == "a get: 1"
     // Characters are counted, not bytes.
     let long = std.text.join(["ž" for _ in 0..60], "")
     assert messages(.Kotlin, wait, "{Found}", "fun a() { delay($long); delay(b$long) }")? == "$long\nb${long[..118]}…"
-}
-
-test "function types and tuples have no name" {
-    let code = "fun a(b: () -> Unit, c: function, d: (() -> Unit)?) { }\nfun e(): () -> Unit = f"
-    assert reported("Found has type Type\nType is function-type", code)? == "b d"
-    assert reported("Found has result Made\nMade is function-type", code)? == "e"
-    assert reported("Found typed \"function\"", code)? == "c"
-    assert messages(.Swift, "Found has type Type\nType is tuple", "{Found}", "let a: (B, C); let b: tuple; let c: (B); let d: ()")? == "a"
-    assert refused_when("when kotlin { Found is tuple }") == "nothing is `tuple` in Kotlin"
 }
 
 test "lines count from the start of something to its end" {
