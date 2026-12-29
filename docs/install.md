@@ -61,7 +61,7 @@ Otherwise ask all of this in one message, with what you'd suggest, and wait for 
 
 ## 3. Install the program and the skill
 
-Skip the program if `mop version` prints 0.2.0 or newer. If `mop` is installed but older, update it the way it
+Skip the program if `mop version` prints 0.2.1 or newer. If `mop` is installed but older, update it the way it
 was installed, so that there aren't two. Otherwise, if there's Homebrew on macOS or Linux:
 
 ```sh

@@ -1,7 +1,7 @@
 namespace mop
 
 /// Matches `package.blood` and the release's tag.
-const VERSION: str = "0.2.0"
+const VERSION: str = "0.2.1"
 
 const USAGE: str = """
     mop: shared code guidelines for Kotlin and Swift
