@@ -17,7 +17,8 @@ fi
 # The same six columns as the compiler's: names without what's before them, what it's in by place, and written types.
 awk -F'\t' '
   BEGIN { OFS = "\t"; split("class struct enum actor protocol enum-entry extension function init deinit parameter property accessor type result supertype annotation argument call reference macro lambda assignment operation ternary if guard switch return throw break continue loop do catch defer try await", k, " "); for (i in k) kinds[k[i]] = 1
-    split("lambda assignment ternary if guard switch return throw break continue loop do catch defer try await extension type result supertype", k, " "); for (i in k) nameless[k[i]] = 1 }
+    split("lambda assignment ternary if guard switch return throw break continue loop do catch defer try await extension type result supertype", k, " "); for (i in k) nameless[k[i]] = 1
+    split("class struct enum actor protocol enum-entry extension function init deinit parameter property accessor supertype macro", k, " "); for (i in k) holders[k[i]] = 1 }
   $3 == "not-fully-checked" { print $1, $2, $3; next }
   !($3 in kinds) { next }
   { name = ($3 in nameless) ? "" : $4; owner = ""; written = ""
@@ -25,9 +26,9 @@ awk -F'\t' '
     gsub(/[ `]/, "", name)
     for (i = 5; i <= NF; i++) { if ($i ~ /^in=/) { owner = $i; sub(/.*@/, "", owner); within = $i } if ($i ~ /^written=/) written = substr($i, 9) }
     if ($3 == "type" && within !~ /^in=(property|parameter) /) next
-    # Attributes are in a supertype, which is in the declaration.
-    if ($3 == "supertype") extending = owner
-    if ($3 == "annotation") { if (within !~ /^in=supertype /) next; owner = extending }
+    # Attributes are in a declaration or supertype. The compiler says what that is in.
+    if ($3 in holders) around[$1, $2] = owner
+    if ($3 == "annotation") { holder = within; sub(/^in=/, "", holder); sub(/[ @].*/, "", holder); if (!(holder in holders)) next; owner = around[$1, owner] }
     if ($3 != "type" && $3 != "result" && $3 != "supertype") written = ""
     if ($3 == "result" && (written == "" || within !~ /^in=function /)) next
     # These are in a part of something: an argument, or the `do`.

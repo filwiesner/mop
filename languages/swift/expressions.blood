@@ -33,13 +33,13 @@ fn SwiftParser.is_operator(p: SwiftParser, i: u64) -> bool {
 
 /// All of the operator at token `i`.
 fn SwiftParser.operator_text(p: SwiftParser, i: u64) -> str {
-    p.file.src[p.tokens[i].start..p.tokens[p.tokens[i].close - 1].end].clone()
+    p.file.src[p.tokens[i].start..p.tokens[p.tokens[i].after - 1].end].clone()
 }
 
 /// Whether the operator at token `i` touches what's before it, and what's after it.
 fn SwiftParser.touches(p: SwiftParser, i: u64) -> (bool, bool) {
     let left = p.is_glued(i) && !(p.tokens[i - 1].kind is .OpenParen | .OpenBracket | .OpenBrace | .OpenHole | .Comma | .Semicolon | .Colon)
-    let after = p.tokens[i].close
+    let after = p.tokens[i].after
     let right = p.is_glued(after) && !(p.tokens[after].kind is .CloseParen | .CloseBracket | .CloseBrace | .CloseHole | .Comma | .Semicolon | .Colon | .End)
     if right && p.tokens[after].kind == .Dot { (left, !left) } else { (left, right) }
 }
@@ -120,7 +120,7 @@ fn SwiftParser.expression(mut p: SwiftParser, parent: u64) -> u64 {
             pieces.push(move one)
             continue
         }
-        p.at = p.tokens[p.at].close
+        p.at = p.tokens[p.at].after
         let one = p.operator(name, node, p.at)
         if one.rank < CAST {
             is_cast = false
@@ -212,7 +212,7 @@ fn SwiftParser.operand(mut p: SwiftParser, parent: u64) -> u64 {
     let signs: Vec<u64> = []
     let is_reference = false
     while p.is_operator(p.at) {
-        let after = p.tokens[p.at].close
+        let after = p.tokens[p.at].after
         if p.kind_at(after) is .CloseParen | .CloseBracket | .Comma | .End | .CloseBrace | .Colon {
             // `reduce(0, +)`
             p.at = after
@@ -237,7 +237,7 @@ fn SwiftParser.operand(mut p: SwiftParser, parent: u64) -> u64 {
     while !signs.is_empty() {
         let sign = signs[signs.len() - 1]
         signs.truncate(signs.len() - 1)
-        let after = p.tokens[sign].close
+        let after = p.tokens[sign].after
         let one = p.operator(p.operator_text(sign), sign, after)
         value = p.combine(first, arms, Operated { pieces: [p.piece(after, first, value)], operators: [one], parent })
     }
@@ -393,7 +393,7 @@ fn SwiftParser.suffixes(mut p: SwiftParser, mut c: SwiftChain, first: u64, value
             p.arguments(parent, false, .CloseBracket)
             p.leave_block(outer)
             value = NONE
-        } else if k == .Question && p.is_glued(p.at) && p.tokens[p.at].close == p.at + 1 {
+        } else if k == .Question && p.is_glued(p.at) && p.tokens[p.at].after == p.at + 1 {
             p.advance()
         } else if p.is_operator(p.at) && p.at > c.start && p.is_glued(p.at) {
             let (left, right) = p.touches(p.at)
@@ -405,10 +405,10 @@ fn SwiftParser.suffixes(mut p: SwiftParser, mut c: SwiftChain, first: u64, value
                 value = p.refer(mut c, parent)
             }
             let whole = p.piece(c.start, first, value)
-            let one = p.operator(name, p.at, p.tokens[p.at].close)
+            let one = p.operator(name, p.at, p.tokens[p.at].after)
             one.kind = "operation"
             one.words = if name == "!" { ["forced"] } else { [] }
-            p.at = p.tokens[p.at].close
+            p.at = p.tokens[p.at].after
             value = p.combine(first, arms, Operated { pieces: [whole], operators: [one], parent })
             c.calls = []
         } else {

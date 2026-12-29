@@ -306,10 +306,7 @@ fn SwiftParser.name(mut p: SwiftParser, mut e: Draft) {
 fn SwiftParser.after_attribute(p: SwiftParser, i: u64) -> u64 {
     let k = i + 1
     while p.is_word(k) {
-        k += 1
-        if p.kind_at(k) == .Less && p.is_glued(k) {
-            k = p.after_angles(k)
-        }
+        k = p.after_attribute_word(k)
         if p.kind_at(k) != .Dot || !p.is_word(k + 1) {
             break
         }
@@ -318,6 +315,11 @@ fn SwiftParser.after_attribute(p: SwiftParser, i: u64) -> u64 {
     // In `@escaping(A) -> B`, the parentheses are part of the type.
     let is_bare = k == i + 2 && p.is_one_of(i + 1, " escaping autoclosure Sendable unchecked retroactive preconcurrency ")
     if p.kind_at(k) == .OpenParen && p.is_glued(k) && !is_bare { p.after_group(k) } else { k }
+}
+
+/// The index after one word of an attribute's name, with its type arguments.
+fn SwiftParser.after_attribute_word(p: SwiftParser, i: u64) -> u64 {
+    if p.kind_at(i + 1) == .Less && p.is_glued(i + 1) { p.after_angles(i + 1) } else { i + 1 }
 }
 
 /// The index after the `<A, B>` at `i`.
@@ -343,23 +345,24 @@ fn SwiftParser.after_angles(p: SwiftParser, i: u64) -> u64 {
     i + 1
 }
 
-/// Reads `@Name(args)`, keeping only the name.
+/// Reads `@Name<A>(args)`, keeping only the name.
 fn SwiftParser.attribute(mut p: SwiftParser, mut out: Vec<str>) {
-    let start = p.at + 1
+    let k = p.at + 1
     p.at = p.after_attribute(p.at)
-    if p.at == start {
+    let words: Vec<str> = []
+    while p.is_word(k) {
+        words.push(p.text(k))
+        k = p.after_attribute_word(k)
+        if p.kind_at(k) != .Dot {
+            break
+        }
+        k += 1
+    }
+    if words.is_empty() {
         p.trouble()
         return
     }
-    let has_arguments = p.tokens[p.at - 1].kind == .CloseParen && p.tokens[start].kind != .OpenParen
-    let last = p.at - 1
-    if has_arguments {
-        while last > start && p.tokens[last].close != p.at - 1 {
-            last -= 1
-        }
-        last -= 1
-    }
-    out.push(p.file.src[p.tokens[start].start..p.tokens[last].end].clone())
+    out.push(std.text.join(words, "."))
 }
 
 const SWIFT_DECLARING: str = " public private fileprivate internal package open final override static lazy weak unowned mutating nonmutating nonisolated isolated convenience required optional dynamic indirect prefix postfix infix async distributed borrowing consuming __consuming sending _const __setter_access "
@@ -573,7 +576,7 @@ fn SwiftParser.parenthesized_type(mut p: SwiftParser, mut t: TypeForm, parent: u
         }
         items.push(p.type_form())
         if p.at_dots() {
-            p.at = p.tokens[p.at].close
+            p.at = p.tokens[p.at].after
         }
         if p.kind() == .Assign {
             p.advance()
@@ -632,7 +635,7 @@ fn SwiftParser.type_arguments(mut p: SwiftParser) -> Vec<TypeForm> {
 
 /// Whether the `<` here starts type arguments, and isn't a comparison.
 fn SwiftParser.at_type_arguments(mut p: SwiftParser) -> bool {
-    if p.kind() != .Less || !p.is_glued(p.at) || p.tokens[p.at].close != p.at + 1 {
+    if p.kind() != .Less || !p.is_glued(p.at) || p.tokens[p.at].after != p.at + 1 {
         return false
     }
     let place = p.place()
@@ -658,7 +661,7 @@ fn SwiftParser.declared(mut p: SwiftParser, mut e: Draft) {
     t.annotations = annotations
     if p.at_dots() {
         e.modifiers.push("...")
-        p.at = p.tokens[p.at].close
+        p.at = p.tokens[p.at].after
     }
     e.set_type(t)
 }
@@ -712,7 +715,7 @@ fn SwiftParser.constraints(mut p: SwiftParser, mut e: Draft) {
             } else {
                 e.bind(one.name, bound)
             }
-        } else if p.kind() == .Assign && p.tokens[p.at].close == p.at + 2 {
+        } else if p.kind() == .Assign && p.tokens[p.at].after == p.at + 2 {
             p.skip(2)
             let _ = p.type_form()
         } else {
@@ -984,7 +987,7 @@ fn SwiftParser.function(mut p: SwiftParser, move e: Draft) {
         p.name(mut e)
     } else if p.is_operator(p.at) {
         // `static func ==(a: A, b: A)`, and `==<T>` where the `<` isn't part of it.
-        let after = p.tokens[p.at].close
+        let after = p.tokens[p.at].after
         if after - p.at > 1 && p.tokens[after - 1].kind == .Less && p.kind_at(after) == .Name {
             after -= 1
         }

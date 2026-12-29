@@ -189,6 +189,7 @@ priv fn compile_all(mut conditions: Vec<Condition>, mut patterns: Vec<regex.Matc
                         compiled.insert(next.text.clone(), patterns.len() - 1)
                     }
                     next.pattern = compiled.lookup(next.text) ?? NONE
+                    next.has_dot = next.text.contains("\\.")
                 }
                 .Test(next)
             }
@@ -1785,10 +1786,29 @@ priv fn Program.file_holds(p: Program, a: Atom, f: SourceFile) -> bool {
     }
 }
 
-/// Whether a type or function written in the code is the one the condition names. A regex only
-/// sees the last part of the name.
+/// Whether a type or function written in the code is the one the condition names. A regex sees the last part of the
+/// name. With a `\.`, it also sees that with the parts before it: `C`, `B.C` and `A.B.C`.
 priv fn Program.is_named(p: Program, a: Atom, f: SourceFile, written: str) -> bool {
-    if a.pattern == NONE { f.names(written, a.text) } else { !written.is_empty() && p.patterns[a.pattern].is_match_bytes_at(last_segment(written), 0) }
+    if a.pattern == NONE {
+        return f.names(written, a.text)
+    }
+    if written.is_empty() {
+        return false
+    }
+    if p.patterns[a.pattern].is_match_bytes_at(last_segment(written), 0) {
+        return true
+    }
+    if !a.has_dot {
+        return false
+    }
+    let from: u64 = 0
+    loop {
+        let dot = written[from..].find(".") ?? return false
+        if p.patterns[a.pattern].is_match_bytes_at(written[from..], 0) {
+            return true
+        }
+        from += dot + 1
+    }
 }
 
 priv fn is_a(f: SourceFile, s: u64, word: u64) -> bool {
