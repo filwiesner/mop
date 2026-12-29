@@ -469,9 +469,8 @@ priv fn Program.failing_examples(mut p: Program, from: u64) -> Vec<str> {
     out
 }
 
-/// A folder name for a Git address: the repository's name, and a hash so that no two share one.
-/// It's short because Windows limits how long a path can be.
-pub fn cache_name(url: str) -> str {
+/// The name of the repository at an address. It never has a login from the address in it.
+priv fn repository_name(url: str) -> str {
     let address = pin_of(url).0
     let end = std.text.strip_suffix(address, ".git") ?? address
     let name = ""
@@ -483,11 +482,17 @@ pub fn cache_name(url: str) -> str {
             name = ""
         }
     }
+    name[..std.num.min(name.len(), 40)].clone()
+}
+
+/// A folder name for a Git address: the repository's name, and a hash so that no two share one.
+/// It's short because Windows limits how long a path can be.
+pub fn cache_name(url: str) -> str {
     let hash: Vec<u8> = []
     for b in std.crypto.sha256(std.bytes.of_str(url).view_of()) {
         hash.push(b)
     }
-    "${name[..std.num.min(name.len(), 40)]}-${std.text.to_hex(hash)[..16]}"
+    "${repository_name(url)}-${std.text.to_hex(hash)[..16]}"
 }
 
 priv fn is_commit(text: str) -> bool {
@@ -525,11 +530,16 @@ pub fn fetch_rules(url: str, cache: str, force: bool) -> Library needs { std.sys
     let file = std.path.join(dir, "rules.mop")
     let copy = read_copy(file, url)
     let problem = ""
+    let looked = ""
     try {
         std.sys.Fs.make_dir_all(dir)?
         if copy is .None || (pin_of(url).1.is_empty() && (force || is_due(dir))) {
+            let start = std.sys.Clock.now()
+            let before = if copy is .Some(c) { c.commit.clone() } else { "" }
             with_spinner() { look_for_newer(url, dir, force)? }
             copy = read_copy(file, url)
+            let is_same = copy is .Some(c) && c.commit == before
+            looked = "mop: ${look_result(repository_name(url), is_same, std.sys.Clock.now() - start)}"
         }
         problem = std.sys.Fs.read_text(looked_file(dir))?
     } catch {
@@ -538,26 +548,41 @@ pub fn fetch_rules(url: str, cache: str, force: bool) -> Library needs { std.sys
         e => fail e
     }
     let .Some(library) = copy else { fail Stop { why: "can't get the rules from $url: $problem" } }
+    // When something went wrong, the problem says so.
+    if problem.is_empty() && !looked.is_empty() {
+        std.sys.Stdio.eprintln(looked)
+    }
     library.problem = problem
     library
+}
+
+/// Says why a check took longer this time, also in logs, where there's no spinner.
+priv fn look_result(name: str, is_same: bool, ns: u64) -> str {
+    let tenths = (ns + 50_000_000) / 100_000_000
+    let what = if is_same { "the rules from $name are up to date" } else { "updated the rules from $name" }
+    "$what (took ${tenths / 10}.${tenths % 10} seconds)"
 }
 
 /// Shows a spinner on a terminal during `work`, which can take a few seconds.
 /// Inline, so that `work` can use services that have to stay on this thread.
 @inline
-pub fn with_spinner<T>(work: || -> T from { work } fails E) -> T needs { std.sys.Stdio, std.tasks.Tasks } fails { E } {
+pub fn with_spinner<T>(work: || -> T from { work } fails E) -> T needs { std.sys.Env, std.sys.Stdio, std.tasks.Tasks } fails { E } {
+    let is_shown = can_animate()
     scope {
-        let spinner = fork { spin("Updating rules") }
+        let spinner = fork { if is_shown { spin("Updating rules") } }
         defer std.tasks.Task.cancel(move spinner)
         work()?
     }
 }
 
-/// Shows a spinner on a terminal until it's cancelled, and then clears the line.
+/// Whether someone is watching. Some CI systems have a terminal too, but every step would end up in the log.
+priv fn can_animate() -> bool needs { std.sys.Env, std.sys.Stdio } {
+    let ci = std.sys.Env.var("CI") ?? ""
+    std.sys.Stdio.is_tty(2) && (ci.is_empty() || ci == "false") && std.sys.Env.var("TERM") != .Some("dumb")
+}
+
+/// Shows a spinner until it's cancelled, and then clears the line.
 priv fn spin(what: str) needs { std.sys.Stdio, std.tasks.Tasks } {
-    if !std.sys.Stdio.is_tty(2) {
-        return
-    }
     let frames = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"]
     let i: u64 = 0
     try {

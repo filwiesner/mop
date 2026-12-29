@@ -68,6 +68,26 @@ test "bad examples come before good ones" {
     assert (try check_example_order(rule)).is_err()
 }
 
+test "the spinner is only for people" {
+    provide { std.sys.Stdio.Capture, std.sys.Env.Test } {
+        assert !can_animate()
+        std.sys.Stdio.Capture.set_tty(true)
+        assert can_animate()
+        std.sys.Env.Test.set("CI", "true")
+        assert !can_animate()
+        std.sys.Env.Test.set("CI", "false")
+        assert can_animate()
+        std.sys.Env.Test.set("TERM", "dumb")
+        assert !can_animate()
+    }
+}
+
+test "a look for newer rules says what it did" {
+    assert look_result("team", false, 1_649_000_000) == "updated the rules from team (took 1.6 seconds)"
+    assert look_result("team", true, 960_000_000) == "the rules from team are up to date (took 1.0 seconds)"
+    assert repository_name("https://user:secret@host/our-rules.git") == "our-rules"
+}
+
 test "every address gets its own readable folder" {
     let name = cache_name("git@github.com:team/our-rules.git")
     assert name.starts_with("our-rules-") && name.len() == 26
