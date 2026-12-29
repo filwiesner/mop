@@ -99,7 +99,7 @@ Most have parts of their own:
 | `condition` | `if`, `guard`, `when`, `switch`, a `while` loop, a Swift `for … where` or `catch` |
 | `branch` | `if`, `when`, `switch`. The last one can be `else`. A `guard` only has an `else` |
 | `subject` | what a `when` or `switch` looks at, or what a `for` loop goes through |
-| `body` | a loop, a Kotlin `try`, or a Swift `do` or `defer` |
+| `body` | a loop, a Kotlin `try`, a Swift `do` or `defer`, or a [function](#bodies-of-functions) |
 | `catch`, `finally` | a Kotlin `try`. A Swift `do` has `catch` |
 | `value` | `return`, `throw` and `assignment` |
 | `target` | what an `assignment` changes. `a++` and `a += 1` are assignments too |
@@ -154,6 +154,23 @@ not {
 
 Statements don't change what the code in them belongs to: in `Button(onClick = { if (ok) save() })`,
 `Button encloses call Save` is still true.
+
+### Bodies of functions
+
+A function has a `body` too, also when it's an expression: in `fun a() = b()` that's `b()`. So do `init`, `deinit` and
+Kotlin's `constructor`. What's `abstract`, `expect` or `external` has none, and neither does what an interface or protocol only asks for. This
+finds parameters that nothing uses, without reporting those:
+
+```
+Fun has parameter Param
+Fun has body Body
+not Body uses Param
+```
+
+- Only `has` finds the body of a function. `Code is body` and `Code contains body Inner` are about the other ones.
+- It isn't a block of its own: what `Fun contains-directly`, `Body` does too.
+- The code of a `get`, `set` or `didSet` isn't a `body`, because rules can't ask about those themselves. Neither is that
+  of an anonymous function. A lambda is a `lambda`.
 
 ## Lines
 

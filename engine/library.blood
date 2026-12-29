@@ -78,6 +78,17 @@ pub fn Config.useless(c: Config, p: Program) -> Vec<str> {
     [u.name.clone() for u in c.uses if !p.definitions.any({ d => d.report is .Some(_) && u.covers(d.name) })]
 }
 
+/// Turns on rules for one run, by their names or the first parts of those.
+pub fn Config.turn_on(mut c: Config, p: Program, names: Vec<str>) fails { Stop } {
+    for name in names {
+        let too = Choice { name: name.clone() }
+        if !p.definitions.any({ d => d.report is .Some(_) && too.covers(d.name) }) {
+            fail Stop { why: "there's no rule called `$name` to turn on" }
+        }
+        c.uses.push(move too)
+    }
+}
+
 pub fn parse_config(text: str) -> Config fails { Problem } {
     let line: u64 = 0
     let out = Config { versions: Map.new() }

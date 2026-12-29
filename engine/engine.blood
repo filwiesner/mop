@@ -108,6 +108,8 @@ pub fn Program.link(move definitions: Vec<Definition>) -> Program fails { BadDef
     fill_in(mut definitions)?
     let patterns: Vec<regex.Matcher> = []
     let compiled: Map<str, u64> = Map.new()
+    let numbered: u64 = 0
+    add_outlines(mut definitions)
     for d in 0..definitions.len() {
         // Those with texts are only used through their copies.
         if !definitions[d].texts.is_empty() {
@@ -115,13 +117,12 @@ pub fn Program.link(move definitions: Vec<Definition>) -> Program fails { BadDef
         }
         for v in 0..definitions[d].variants.len() {
             let conditions = std.mem.take(mut definitions[d].variants[v].conditions)
-            compile_all(mut conditions, mut patterns, mut compiled) catch {
+            compile_all(mut conditions, mut patterns, mut compiled, mut numbered) catch {
                 Problem { line, why } => fail BadDefinition { name: definitions[d].name.clone(), problem: Problem { line, why } }
             }
             definitions[d].variants[v].conditions = move conditions
         }
     }
-    add_outlines(mut definitions)
     let by_name: Map<str, u64> = Map.new()
     for i in 0..definitions.len() {
         by_name.insert(definitions[i].name.clone(), i)
@@ -174,12 +175,14 @@ pub fn Program.authored(p: Program) -> Vec<Definition> {
     p.originals.clone()
 }
 
-/// Compiles the regexes in some conditions, each only once.
-priv fn compile_all(mut conditions: Vec<Condition>, mut patterns: Vec<regex.Matcher>, mut compiled: Map<str, u64>) fails { Problem } {
+/// Compiles the regexes in some conditions, each only once, and numbers the conditions.
+priv fn compile_all(mut conditions: Vec<Condition>, mut patterns: Vec<regex.Matcher>, mut compiled: Map<str, u64>, mut numbered: u64) fails { Problem } {
     for i in 0..conditions.len() {
         conditions[i] = match std.mem.replace(mut conditions[i], .Not([])) {
             .Test(a) => {
                 let next = a
+                next.number = numbered
+                numbered += 1
                 if next.is_regex {
                     if !compiled.contains(next.text) {
                         patterns.push(compile_pattern(next.text, next.line)?)
@@ -191,22 +194,22 @@ priv fn compile_all(mut conditions: Vec<Condition>, mut patterns: Vec<regex.Matc
             }
             .Not(inner) => {
                 let next = inner
-                compile_all(mut next, mut patterns, mut compiled)?
+                compile_all(mut next, mut patterns, mut compiled, mut numbered)?
                 .Not(next)
             }
             .Any(inner) => {
                 let next = inner
-                compile_all(mut next, mut patterns, mut compiled)?
+                compile_all(mut next, mut patterns, mut compiled, mut numbered)?
                 .Any(next)
             }
             .All(inner) => {
                 let next = inner
-                compile_all(mut next, mut patterns, mut compiled)?
+                compile_all(mut next, mut patterns, mut compiled, mut numbered)?
                 .All(next)
             }
             .AtLeast { count, variable, inside, line } => {
                 let next = inside
-                compile_all(mut next, mut patterns, mut compiled)?
+                compile_all(mut next, mut patterns, mut compiled, mut numbered)?
                 .AtLeast { count, variable, inside: next, line }
             }
             .Use { matcher, args, texts, gives_text, line } => .Use { matcher, args, texts, gives_text, line }
@@ -591,12 +594,12 @@ pub fn Program.learn(mut p: Program, files: Vec<SourceFile>) {
         let answers = Answers.new()
         glances.push(p.glance(f, [], mut answers))
     }
-    p.learn_from(glances, files)
+    p.learn_from(move glances, files)
 }
 
 /// The same from a glance at every file, and the files that are needed.
-pub fn Program.learn_from(mut p: Program, glances: Vec<Glance>, files: Vec<SourceFile>) {
-    let l = p.start_learning(glances)
+pub fn Program.learn_from(mut p: Program, move glances: Vec<Glance>, files: Vec<SourceFile>) {
+    let l = p.start_learning(move glances)
     while p.next_to_find(mut l) is .Some(matchers) {
         let found = [p.finds_in(matchers, f) for f in files]
         p.take_in(mut l, files, found)
@@ -616,10 +619,10 @@ pub struct Learning {
     seen: Set<(u64, u64, u64)>
 }
 
-pub fn Program.start_learning(mut p: Program, glances: Vec<Glance>) -> Learning {
+pub fn Program.start_learning(mut p: Program, move glances: Vec<Glance>) -> Learning {
     p.found = Map.new()
     p.places = Set.new()
-    p.uses = together(glances)
+    p.uses = together(mut glances)
     p.numbers = Map.new()
     p.packages = []
     p.unsure = Set.new()
@@ -864,7 +867,7 @@ priv fn FileUses.owner_at(mut u: FileUses, f: SourceFile, at: u64, mut known: Ma
 }
 
 /// The uses in all files together, without names that nothing in the project has.
-priv fn together(files: Vec<Glance>) -> Uses {
+priv fn together(mut files: Vec<Glance>) -> Uses {
     let out = Uses {}
     for i in 0..files.len() {
         for (name, e) in files[i].uses.declared {
@@ -886,8 +889,10 @@ priv fn together(files: Vec<Glance>) -> Uses {
                 out.all[k].push(Use { file: i.to_u32(), owner })
             }
         }
-        out.owners.push(files[i].uses.owners.clone())
-        for n in files[i].uses.passed {
+        // What each file uses isn't needed after this, and in a large project it's a lot.
+        let uses = std.mem.replace(mut files[i].uses, FileUses {})
+        out.owners.push(uses.owners)
+        for n in uses.passed {
             let _ = out.passed.insert(n)
         }
     }
@@ -1248,10 +1253,20 @@ priv fn unbound(d: Definition) -> Vec<u64> {
 /// work it out again.
 pub struct Answers {
     known: Map<(u64, u64, u64), Vec<Vec<u64>>>
+    /// Everything that a condition and the checks right after it are true of, by its number.
+    true_of: Map<u64, Vec<u64>>
+    /// The same for a condition about two things: the pairs that it's true of when neither has been found.
+    pairs: Map<u64, Vec<(u64, u64)>>
+    /// Whether `uses` is true, by its number and what it's about. That reads everything in a function.
+    uses: Map<(u64, u64, u64), bool>
+    /// The file's `nesting`, once something asks.
+    nesting: Vec<u64>
     /// Whether what's being worked out has too many combinations, so that nothing can be said about it.
     gave_up: bool
     /// Conditions tried for the current question.
     steps: u64
+    /// Things looked at for it.
+    reads: u64
     /// Whether that happened to anything in this file.
     pub is_partial: bool
 }
@@ -1263,11 +1278,14 @@ const MOST_MATCHES: u64 = 200000
 /// How many conditions to try for one rule in one file. Matchers that use others twice also multiply.
 const MOST_STEPS: u64 = 2000000
 
+/// How many things to look at for one rule in one file. Some conditions look at the whole file for each match.
+const MOST_READS: u64 = 200000000
+
 /// With fewer than this it's quicker to leave them as they are.
 const MANY_MATCHES: u64 = 100
 
 pub fn Answers.new() -> Answers {
-    Answers { known: Map.new(), gave_up: false, steps: 0, is_partial: false }
+    Answers { known: Map.new(), true_of: Map.new(), pairs: Map.new(), uses: Map.new(), nesting: [], gave_up: false, steps: 0, reads: 0, is_partial: false }
 }
 
 /// Whether that was too much to work out. The next question starts afresh.
@@ -1276,6 +1294,7 @@ priv fn Answers.has_given_up(mut a: Answers) -> bool {
     a.is_partial = a.is_partial || was_too_much
     a.gave_up = false
     a.steps = 0
+    a.reads = 0
     was_too_much
 }
 
@@ -1307,12 +1326,12 @@ priv fn Program.solve(p: Program, conditions: Vec<Condition>, f: SourceFile, mov
         for m in move current {
             if conditions[i] is .Test(a) && a.only_checks(m) {
                 // Most conditions are about what's been found already, so there's nothing to copy.
-                if answers.may_try(1) && p.is_true(a, f, m) {
+                if answers.may_try(1) && p.is_true(a, f, m, mut answers) {
                     next.push(move m)
                 }
-            } else if conditions[i] is .Test(a) && a.finds_by_kind(m) {
+            } else if conditions[i] is .Test(a) && a.finds_one(m) {
                 if answers.may_try(1) {
-                    p.find_by_kind(a, conditions[i + 1..], f, m, mut next, mut answers)
+                    p.find_one(a, conditions[i + 1..], f, m, mut next, mut answers)
                 }
             } else {
                 p.step(conditions[i], f, m, mut next, mut answers)
@@ -1337,7 +1356,7 @@ priv fn Program.solve(p: Program, conditions: Vec<Condition>, f: SourceFile, mov
 
 /// The only kind of thing this can be true of, or `NONE`.
 priv fn Atom.only_kind(a: Atom) -> u64 {
-    if a.verb == .Calls {
+    if a.verb is .Calls | .CallsMatching {
         CALL
     } else if a.verb == .Is && a.term < KIND_COUNT && a.term != TYPE_DECLARATION {
         a.term
@@ -1346,39 +1365,95 @@ priv fn Atom.only_kind(a: Atom) -> u64 {
     }
 }
 
-/// Whether this is the first to ask about something, and says what kind it is.
-priv fn Atom.finds_by_kind(a: Atom, m: Vec<u64>) -> bool {
-    a.subject != NONE && a.object == NONE && m[a.subject] == NONE && a.only_kind() != NONE
+/// Whether this is the first to ask about something, and about nothing else.
+priv fn Atom.finds_one(a: Atom, m: Vec<u64>) -> bool {
+    a.subject != NONE && a.object == NONE && m[a.subject] == NONE
 }
 
-/// Everything a condition that `finds_by_kind` is true of. Leaves out what the checks right after it refuse, because
-/// a file has thousands of calls and each match is a copy.
-priv fn Program.find_by_kind(p: Program, a: Atom, after: [Condition], f: SourceFile, m: Vec<u64>, mut out: Vec<Vec<u64>>, mut answers: Answers) {
-    let (from, to) = f.places(a.only_kind())
+/// Adds a match for everything that a condition that `finds_one` is true of. That's the same for every match, and
+/// there can be thousands, so it's only worked out once.
+priv fn Program.find_one(p: Program, a: Atom, after: [Condition], f: SourceFile, m: Vec<u64>, mut out: Vec<Vec<u64>>, mut answers: Answers) {
+    if !answers.true_of.contains(a.number) {
+        let found = p.all_true_of(a, after, f, mut answers)
+        if answers.gave_up {
+            return
+        }
+        answers.true_of.insert(a.number, found)
+    }
+    let .Some(all) = answers.true_of.get_view(a.number) else { return }
+    if !answers.may_read(all.len()) {
+        return
+    }
+    for s in all {
+        let next = m.clone()
+        next[a.subject] = s
+        out.push(move next)
+    }
+}
+
+/// Adds a match for every pair that a condition is true of, when neither has been found. They're the same for every
+/// match too.
+priv fn Program.find_pairs(p: Program, a: Atom, f: SourceFile, m: Vec<u64>, mut out: Vec<Vec<u64>>, mut answers: Answers) {
+    if !answers.pairs.contains(a.number) {
+        let found: Vec<Vec<u64>> = []
+        p.step_atom(a, f, m, mut found, mut answers)
+        if answers.gave_up {
+            return
+        }
+        answers.pairs.insert(a.number, [(if a.subject == NONE { NONE } else { x[a.subject] }, x[a.object]) for x in found])
+    }
+    let .Some(all) = answers.pairs.get_view(a.number) else { return }
+    if !answers.may_read(all.len()) {
+        return
+    }
+    for (s, o) in all {
+        let next = m.clone()
+        if a.subject != NONE {
+            next[a.subject] = s
+        }
+        next[a.object] = o
+        out.push(move next)
+    }
+}
+
+/// Everything that a condition is true of. Leaves out what the checks right after it refuse, because a file has
+/// thousands of calls and each match is a copy.
+priv fn Program.all_true_of(p: Program, a: Atom, after: [Condition], f: SourceFile, mut answers: Answers) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let kind = a.only_kind()
+    let (from, to) = if kind == NONE { (0u64, f.entities.len()) } else { f.places(kind) }
     for place in from..to {
-        let s = f.at_place(place)
+        let s = if kind == NONE { place } else { f.at_place(place) }
+        if !answers.may_read(a.cost(f, s, NONE)) {
+            return []
+        }
         let fits = p.holds(a, f, s)
-        let tried: u64 = 0
         for c in after {
             if !fits {
                 break
             }
             let .Test(next) = c else { break }
-            if next.follows() || next.subject != a.subject || next.object != NONE {
+            if next.subject != a.subject || next.object != NONE {
                 break
             }
             fits = p.holds(next, f, s)
-            tried += 1
-        }
-        // The checks of what fits are counted when it's their turn.
-        if !fits && !answers.may_try(tried) {
-            return
         }
         if fits {
-            let next = m.clone()
-            next[a.subject] = s
-            out.push(move next)
+            out.push(s)
         }
+    }
+    out
+}
+
+/// How many things have to be looked at to tell whether a condition is true of these two. Only `uses` reads everything
+/// in the first one, or in the file.
+priv fn Atom.cost(a: Atom, f: SourceFile, s: u64, o: u64) -> u64 {
+    if a.verb != .Uses || (o != NONE && f.entities[o].name.is_empty()) {
+        1
+    } else if s == NONE {
+        f.entities.len()
+    } else {
+        f.entities[s].next() - s
     }
 }
 
@@ -1389,14 +1464,64 @@ priv fn Answers.may_try(mut a: Answers, more: u64) -> bool {
     !a.gave_up
 }
 
+/// Counts this many more things to look at. False when there have been too many.
+priv fn Answers.may_read(mut a: Answers, more: u64) -> bool {
+    a.reads += more
+    a.gave_up = a.gave_up || a.reads > MOST_READS
+    !a.gave_up
+}
+
+/// Everything that `e` is nested in, from the outside in.
+priv fn Answers.around(mut a: Answers, f: SourceFile, e: u64) -> Vec<u64> {
+    if a.nesting.is_empty() {
+        a.nesting = f.nesting()
+    }
+    let out: Vec<u64> = []
+    let at = a.nesting[e]
+    while at != NONE {
+        out.push(at)
+        at = a.nesting[at]
+    }
+    out.reverse()
+    out
+}
+
 /// Whether everything this is about has been found, so that it's either true or not.
 priv fn Atom.only_checks(a: Atom, m: Vec<u64>) -> bool {
-    !a.follows() && a.subject != NONE && m[a.subject] != NONE && (a.object == NONE || m[a.object] != NONE)
+    (a.subject == NONE || m[a.subject] != NONE) && (a.object == NONE || m[a.object] != NONE)
 }
 
 /// Whether a condition that `only_checks` is true.
-priv fn Program.is_true(p: Program, a: Atom, f: SourceFile, m: Vec<u64>) -> bool {
-    if a.object == NONE { p.holds(a, f, m[a.subject]) } else { p.related(a, f, m[a.subject], m[a.object]) }
+priv fn Program.is_true(p: Program, a: Atom, f: SourceFile, m: Vec<u64>, mut answers: Answers) -> bool {
+    let s = if a.subject == NONE { NONE } else { m[a.subject] }
+    let o = if a.object == NONE { NONE } else { m[a.object] }
+    if a.verb != .Uses {
+        return p.is_true_of(a, f, s, o)
+    }
+    if answers.uses.lookup((a.number, s, o)) is .Some(known) {
+        return known
+    }
+    if !answers.may_read(a.cost(f, s, o)) {
+        return false
+    }
+    let is_used = p.is_true_of(a, f, s, o)
+    answers.uses.insert((a.number, s, o), is_used)
+    is_used
+}
+
+/// Whether a condition is true of these two. Without a subject it's about the file.
+priv fn Program.is_true_of(p: Program, a: Atom, f: SourceFile, s: u64, o: u64) -> bool {
+    if s == NONE && o == NONE {
+        p.file_holds(a, f)
+    } else if s == NONE && a.verb == .Uses {
+        !f.entities[o].name.is_empty() && f.uses(0, f.entities.len(), o)
+    } else if s == NONE {
+        f.short_name(o) == file_name(f.path)
+    } else if o == NONE {
+        p.holds(a, f, s)
+    } else {
+        p.related(a, f, s, o)
+    }
 }
 
 priv fn Program.step(p: Program, c: Condition, f: SourceFile, m: Vec<u64>, mut out: Vec<Vec<u64>>, mut answers: Answers) {
@@ -1405,33 +1530,16 @@ priv fn Program.step(p: Program, c: Condition, f: SourceFile, m: Vec<u64>, mut o
     }
     match c {
         .Test(a) => {
-            if !a.follows() {
-                if a.finds_by_kind(m) {
-                    p.find_by_kind(a, [], f, m, mut out, mut answers)
-                } else {
-                    p.step_atom(a, f, m, mut out)
+            if a.only_checks(m) {
+                if p.is_true(a, f, m, mut answers) {
+                    out.push(m.clone())
                 }
-                return
-            }
-            if m[a.subject] == NONE && a.verb == .CallsMatching {
-                let (from, to) = f.places(CALL)
-                for place in from..to {
-                    let s = f.at_place(place)
-                    if p.calls_a(a.text, f, s) {
-                        let next = m.clone()
-                        next[a.subject] = s
-                        out.push(move next)
-                    }
-                }
-                return
-            }
-            let (from, to) = candidates(m[a.subject], f)
-            for s in from..to {
-                if (if a.verb == .CallsMatching { p.calls_a(a.text, f, s) } else { p.is_used(a, f, s) }) {
-                    let next = m.clone()
-                    next[a.subject] = s
-                    out.push(move next)
-                }
+            } else if a.finds_one(m) {
+                p.find_one(a, [], f, m, mut out, mut answers)
+            } else if (a.subject == NONE || m[a.subject] == NONE) && m[a.object] == NONE {
+                p.find_pairs(a, f, m, mut out, mut answers)
+            } else {
+                p.step_atom(a, f, m, mut out, mut answers)
             }
         }
         .Use { matcher, args, .. } => {
@@ -1457,15 +1565,14 @@ priv fn Program.step(p: Program, c: Condition, f: SourceFile, m: Vec<u64>, mut o
                     answers.known.insert(key, solved.clone())
                 }
             }
+            let seen: Set<Vec<u64>> = Set.new()
             for inner in solved {
                 let extended = m.clone()
                 for i in 0..args.len() {
                     extended[args[i]] = inner[i]
                 }
                 // The matcher's own variables are gone, so different matches can now look alike.
-                if !contains_match(out, first, extended) {
-                    out.push(move extended)
-                }
+                add_new(move extended, first, mut out, mut seen)
             }
         }
         .Not(inner) => {
@@ -1475,13 +1582,12 @@ priv fn Program.step(p: Program, c: Condition, f: SourceFile, m: Vec<u64>, mut o
         }
         .Any(inner) => {
             let first = out.len()
+            let seen: Set<Vec<u64>> = Set.new()
             for alternative in inner {
                 let found: Vec<Vec<u64>> = []
                 p.step(alternative, f, m, mut found, mut answers)
-                for x in found {
-                    if !contains_match(out, first, x) {
-                        out.push(x.clone())
-                    }
+                for x in move found {
+                    add_new(move x, first, mut out, mut seen)
                 }
             }
         }
@@ -1517,27 +1623,35 @@ priv fn without_repeats(move matches: Vec<Vec<u64>>, needed: Vec<u64>, kept: Vec
     out
 }
 
-priv fn contains_match(all: Vec<Vec<u64>>, from: u64, m: Vec<u64>) -> bool {
-    for i in from..all.len() {
-        if all[i] == m {
-            return true
-        }
-    }
-    false
-}
-
-priv fn Program.step_atom(p: Program, a: Atom, f: SourceFile, m: Vec<u64>, mut out: Vec<Vec<u64>>) {
-    if a.subject == NONE {
-        if a.object == NONE {
-            if p.file_holds(a, f) {
-                out.push(m.clone())
+/// Adds a match unless it's in `out` already, from `first` on. `seen` has the same ones once there are many.
+priv fn add_new(move m: Vec<u64>, first: u64, mut out: Vec<Vec<u64>>, mut seen: Set<Vec<u64>>) {
+    if out.len() - first < MANY_MATCHES {
+        for i in first..out.len() {
+            if out[i] == m {
+                return
             }
+        }
+    } else {
+        if seen.is_empty() {
+            for i in first..out.len() {
+                let _ = seen.insert(out[i].clone())
+            }
+        }
+        if !seen.insert(m.clone()) {
             return
         }
-        let (from, to) = candidates(m[a.object], f)
-        for o in from..to {
-            let is_true = if a.verb == .Uses { !f.entities[o].name.is_empty() && f.uses(0, f.entities.len(), o) } else { f.short_name(o) == file_name(f.path) }
-            if is_true {
+    }
+    out.push(move m)
+}
+
+/// Tries a condition on everything that hasn't been found yet.
+priv fn Program.step_atom(p: Program, a: Atom, f: SourceFile, m: Vec<u64>, mut out: Vec<Vec<u64>>, mut answers: Answers) {
+    if a.subject == NONE {
+        for o in 0..f.entities.len() {
+            if !answers.may_read(a.cost(f, NONE, o)) {
+                return
+            }
+            if p.is_true_of(a, f, NONE, o) {
                 let next = m.clone()
                 next[a.object] = o
                 out.push(move next)
@@ -1548,6 +1662,9 @@ priv fn Program.step_atom(p: Program, a: Atom, f: SourceFile, m: Vec<u64>, mut o
     if m[a.subject] == NONE && a.object != NONE && m[a.object] == NONE && a.verb is .Has | .Encloses && a.text != "type-declaration" {
         // Going from the contents to what they're in finds the same with fewer steps.
         let (from, to) = f.places(a.term)
+        if !answers.may_read(to - from) {
+            return
+        }
         for place in from..to {
             let o = f.at_place(place)
             let e = f.entities[o]
@@ -1561,18 +1678,32 @@ priv fn Program.step_atom(p: Program, a: Atom, f: SourceFile, m: Vec<u64>, mut o
         }
         return
     }
-    let (from, to) = candidates(m[a.subject], f)
-    for s in from..to {
-        if a.object == NONE {
-            if p.holds(a, f, s) {
+    if m[a.subject] == NONE && m[a.object] != NONE && (a.verb is .Has | .Encloses | .Contains | .ContainsDirectly) {
+        // Only something around it can be meant, so there's no need to go through the file.
+        for s in answers.around(f, m[a.object]) {
+            if !answers.may_read(1) {
+                return
+            }
+            if p.related(a, f, s, m[a.object]) {
                 let next = m.clone()
                 next[a.subject] = s
                 out.push(move next)
             }
-            continue
         }
-        if m[a.object] == NONE && a.verb == .EvaluatesTo {
-            for o in f.values_of(s) {
+        return
+    }
+    let is_chain = a.verb == .Modifies && m[a.subject] == NONE
+    let (from, to) = if is_chain { f.places(CALL) } else { candidates(m[a.subject], f) }
+    for place in from..to {
+        let s = if is_chain { f.at_place(place) } else { place }
+        // Two things that aren't about each other yet can have billions of matches in one go.
+        answers.gave_up = answers.gave_up || out.len() > MOST_MATCHES
+        if m[a.object] == NONE && (a.verb is .EvaluatesTo | .Modifies) {
+            // The file knows these, so there's no need to look for them.
+            if !answers.may_read(1) {
+                return
+            }
+            for o in if a.verb == .Modifies { f.chained_onto(s) } else { f.values_of(s) } {
                 let next = m.clone()
                 next[a.subject] = s
                 next[a.object] = o
@@ -1587,6 +1718,9 @@ priv fn Program.step_atom(p: Program, a: Atom, f: SourceFile, m: Vec<u64>, mut o
         }
         let o = first
         while o < last {
+            if !answers.may_read(a.cost(f, s, o)) {
+                return
+            }
             if p.related(a, f, s, o) {
                 let next = m.clone()
                 next[a.subject] = s
@@ -1639,7 +1773,7 @@ priv fn Program.is_named(p: Program, a: Atom, f: SourceFile, written: str) -> bo
 priv fn is_a(f: SourceFile, s: u64, word: u64) -> bool {
     let e = f.entities[s]
     if e.is(word) {
-        return true
+        return word != BODY || !f.is_own_body(s)
     }
     if word == LAST {
         for i in e.next()..f.entities.len() {
@@ -1674,6 +1808,9 @@ priv fn Program.holds(p: Program, a: Atom, f: SourceFile, s: u64) -> bool {
         .Named => if TYPE_NAME_MARKS.has(e.kind()) { p.is_named(a, f, e.name) } else { p.text_matches(a, f.short_name(s)) }
         .Written => p.text_matches(a, f.written(s))
         .Calls => e.kind() == CALL && p.is_named(a, f, e.name)
+        .CallsMatching => p.calls_a(a.text, f, s)
+        .UsedIn => p.is_used(a, f, s)
+        .UsedOutside => p.is_used(a, f, s)
         .Uses => p.uses_name(a, f, s, e.next())
         .Inferred => p.is_named(a, f, f.inferred_type(s))
         .Lines => a.allows(f.lines(s, a.enough()))
@@ -1702,7 +1839,7 @@ priv fn Program.related(p: Program, a: Atom, f: SourceFile, s: u64, o: u64) -> b
     let subject = f.entities[s]
     let object = f.entities[o]
     match a.verb {
-        .Has => object.inside() == s && is_a(f, o, a.term)
+        .Has => object.inside() == s && (object.is(a.term) || is_a(f, o, a.term))
         .Encloses => object.parent() == s && is_a(f, o, a.term)
         .Named => !object.name.is_empty() && f.short_name(s) == f.short_name(o)
         .Written => !f.written(s).is_empty() && f.written(s) == f.written(o)

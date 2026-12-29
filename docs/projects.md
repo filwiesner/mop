@@ -68,7 +68,7 @@ use compose.one-layout as info
 
 - `as info`, `as warning` or `as error` changes how serious any rule is. The hook stops commits for warnings and errors.
 - A line with only `library` says that other projects use this code. Rules about code that nothing uses are off then.
-- `mop check . --use NAME` tries a rule once, without changing the config.
+- `mop check . --use NAME` tries a rule once, without changing the config. Add another `--use` for each one more.
 
 ## Checking new code only
 

@@ -131,8 +131,26 @@ test "a `not` doesn't depend on the order of lines" {
     assert refused("Found is function\nnot Found contains call Any\nnot Found contains call Any") == ""
 }
 
+test "rules see the bodies of functions" {
+    let code = "fun a() { b(); if (c) { d() } }\nfun e() = f()\nexternal fun g()\nfun h() {}\nfun i() {\nfor (j in k) { l() }\nreturn\n}"
+    assert reported("Found is function\nFound has body Body", code)? == "a e h i"
+    assert reported("Found is function\nnot Found has body Body", code)? == "g"
+    // The order doesn't matter.
+    assert reported("Body is empty\nFound is function\nFound has body Body", code)? == "h"
+    assert reported("Found has body Body\nFound is function\nBody is leaving", code)? == "i"
+    assert reported("Found is function\nFound has body Body\nBody lines 1", code)? == "a e h"
+    assert reported("Fun is function\nFun has body Body\nBody contains call Found", code)? == "b d f l"
+    assert reported("Fun is function\nFun has body Body\nBody contains-directly call Found", code)? == "b f"
+    // What was there before stays the same.
+    assert reported("Found is function\nFound contains-directly call Call", code)? == "a e"
+    assert reported("Body is body\nFound is call\nBody contains call Found", code)? == "l"
+    assert reported("Found is function\nFound contains body Body", code)? == "i"
+    assert reported("Found is function\nFound encloses call Call", code)? == "a e i"
+    assert reported("Found is null", "fun a() = null")? == ""
+}
+
 test "conditions that can never be true are refused" {
-    for (body, is_possible) in [("Found is function\nFound has argument Value", false), ("Found is function\nFound has parameter Param\nParam has argument Any", false), ("Found calls \"a\"\nnot Found has parameter Param", false), ("Found calls \"a\"\nFound is \"suspend\"", false), ("any {\nFound is function\nFound calls \"a\"\n}\nFound has argument Value", true), ("Found has receiver Scope", true), ("Found is function\nFound has operand Side", false), ("Found is call\nFound is forced", false), ("Found is annotation\nFound lines 1", false)] {
+    for (body, is_possible) in [("Found is function\nFound has argument Value", false), ("Found is function\nFound has parameter Param\nParam has argument Any", false), ("Found calls \"a\"\nnot Found has parameter Param", false), ("Found calls \"a\"\nFound is \"suspend\"", false), ("any {\nFound is function\nFound calls \"a\"\n}\nFound has argument Value", true), ("Found has receiver Scope", true), ("Found is function\nFound has operand Side", false), ("Found is call\nFound is forced", false), ("Found is annotation\nFound lines 1", false), ("Found is function\nFound has body Body\nBody is empty", true), ("Found is property\nFound has body Body", false)] {
         let p = Program.link(parse_definitions("matcher a.b(Found) {\nreason \"r\"\nwhen {\n$body\n}\n}")?)?
         assert (try p.check_sense()).is_ok() == is_possible
     }
@@ -243,30 +261,60 @@ test "nothing is reported when a followed matcher has too much to try" {
     assert !p.can_tell(1) && p.gave_up_in.contains("b.kt")
 }
 
-test "checks that are made before a match is copied count as well" {
+/// How a rule with these conditions does in a function with many calls: what it finds, "too much" when mop gives
+/// up, and whether it looked at more than ten times what's in the file. `reads` is what it has looked at before.
+priv fn among_calls(conditions: str, calls: u64, reads: u64) -> str fails { Problem, BadDefinition } {
     let code = "fun a() {\n"
-    for _ in 0..3000 {
+    for _ in 0..calls {
         code.push("b(1)\n")
     }
-    code.push("}\n")
+    code.push("c(d)\n}\n")
     let f = kotlin_file("a.kt", code, false)
-    for checks in ["Later named \"c\"", "Later uses /c/", "Later is alone\nLater lines 1\nLater named \"c\""] {
-        let text = """
-            rule x {
-            filed 2026-12-24
-            reason "r"
-            when { First is call
-            Later is call
-            $checks
-            First before Later }
-            info at First "m"
-            kotlin { bad "x" }
-            }
-            """
-        let p = Program.link(parse_definitions(text)?)?
-        let answers = Answers.new()
-        assert p.run_sharing(0, f, mut answers).is_empty() && answers.is_partial
+    let text = """
+        rule x {
+        filed 2026-12-24
+        reason "r"
+        when { $conditions }
+        info at First "m"
+        kotlin { bad "x" }
+        }
+        """
+    let p = Program.link(parse_definitions(text)?)?
+    let answers = Answers.new()
+    answers.reads = reads
+    let found = p.solve_definition(p.definitions[0], f, [NONE for _ in p.definitions[0].variables], mut answers)
+    let is_slow = answers.steps + answers.reads - reads > 10 * f.entities.len()
+    "${if answers.gave_up { "too much" } else { "${found.len()}" }}${if is_slow { ", slow" } else { "" }}"
+}
+
+test "what doesn't depend on the match is only worked out once" {
+    for later in ["Later calls /c/", "Later calls \"c\"", "Later is call\nLater named \"c\"", "Later is call\nLater uses /c/", "Later is call\nLater is unused\nLater lines 1\nLater named \"c\"", "any {\nLater calls /c/\nLater calls /e/\n}"] {
+        assert among_calls("First is call\n$later\nFirst before Later", 3000, 0)? == "3000"
     }
+    assert among_calls("First is call\nnot {\nLater calls /c/\nFirst before Later\n}", 3000, 0)? == "1"
+    assert among_calls("First is call\nHome is function\nHome uses /d/\nHome contains call First", 3000, 0)? == "3001"
+    assert among_calls("First is call\nnot {\nHome uses /e/\nHome contains call First\n}", 3000, 0)? == "3001"
+    assert among_calls("First is call\nfile uses /d/", 3000, 0)? == "3001"
+    // Neither side is about the match.
+    assert among_calls("First is call\nLater evaluates-to Value\nLater is argument", 3000, 0)? == "3001"
+    assert among_calls("First is call\nnot {\nHome is class\nHome uses /b/\n}", 3000, 0)? == "3001"
+    assert among_calls("First is call\nnot Home is \"private\"", 3000, 0)? == "3001"
+}
+
+test "what's around something is found without going through the file" {
+    for around in ["contains", "encloses", "contains-directly"] {
+        assert among_calls("First is call\nHome $around call First", 3000, 0)? == "3001"
+    }
+    assert among_calls("First is argument\nHome has argument First", 3000, 0)? == "3001"
+    assert reported("Inner calls \"c\"\nFound contains call Inner", "fun a() { b({ c() }) }\nfun d() { c() }")? == "a  b   d "
+}
+
+test "mop gives up on conditions that look at too much" {
+    // Every pair of calls, before anything else is known of them.
+    assert among_calls("First before Later", 3000, 0)? == "too much, slow"
+    // The whole file for each call.
+    assert among_calls("First is call\nnot First instead-of Later", 1000, 0)? == "1001, slow"
+    assert among_calls("First is call\nnot First instead-of Later", 1000, MOST_READS - 1000000)? == "too much, slow"
 }
 
 test "a followed matcher can't negate the calls it follows" {
@@ -678,4 +726,19 @@ test "amounts are numbers from 1 up" {
     assert refused("Found is function\nFound lines 0").contains("from 1 up")
     assert refused("Found is function\nFound lines at-least many").contains("not `many`")
     assert refused("Found is function\nFound lines").contains("a number")
+}
+
+test "a match is only added once, however many there are" {
+    let out: Vec<Vec<u64>> = [[7, 7]]
+    let seen: Set<Vec<u64>> = Set.new()
+    for _ in 0..2 {
+        for i in 0..MANY_MATCHES * 3 {
+            add_new([i, 1], 1, mut out, mut seen)
+        }
+    }
+    assert out.len() == MANY_MATCHES * 3 + 1
+    // What was there before `first` doesn't count.
+    add_new([7, 7], 1, mut out, mut seen)
+    assert out.len() == MANY_MATCHES * 3 + 2
+    assert out[1] == [0, 1] && out[MANY_MATCHES * 3] == [MANY_MATCHES * 3 - 1, 1]
 }

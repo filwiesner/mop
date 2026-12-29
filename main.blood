@@ -1,7 +1,7 @@
 namespace mop
 
 /// Matches `package.blood` and the release's tag.
-const VERSION: str = "0.2.0"
+const VERSION: str = "0.2.1"
 
 const USAGE: str = """
     mop: shared code guidelines for Kotlin and Swift
@@ -52,32 +52,41 @@ const USAGE: str = """
     `use NAME` turns on an optional rule, or several by the first part of their names. `mop list` shows which are
     off. `use NAME as warning` changes how serious one is. `library` is for code that other projects use.
 
-    --rules ADDRESS_OR_FOLDER uses other rules for one run, and --use NAME turns one on. Ignored findings are in .mop/ignore.
+    --rules ADDRESS_OR_FOLDER uses other rules for one run, and --use NAME turns one on. --use can be given
+    several times. Ignored findings are in .mop/ignore.
 
     """
 
 priv struct Args {
     words: Vec<str>
     options: Map<str, str>
+    /// What each `--use` turns on.
+    use_too: Vec<str> = []
     /// Where mop was started.
     folder: str = ""
 }
 
 priv fn parse_args(raw: Vec<str>) -> Args fails { Stop } {
     let flags: Vec<str> = ["--json", "--strict", "--all", "--project", "--changed"]
-    let valued: Vec<str> = ["--rules", "--by", "--reason", "--since", "--show", "--use"]
+    let valued: Vec<str> = ["--rules", "--by", "--reason", "--since", "--show"]
     let out = Args { words: [], options: Map.new() }
     let i: u64 = 0
     while i < raw.len() {
         let a = raw[i].clone()
         if flags.contains(a) {
             out.options.insert(move a, "yes")
-        } else if valued.contains(a) {
+        } else if a == "--use" || valued.contains(a) {
             i += 1
             if i == raw.len() {
                 fail Stop { why: "$a needs a value" }
             }
-            out.options.insert(move a, raw[i].clone())
+            if a == "--use" {
+                out.use_too.push(raw[i].clone())
+            } else if out.options.contains(a) {
+                fail Stop { why: "$a can only be given once" }
+            } else {
+                out.options.insert(move a, raw[i].clone())
+            }
         } else if a == "--help" || a == "-h" {
             return Args { words: ["help"], options: Map.new() }
         } else if a == "--version" {
@@ -415,8 +424,8 @@ priv struct Place {
     path: str
     /// Others in the same project, when several are given.
     more: Vec<str> = []
-    /// A rule to turn on for this run, or the first part of the names of several.
-    use_too: str = ""
+    /// Rules to turn on for this run, or the first parts of the names of several.
+    use_too: Vec<str> = []
 }
 
 priv fn Args.locate(a: Args, path: str) -> Place needs { std.sys.Fs } fails { Stop } {
@@ -428,7 +437,7 @@ priv fn Args.locate(a: Args, path: str) -> Place needs { std.sys.Fs } fails { St
     let root = full.clone()
     loop {
         if (std.sys.Fs.exists(std.path.join(root, ".mop")) ?? false) || (std.sys.Fs.exists(std.path.join(root, ".git")) ?? false) {
-            return Place { root, path: full, use_too: a.options.lookup("--use") ?? "" }
+            return Place { root, path: full, use_too: a.use_too.clone() }
         }
         let up = std.path.parent(root) ?? ""
         if up.is_empty() || up == root {
@@ -437,7 +446,7 @@ priv fn Args.locate(a: Args, path: str) -> Place needs { std.sys.Fs } fails { St
         root = up
     }
     let folder = if Lang.from_path(full) is .Some(_) && !is_folder(full) { std.path.parent(full) ?? "/" } else { full.clone() }
-    Place { root: folder, path: full, use_too: a.options.lookup("--use") ?? "" }
+    Place { root: folder, path: full, use_too: a.use_too.clone() }
 }
 
 /// The place of several paths, which all have to be in one project.
@@ -660,13 +669,7 @@ priv fn scan(move p: Program, place: Place) -> Scan needs { std.sys.Fs, std.task
     let ignores = read_ignores(place.root)?
     let config = project_config(place.root)?
     let useless = config.useless(p)
-    if !place.use_too.is_empty() {
-        let too = Choice { name: place.use_too.clone() }
-        if !p.definitions.any({ d => d.report is .Some(_) && too.covers(d.name) }) {
-            fail Stop { why: "there's no rule called `${too.name}` to turn on" }
-        }
-        config.uses.push(move too)
-    }
+    config.turn_on(p, place.use_too)?
     for i in 0..p.definitions.len() {
         if p.definitions[i].report is .Some(r) {
             let changed = r.clone()
@@ -702,7 +705,7 @@ priv fn scan(move p: Program, place: Place) -> Scan needs { std.sys.Fs, std.task
     let all = std.tasks.for_n_bounded(paths.len(), FILES_AT_ONCE, { i => read_source(p, place.root, paths[i], rules[i]) })
     let read: Set<str> = Set.new()
     let found: Vec<Vec<Hit>> = []
-    let glances: Vec<Glance> = []
+    let glances: Vec<Glance> = Vec.with_capacity(paths.len())
     // The files that are needed, and which ones they are.
     let files: Vec<SourceFile> = []
     let places: Vec<u64> = []
@@ -736,7 +739,7 @@ priv fn scan(move p: Program, place: Place) -> Scan needs { std.sys.Fs, std.task
         }
         found.push(r.hits)
     }
-    let learning = p.start_learning(glances)
+    let learning = p.start_learning(move glances)
     while p.next_to_find(mut learning) is .Some(matchers) {
         let finds = std.tasks.for_n_bounded(files.len(), FILES_AT_ONCE, { i => p.finds_in(matchers, files[i]) })
         p.take_in(mut learning, files, finds)

@@ -41,7 +41,7 @@ priv fn holders(kind: str) -> u64 {
         "enum-entry" => kinds(" enum ")
         "catch" => kinds(" try do ")
         "finally" => kinds(" try ")
-        "body" => kinds(" loop try do defer ")
+        "body" => kinds(" function init deinit constructor loop try do defer ")
         "target" => kinds(" assignment ")
         "value" => kinds(" assignment return throw ")
         "branch" => kinds(" if guard when switch ternary ")
