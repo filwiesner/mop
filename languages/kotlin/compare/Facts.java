@@ -448,8 +448,17 @@ public class Facts {
         details("words", words), details("evaluates-to", values));
   }
 
+  /** The body of a function or constructor. What literal it consists of isn't said. */
+  static void body(KtExpression e, String owner) {
+    code("body", e, owner, false);
+  }
+
   /** `e` is a block or an expression. */
   static void code(String kind, KtExpression e, String owner, String... more) {
+    code(kind, e, owner, true, more);
+  }
+
+  static void code(String kind, KtExpression e, String owner, boolean literals, String... more) {
     var words = new ArrayList<String>(List.of(more));
     var statements = e instanceof KtBlockExpression b ? b.getStatements() : List.of(e);
     // A block with an arrow is a lambda.
@@ -458,7 +467,7 @@ public class Facts {
     else {
       var last = statements.get(statements.size() - 1);
       if (last instanceof KtReturnExpression || last instanceof KtThrowExpression || last instanceof KtBreakExpression || last instanceof KtContinueExpression) words.add("leaving");
-      if (statements.size() == 1 && !(e instanceof KtLambdaExpression l && l.getFunctionLiteral().getArrow() != null)) words.addAll(literal(last));
+      if (literals && statements.size() == 1 && !(e instanceof KtLambdaExpression l && l.getFunctionLiteral().getArrow() != null)) words.addAll(literal(last));
     }
     line(at(e.getTextRange().getStartOffset()), kind, "", detail("in", owner), branches(e), details("words", words));
   }
@@ -607,6 +616,7 @@ public class Facts {
     form("receiver", f.getReceiverTypeReference(), me, f);
     if (f.getTypeReference() == null && f.getEqualsToken() == null) line(pos, "result", "Unit", detail("in", me), branches(f));
     form("result", f.getTypeReference(), me, f);
+    if (f.getBodyExpression() != null) body(f.getBodyExpression(), me);
     return me;
   }
 
@@ -615,7 +625,10 @@ public class Facts {
     var kind = d instanceof KtSecondaryConstructor ? "constructor" : "init";
     var pos = at(d.getNode().findChildByType(d instanceof KtSecondaryConstructor ? KtTokens.CONSTRUCTOR_KEYWORD : KtTokens.INIT_KEYWORD).getStartOffset());
     line(pos, kind, kind, detail("in", parent), branches(d), details("modifiers", modifiers(d)), details("annotations", annotations(d.getAnnotationEntries())));
-    return kind + " " + kind + "@" + pos;
+    var me = kind + " " + kind + "@" + pos;
+    var body = d instanceof KtSecondaryConstructor c ? c.getBodyExpression() : ((KtClassInitializer) d).getBody();
+    if (body != null) body(body, me);
+    return me;
   }
 
   static PsiElement returnTarget(PsiElement e) {

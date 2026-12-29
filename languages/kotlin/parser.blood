@@ -753,11 +753,7 @@ priv fn KotlinParser.function(mut p: KotlinParser, move e: Draft, parent: u64, i
     if p.file.entities[me].type_name().is_empty() && p.kind() != .Assign {
         p.file.entities[me].set_type(TypeForm { name: "Unit" })
     }
-    let has_block = p.kind() == .OpenBrace
-    p.body(me, me)
-    if has_block && p.was_empty {
-        p.file.entities[me].words.push("empty")
-    }
+    p.own_body(me, me)
     p.close(me)
 }
 
@@ -765,6 +761,34 @@ priv fn KotlinParser.function(mut p: KotlinParser, move e: Draft, parent: u64, i
 priv fn KotlinParser.type_of(mut p: KotlinParser, e: u64) {
     let t = p.type_form()
     p.file.entities[e].set_type(t)
+}
+
+/// Reads the body of function or constructor `e` as a part of it, if it has one.
+priv fn KotlinParser.own_body(mut p: KotlinParser, e: u64, target: u64) {
+    let is_block = p.kind() == .OpenBrace
+    if !is_block && p.kind() != .Assign {
+        return
+    }
+    let first = std.num.min(p.at + 1, p.tokens.len() - 1)
+    let me = p.open_flow("body", "", e, e)
+    let is_leaving = p.tokens[first].kind is .Return | .Throw
+    if !is_block {
+        p.file.entities[me].at = p.tokens[first].start
+    }
+    p.body(e, target)
+    if is_block && p.was_empty {
+        p.file.entities[e].words.push("empty")
+        p.file.entities[me].words.push("empty")
+    }
+    if (if is_block { p.was_leaving } else { is_leaving }) {
+        p.file.entities[me].words.push("leaving")
+    }
+    let from = p.tokens[first].start
+    let to = if !is_block { p.tokens[p.at - 1].end } else if p.at > first + 1 { p.tokens[p.at - 2].end } else { from }
+    p.file.entities[me].from = from
+    p.file.entities[me].to = std.num.max(from, to)
+    // Without `leave_code`, or `= null` would be one more thing that is `null`.
+    p.close(me)
 }
 
 /// Reads `{ .. }` or `= ..`. `target` is what `return` leaves, and what an expression body gives a value to.
@@ -1089,11 +1113,7 @@ priv fn KotlinParser.initializer(mut p: KotlinParser, parent: u64) -> bool {
             }
         }
     }
-    let has_block = p.kind() == .OpenBrace
-    p.body(me, NONE)
-    if has_block && p.was_empty {
-        p.file.entities[me].words.push("empty")
-    }
+    p.own_body(me, NONE)
     p.close(me)
     true
 }
