@@ -171,6 +171,19 @@ Block line-length at-least 90
   the same code is as long in an `if` as outside of it. That's why it's less than what an editor or formatter shows.
 - `at-least` and `at-most` include the number itself. Without either, it has to be exactly that many.
 
+Each call in a chain starts at its own name too, and ends where its own arguments do:
+
+```swift
+Text("Hi")         // 1 line
+    .padding()     // 1 line
+    .onAppear {    // 3 lines
+        load()
+    }
+```
+
+To ask about the whole chain, ask about what it's given to, such as the `value` of a `return` or the `default` of a
+property. Those are all 5 lines.
+
 This finds a lambda inside another one, all on one line:
 
 ```
