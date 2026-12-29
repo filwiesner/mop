@@ -75,7 +75,7 @@ rule compose.remember-prefix {
     any {
       all {
         Fun has result Made
-        Made has result Output
+        Made is function-type
       }
       all {
         Remember encloses call Created
