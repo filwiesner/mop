@@ -465,30 +465,48 @@ priv fn SourceFile.extent(f: SourceFile, e: u64) -> (u64, u64) {
     }
 }
 
-/// How many lines `e` is on.
-pub fn SourceFile.lines(f: SourceFile, e: u64) -> u64 {
-    let (from, to) = f.extent(e)
+/// How many lines `e` is on. Stops counting at `enough`.
+pub fn SourceFile.lines(f: SourceFile, e: u64, enough: u64) -> u64 {
+    let (at, to) = f.extent(e)
     let n: u64 = 1
-    for i in from..to {
-        if f.src.byte(i) == '\n' {
+    while at < to && n < enough {
+        if f.src.byte(at) == '\n' {
             n += 1
         }
+        at += 1
     }
     n
 }
 
-/// How many characters are on the line where `e` starts, without the space around them.
-pub fn SourceFile.line_length(f: SourceFile, e: u64) -> u64 {
+/// How many characters are on the line where `e` starts, without the space around them. Stops counting at
+/// `enough`, because a generated file can be one long line with thousands of things to ask about.
+pub fn SourceFile.line_length(f: SourceFile, e: u64, enough: u64) -> u64 {
     let (from, _) = f.extent(e)
-    let line = line_of(f.src, from)
     let n: u64 = 0
-    for i in 0..line.len() {
-        // The other bytes of a character start with the bits 10.
-        if line.byte(i) & 0xC0 != 0x80 {
-            n += 1
-        }
+    // Space only counts once there's something behind it.
+    let space: u64 = 0
+    let at = from
+    while at > 0 && n < enough && f.src.byte(at - 1) != '\n' {
+        at -= 1
+        count_character(f.src.byte(at), mut n, mut space)
     }
-    n
+    space = 0
+    at = from
+    while at < f.src.len() && n < enough && f.src.byte(at) != '\n' {
+        count_character(f.src.byte(at), mut n, mut space)
+        at += 1
+    }
+    std.num.min(n, enough)
+}
+
+priv fn count_character(b: u8, mut n: u64, mut space: u64) {
+    if b == ' ' || b == '\t' || b == '\r' {
+        space += 1
+    } else if b & 0xC0 != 0x80 {
+        // The other bytes of a character start with the bits 10.
+        n += space + 1
+        space = 0
+    }
 }
 
 /// Everything from entity `at` outwards that code in it belongs to, closest first.
@@ -550,7 +568,8 @@ pub fn SourceFile.names(f: SourceFile, written: str, wanted: str) -> bool {
     if !f.package.is_empty() && is_member(f.package, written, wanted) {
         return true
     }
-    if f.lang == .Kotlin && IMPLICIT_IMPORTS.contains(" ${wanted[..std.text.rfind(wanted, ".") ?? 0]} ") && wanted.ends_with(".$written") {
+    let is_last = wanted.len() > written.len() && wanted.ends_with(written) && wanted.byte(wanted.len() - written.len() - 1) == '.'
+    if f.lang == .Kotlin && is_last && IMPLICIT_IMPORTS.contains(" ${wanted[..std.text.rfind(wanted, ".") ?? 0]} ") {
         return true
     }
     f.snippet && wanted.ends_with(".$written")
@@ -573,7 +592,7 @@ pub fn SourceFile.has_import(f: SourceFile, prefix: str) -> bool {
         return true
     }
     for i in f.imports {
-        if i.path == prefix || i.path.starts_with("$prefix.") {
+        if i.path == prefix || (i.path.len() > prefix.len() && i.path.byte(prefix.len()) == '.' && i.path.starts_with(prefix)) {
             return true
         }
     }

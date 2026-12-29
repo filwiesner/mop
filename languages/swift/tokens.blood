@@ -296,6 +296,7 @@ priv fn SwiftLexer.push_name(mut l: SwiftLexer) {
         l.push(.Name, std.num.min(n, l.src.len() - l.at))
         return
     }
+    n = plain_name_length(l.src, l.at)
     while l.is_name_part(n) {
         n += width(l.peek(n))
     }

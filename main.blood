@@ -609,7 +609,7 @@ priv fn read_source(p: Program, root: str, full: str, rules: Vec<u64>) -> Read n
     out.lang = .Some(lang)
     out.error_line = if f.error_at is .Some(at) { position(f.src, at).0 } else { 0 }
     out.error = "the parser lost track here"
-    out.hits = hits_in(p, [r for r in rules if !p.takes_others(p.definitions[r])], f, mut answers)
+    out.hits = hits_in(p, [r for r in rules if !p.takes_others(r)], f, mut answers)
     if answers.is_partial && out.error_line == 0 {
         out.error_line = 1
         out.error = TOO_MANY
@@ -736,7 +736,11 @@ priv fn scan(move p: Program, place: Place) -> Scan needs { std.sys.Fs, std.task
         }
         found.push(r.hits)
     }
-    p.learn_from(glances, files)
+    let learning = p.start_learning(glances)
+    while p.next_to_find(mut learning) is .Some(matchers) {
+        let finds = std.tasks.for_n_bounded(files.len(), FILES_AT_ONCE, { i => p.finds_in(matchers, files[i]) })
+        p.take_in(mut learning, files, finds)
+    }
     for f in out.files {
         if p.gave_up_in.contains(f) && read.remove(f) {
             out.partial.push(Partial { place: "$f:1", why: "a matcher has too many combinations to try here, so rules that follow it were left out" })
@@ -749,7 +753,7 @@ priv fn scan(move p: Program, place: Place) -> Scan needs { std.sys.Fs, std.task
     }
     let others = std.tasks.for_n_bounded(files.len(), FILES_AT_ONCE, { i =>
         let answers = Answers.new()
-        let hits = hits_in(p, [r for r in rules[places[i]] if p.takes_others(p.definitions[r]) && p.can_tell(r)], files[i], mut answers)
+        let hits = hits_in(p, [r for r in rules[places[i]] if p.takes_others(r) && p.can_tell(r)], files[i], mut answers)
         (hits, answers.is_partial)
     })
     for i in 0..places.len() {

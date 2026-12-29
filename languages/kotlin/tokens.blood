@@ -105,6 +105,16 @@ priv struct Lexer {
     comments: Vec<(u64, u64)> = []
 }
 
+/// How many ASCII letters, digits and `_` there are from `at` on. Most names are nothing else.
+fn plain_name_length(src: str, at: u64) -> u64 {
+    let bytes: [u8] = src
+    let to = at
+    while to < bytes.len() && (std.text.is_ascii_alpha(bytes[to]) || bytes[to] == '_' || std.text.is_ascii_digit(bytes[to])) {
+        to += 1
+    }
+    to - at
+}
+
 /// How many bytes the character that starts with `c` has in UTF-8.
 fn width(c: u8) -> u64 {
     if c < 0xC0 { 1 } else if c < 0xE0 { 2 } else if c < 0xF0 { 3 } else { 4 }
@@ -261,6 +271,7 @@ priv fn Lexer.name_length(l: Lexer) -> u64 {
         }
         return std.num.min(n + 1, l.src.len() - l.at)
     }
+    n = plain_name_length(l.src, l.at)
     while l.is_name_part(n) {
         n += width(l.peek(n))
     }

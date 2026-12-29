@@ -133,6 +133,11 @@ priv fn is_flow_part(kind: str) -> bool {
     kind is "branch" | "condition" | "subject" | "body" | "finally" | "target" | "value" | "operand"
 }
 
+/// The kinds in `TYPES`. This is asked of everything in a file, so it doesn't build text to look for.
+priv fn is_type_kind(kind: str) -> bool {
+    kind is "class" | "interface" | "object" | "enum" | "struct" | "protocol" | "actor"
+}
+
 pub fn is_statement(kind: str) -> bool {
     kind is "if" | "guard" | "when" | "switch" | "loop" | "try" | "do" | "defer" | "await" | "return" | "throw" | "break" | "continue" | "assignment" | "operation" | "ternary"
 }
@@ -164,7 +169,7 @@ fn marks_of_kinds(flow: bool) -> Marks {
 /// Whether code can be said to be in this: a function, type, macro or property. Local properties and
 /// parameters don't count, only what they're in.
 pub fn Draft.is_owner(e: Draft) -> bool {
-    e.kind is "function" | "init" | "deinit" | "constructor" | "macro" | "extension" || TYPES.contains(" ${e.kind} ") || (e.kind == "property" && !e.words.contains("local"))
+    e.kind is "function" | "init" | "deinit" | "constructor" | "macro" | "extension" || is_type_kind(e.kind) || (e.kind == "property" && !e.words.contains("local"))
 }
 
 /// Adds a type and everything in it.

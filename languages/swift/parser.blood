@@ -80,14 +80,14 @@ fn SwiftParser.mentions(p: SwiftParser) -> Vec<Mention> {
         }
     }
     let out: Vec<Mention> = []
-    let seen: Set<str> = Set.new()
+    let seen: Set<(u64, str)> = Set.new()
     for n in 0..p.tokens.len() {
         let t = p.tokens[n]
         if t.kind != .Name || p.file.src.byte(t.start) < 'A' || p.file.src.byte(t.start) > 'Z' || (owner[n] != NONE && p.file.entities[owner[n]].at == t.start) {
             continue
         }
         let name = p.text(n)
-        if seen.insert("${owner[n]} $name") {
+        if seen.insert((owner[n], name.clone())) {
             out.push(Mention { name, owner: owner[n] })
         }
     }

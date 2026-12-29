@@ -621,7 +621,7 @@ test "lines are counted in Swift too" {
     let found: Vec<str> = []
     for i in 0..f.entities.len() {
         if f.entities[i].is(term("function")) || f.entities[i].is(term("lambda")) || f.entities[i].is(term("reference")) {
-            found.push("${f.lines(i)}")
+            found.push("${f.lines(i, NONE)}")
         }
     }
     assert std.text.join(found, " ") == "6 1 3 1"
@@ -633,6 +633,19 @@ test "the length of a line leaves out its indentation" {
     assert reported("Found is call\nFound line-length at-least 10", code)? == ""
     assert reported("Found is call\nFound line-length at-most 9", code)? == "b"
     assert reported("Found is function\nFound line-length 9", code)? == "a"
+    // Space between things counts, wherever the counting starts.
+    assert reported("Found is call\nFound line-length 21", "val a =    b()  +  c()")? == ""
+    assert reported("Found is call\nFound line-length 22", "val a =    b()  +  c()  \n")? == "b c"
+}
+
+test "a file with everything on one line is checked quickly" {
+    let code = "fun a() { "
+    for _ in 0..40000 {
+        code.push("b(1); ")
+    }
+    code.push("}")
+    assert reported("Found is call\nFound line-length at-most 90", code)? == ""
+    assert reported("Found is function\nFound line-length at-least 90", code)? == "a"
 }
 
 test "amounts are numbers from 1 up" {
