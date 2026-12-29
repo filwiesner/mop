@@ -10,7 +10,7 @@ rule kotlin.readable.nested-lambdas {
     Outer lines 1
     Outer contains lambda Inner
     # Short ones can be read twice
-    Outer line-length at-least 60
+    Outer line-length at-least 80
   }
   warning at Outer "there's a lambda inside this one; put the inner one on its own line"
 
