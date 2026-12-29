@@ -285,6 +285,8 @@ fn SwiftParser.refer(mut p: SwiftParser, mut c: SwiftChain, parent: u64) -> u64 
     }
     let me = p.open(move e)
     p.close(me)
+    // What's after it has been read already.
+    p.file.entities[me].end = p.tokens[node].end
     c.last = NONE
     c.path = ""
     node

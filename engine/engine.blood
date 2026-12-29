@@ -1570,8 +1570,14 @@ priv fn Program.holds(p: Program, a: Atom, f: SourceFile, s: u64) -> bool {
         .Calls => e.kind() == CALL && p.is_named(a, f, e.name)
         .Uses => p.uses_name(a, f, s, e.next())
         .Inferred => p.is_named(a, f, f.inferred_type(s))
+        .Lines => a.allows(f.lines(s))
+        .LineLength => a.allows(f.line_length(s))
         _ => false
     }
+}
+
+priv fn Atom.allows(a: Atom, n: u64) -> bool {
+    n >= a.least && n <= a.most
 }
 
 /// Whether nothing between `s` and the `o` in it is a block of its own.

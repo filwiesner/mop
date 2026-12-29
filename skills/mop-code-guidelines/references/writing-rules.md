@@ -88,6 +88,8 @@ rule shop.no-run-blocking {
 | that it's used | `Fun uses Param` |
 | one of several | `any { … }`, with `all { … }` for conditions that belong together |
 | how many | `at-least 7 Param { Fun has parameter Param }` |
+| how many lines it's on | `Block lines 1`, `Fun lines at-least 60` |
+| how long its line is, without indentation | `Block line-length at-least 90` |
 | which file | `file path /\/domain\//`, `file imports "java.util"` |
 
 Kinds are words such as `function`, `parameter`, `property`, `class`, `call`, `argument`, `lambda`, `if`, `when`, `loop`,

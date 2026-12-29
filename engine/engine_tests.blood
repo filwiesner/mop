@@ -132,7 +132,7 @@ test "a `not` doesn't depend on the order of lines" {
 }
 
 test "conditions that can never be true are refused" {
-    for (body, is_possible) in [("Found is function\nFound has argument Value", false), ("Found is function\nFound has parameter Param\nParam has argument Any", false), ("Found calls \"a\"\nnot Found has parameter Param", false), ("Found calls \"a\"\nFound is \"suspend\"", false), ("any {\nFound is function\nFound calls \"a\"\n}\nFound has argument Value", true), ("Found has receiver Scope", true), ("Found is function\nFound has operand Side", false), ("Found is call\nFound is forced", false)] {
+    for (body, is_possible) in [("Found is function\nFound has argument Value", false), ("Found is function\nFound has parameter Param\nParam has argument Any", false), ("Found calls \"a\"\nnot Found has parameter Param", false), ("Found calls \"a\"\nFound is \"suspend\"", false), ("any {\nFound is function\nFound calls \"a\"\n}\nFound has argument Value", true), ("Found has receiver Scope", true), ("Found is function\nFound has operand Side", false), ("Found is call\nFound is forced", false), ("Found is annotation\nFound lines 1", false)] {
         let p = Program.link(parse_definitions("matcher a.b(Found) {\nreason \"r\"\nwhen {\n$body\n}\n}")?)?
         assert (try p.check_sense()).is_ok() == is_possible
     }
@@ -581,4 +581,62 @@ test "only files that others need are kept" {
     assert found_in_kept("Fun is function\nFun used-in shown")? == "a.kt: b.kt: e.kt: f.kt:F"
     // This doesn't need other files, so c.kt has been checked by now. The rest is there for `draws`.
     assert found_in_kept("Fun is class")? == "a.kt: b.kt: e.kt:"
+}
+
+test "lines count from the start of something to its end" {
+    let code = """
+        fun a() = b { c() }
+        fun d() {
+            e {
+                f()
+            }
+            if (g) h()
+            if (g) {
+                h()
+            }
+            val i = j(
+                1,
+            )
+        }
+        val k = l
+            .m
+            .n { o() }
+        """
+    assert reported("Found is function\nFound lines 1", code)? == "a"
+    assert reported("Found is function\nFound lines at-least 13", code)? == ""
+    assert reported("Found is function\nFound lines at-least 12", code)? == "d"
+    assert reported("Found is call\nFound has lambda Block\nBlock lines 1", code)? == "b l.m.n"
+    assert reported("Found is call\nFound has lambda Block\nBlock lines 3", code)? == "e"
+    assert reported("Found is call\nChoice is if\nChoice lines 1\nChoice contains call Found", code)? == "h"
+    assert reported("Found is call\nChoice is if\nChoice has branch Branch\nBranch lines at-least 2\nBranch contains call Found", code)? == "h"
+    assert reported("Found is property\nFound has default Value\nValue lines 3", code)? == "i k"
+    assert reported("Found is reference\nFound lines at-least 2", code)? == ""
+    assert reported("Found has receiver Before\nBefore lines 2", code)? == "l.m.n"
+    assert reported("Found has receiver Before\nBefore lines at-least 2", "val a = b { c() }.d { e() }\nval f = g {\n}.h()")? == "h"
+    assert reported("Found has parameter Param\nParam has default Value\nValue lines 2", "fun a(b: Int = 1) {}\nfun c(d: Int = e(\n1)) {}")? == "c"
+}
+
+test "lines are counted in Swift too" {
+    let f = read_code(.Swift, "a.swift", "func a() {\n    b { c() }\n    d {\n        e.f.g()\n    }\n}", true)
+    let found: Vec<str> = []
+    for i in 0..f.entities.len() {
+        if f.entities[i].is(term("function")) || f.entities[i].is(term("lambda")) || f.entities[i].is(term("reference")) {
+            found.push("${f.lines(i)}")
+        }
+    }
+    assert std.text.join(found, " ") == "6 1 3 1"
+}
+
+test "the length of a line leaves out its indentation" {
+    let code = "fun a() {\n        b { \"é\" }  \n}"
+    assert reported("Found is call\nFound line-length 9", code)? == "b"
+    assert reported("Found is call\nFound line-length at-least 10", code)? == ""
+    assert reported("Found is call\nFound line-length at-most 9", code)? == "b"
+    assert reported("Found is function\nFound line-length 9", code)? == "a"
+}
+
+test "amounts are numbers from 1 up" {
+    assert refused("Found is function\nFound lines 0").contains("from 1 up")
+    assert refused("Found is function\nFound lines at-least many").contains("not `many`")
+    assert refused("Found is function\nFound lines").contains("a number")
 }

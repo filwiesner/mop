@@ -113,6 +113,8 @@ pub struct Entity {
     next: u32
     from: u32
     to: u32
+    /// One past its last byte, or 0 when only `from` and `to` are known.
+    end: u32
     link: u32
     /// The call or operation this evaluates to, if there is one.
     value: u32
@@ -448,6 +450,45 @@ pub fn SourceFile.written(f: SourceFile, e: u64) -> str {
     } else {
         one.name.trim()
     }
+}
+
+/// Where all of `e` starts and ends. A declaration or call starts at its name.
+priv fn SourceFile.extent(f: SourceFile, e: u64) -> (u64, u64) {
+    let one = f.entities[e]
+    if one.end > 0 {
+        // Findings about what's before a dot point at what's after it.
+        (if one.kind() == RECEIVER { one.from.to_u64() } else { one.at() }, one.end.to_u64())
+    } else if one.to > 0 {
+        (one.from.to_u64(), one.to())
+    } else {
+        (one.at(), one.at())
+    }
+}
+
+/// How many lines `e` is on.
+pub fn SourceFile.lines(f: SourceFile, e: u64) -> u64 {
+    let (from, to) = f.extent(e)
+    let n: u64 = 1
+    for i in from..to {
+        if f.src.byte(i) == '\n' {
+            n += 1
+        }
+    }
+    n
+}
+
+/// How many characters are on the line where `e` starts, without the space around them.
+pub fn SourceFile.line_length(f: SourceFile, e: u64) -> u64 {
+    let (from, _) = f.extent(e)
+    let line = line_of(f.src, from)
+    let n: u64 = 0
+    for i in 0..line.len() {
+        // The other bytes of a character start with the bits 10.
+        if line.byte(i) & 0xC0 != 0x80 {
+            n += 1
+        }
+    }
+    n
 }
 
 /// Everything from entity `at` outwards that code in it belongs to, closest first.
