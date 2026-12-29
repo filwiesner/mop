@@ -761,6 +761,7 @@ test "messages show names, or code without one" {
     assert messages(.Kotlin, "Found is comment", "{Found}", "// b\n// c\nval a = 1")? == "b c"
     assert messages(.Kotlin, "Found is lambda", "{Found}", "val a = b {\n  c()\n}")? == "{ c() }"
     assert messages(.Swift, "Found is tuple", "{Found}", "let a: (B, C)")? == "(B, C)"
+    assert messages(.Swift, "Prop has accessor Found\nFound has body Body", "{Prop} {Found}: {Body}", "var a: Int { get { 1 } }")? == "a get: 1"
     // Characters are counted, not bytes.
     let long = std.text.join(["ž" for _ in 0..60], "")
     assert messages(.Kotlin, wait, "{Found}", "fun a() { delay($long); delay(b$long) }")? == "$long\nb${long[..118]}…"

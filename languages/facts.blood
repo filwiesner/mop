@@ -113,7 +113,7 @@ pub const TYPE_MARKS: Marks = marks(TYPES)
 const OWNER_MARKS: Marks = marks(" function init deinit constructor macro extension class interface object enum struct protocol actor ")
 const BLOCK_MARKS: Marks = marks(" lambda branch body catch finally ")
 /// Kinds with a name of their own, which messages show.
-const NAMED_MARKS: Marks = marks(" function init deinit constructor parameter property context class interface object enum enum-entry struct protocol actor extension import call macro type-parameter annotation ")
+const NAMED_MARKS: Marks = marks(" function init deinit constructor parameter property accessor context class interface object enum enum-entry struct protocol actor extension import call macro type-parameter annotation ")
 /// How many characters of code a message shows.
 const MOST_SHOWN: u64 = 60
 /// Kinds whose names are types.

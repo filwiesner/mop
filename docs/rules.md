@@ -526,7 +526,7 @@ Call has argument Time
 warning at Time "`{Call}({Time})` doesn't say which unit it is"
 ```
 
-- What has a name of its own shows that: a function, class, parameter, property or call.
+- What has a name of its own shows that: a function, class, parameter, property, accessor or call.
 - Everything else shows its code, such as an argument, type, condition or comment. For `delay(5000)` and
   `delay(timeMillis = 5000)`, `{Time}` is `5000` in both.
 - Code is put on one line, and cut after 60 characters.
