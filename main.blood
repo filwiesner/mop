@@ -507,10 +507,11 @@ priv fn source_paths(place: Place) -> Vec<str> needs { std.sys.Fs } {
             }
             continue
         }
-        let w = walk.Walk.new(walk.Options.new([path.clone()]))
+        let w = walk.Walk.new(walk.Options.new([std.path.OsPath.from_str(path)]))
         while w.next() is .Some(e) {
-            if e.kind == .File && Lang.from_path(e.path) is .Some(_) && seen.insert(portable(e.path)) {
-                out.push(portable(e.path))
+            let file = portable(e.path.to_str_lossy())
+            if e.kind == .File && Lang.from_path(file) is .Some(_) && seen.insert(file.clone()) {
+                out.push(file)
             }
         }
     }
