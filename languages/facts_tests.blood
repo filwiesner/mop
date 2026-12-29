@@ -150,9 +150,9 @@ test "broken code never hangs or crashes the parser" {
     }
 }
 
-/// `engine/sense.blood` keeps sets of kinds in the bits of one number.
-test "there are few enough kinds" {
-    assert KIND_COUNT <= 64
+/// `Marks` has one bit for each.
+test "there are few enough kinds and words" {
+    assert KIND_COUNT + count_words(WORDS) <= 128
 }
 
 test "Kotlin can have any character in it" {

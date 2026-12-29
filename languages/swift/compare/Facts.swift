@@ -119,6 +119,13 @@ final class Facts: SyntaxVisitor {
   override func visit(_ n: PatternBindingSyntax) -> SyntaxVisitorContinueKind {
     say("property", n.pattern.trimmedDescription, n.pattern, of: n)
     if let t = n.typeAnnotation { type("type", t.type, of: t) }
+    if let b = n.accessorBlock {
+      switch b.accessors {
+      case .getter: say("accessor", "get", b, of: b)
+      case .accessors(let all): for a in all { say("accessor", a.accessorSpecifier.text, a.accessorSpecifier, of: a) }
+      @unknown default: break
+      }
+    }
     return .visitChildren
   }
   override func visit(_ n: OptionalBindingConditionSyntax) -> SyntaxVisitorContinueKind {

@@ -156,7 +156,7 @@ pub fn is_part(kind: str) -> bool {
 }
 
 priv fn is_flow_part(kind: str) -> bool {
-    kind is "branch" | "condition" | "subject" | "body" | "finally" | "target" | "value" | "operand"
+    kind is "branch" | "condition" | "subject" | "body" | "accessor" | "finally" | "target" | "value" | "operand"
 }
 
 /// The kinds in `TYPES`. This is asked of everything in a file, so it doesn't build text to look for.
@@ -263,6 +263,14 @@ pub fn Reading.part(mut f: Reading, e: u64, inside: u64, kind: str, name: str) -
     let me = f.entities.len() - 1
     f.entities[me].next = me + 1
     me
+}
+
+/// Says what's written before an accessor, which has to be the last entity so far.
+pub fn Reading.describe_accessor(mut f: Reading, e: u64, annotations: Vec<str>, modifiers: Vec<str>) {
+    f.entities[e].modifiers = modifiers.clone()
+    for a in annotations {
+        let _ = f.part(e, e, "annotation", a)
+    }
 }
 
 /// Says that the code of `e` is from byte `from` to `to`, and that nothing more is in it.
