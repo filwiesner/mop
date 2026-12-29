@@ -16,9 +16,17 @@ rules git@github.com:team/rules.git
 
 `check` fetches each repository's default branch with your own Git access, tests every rule against
 its examples, and keeps a copy in `~/.cache/mop` (or `$XDG_CACHE_HOME/mop`). It looks for newer rules
-at most once an hour; `mop update` looks right away. When the newest ones can't be fetched or don't
+once a day; `mop update` looks right away. When the newest ones can't be fetched or don't
 work, it says so and keeps using the last ones that did. That includes shared rules that no longer fit the
 project's own, because both define the same name or a matcher the project uses is gone.
+
+To look more or less often, add a line with the number of hours between looks:
+
+```
+update-hours 6
+```
+
+After a look that failed, such as without a network, `mop` tries again within an hour.
 
 Agents do what rules say, so only use repositories where you trust everyone who can merge. To look at new rules before
 they arrive, pin a repository to a commit. That's a good idea for rules from outside your team:
