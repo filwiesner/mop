@@ -935,6 +935,24 @@ fn SwiftParser.body(mut p: SwiftParser, parent: u64, returns_from: u64, drops: b
     p.leave_block(outer)
 }
 
+/// Reads the braces of function or initializer `e` as a part of it.
+fn SwiftParser.own_body(mut p: SwiftParser, e: u64, returns_from: u64, drops: bool) {
+    let me = p.open_flow("body", "", e, e)
+    p.body(e, returns_from, drops)
+    if p.was_empty {
+        p.file.entities[e].words.push("empty")
+        p.file.entities[me].words.push("empty")
+    } else {
+        // Without `leave_code`, or `{ nil }` would be one more thing that is `null`.
+        p.file.entities[me].from = p.code_from
+        p.file.entities[me].to = p.code_to
+    }
+    if p.was_leaving {
+        p.file.entities[me].words.push("leaving")
+    }
+    p.close(me)
+}
+
 fn SwiftParser.function(mut p: SwiftParser, move e: Draft) {
     e.kind = "function"
     e.set_type(TypeForm { name: "Void" })
@@ -967,10 +985,8 @@ fn SwiftParser.function(mut p: SwiftParser, move e: Draft) {
     p.constraints_of(me)
     if p.kind() == .OpenBrace {
         let returns_nothing = p.file.entities[me].type_name() == "Void"
-        p.body(me, if returns_nothing { NONE } else { me }, returns_nothing)
-        if p.was_empty {
-            p.file.entities[me].words.push("empty")
-        } else if p.only != NONE && !returns_nothing && p.file.entities[me].values.is_empty() {
+        p.own_body(me, if returns_nothing { NONE } else { me }, returns_nothing)
+        if !p.was_empty && p.only != NONE && !returns_nothing && p.file.entities[me].values.is_empty() {
             // `func a() -> B { b() }`
             let value = p.only
             p.file.entities[me].values.push(value)
@@ -1008,10 +1024,7 @@ fn SwiftParser.initializer(mut p: SwiftParser, move e: Draft) {
         p.constraints_of(me)
     }
     if p.kind() == .OpenBrace {
-        p.body(me, NONE, true)
-        if p.was_empty {
-            p.file.entities[me].words.push("empty")
-        }
+        p.own_body(me, NONE, true)
     }
     p.close(me)
 }

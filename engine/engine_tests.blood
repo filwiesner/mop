@@ -131,8 +131,26 @@ test "a `not` doesn't depend on the order of lines" {
     assert refused("Found is function\nnot Found contains call Any\nnot Found contains call Any") == ""
 }
 
+test "rules see the bodies of functions" {
+    let code = "fun a() { b(); if (c) { d() } }\nfun e() = f()\nexternal fun g()\nfun h() {}\nfun i() {\nfor (j in k) { l() }\nreturn\n}"
+    assert reported("Found is function\nFound has body Body", code)? == "a e h i"
+    assert reported("Found is function\nnot Found has body Body", code)? == "g"
+    // The order doesn't matter.
+    assert reported("Body is empty\nFound is function\nFound has body Body", code)? == "h"
+    assert reported("Found has body Body\nFound is function\nBody is leaving", code)? == "i"
+    assert reported("Found is function\nFound has body Body\nBody lines 1", code)? == "a e h"
+    assert reported("Fun is function\nFun has body Body\nBody contains call Found", code)? == "b d f l"
+    assert reported("Fun is function\nFun has body Body\nBody contains-directly call Found", code)? == "b f"
+    // What was there before stays the same.
+    assert reported("Found is function\nFound contains-directly call Call", code)? == "a e"
+    assert reported("Body is body\nFound is call\nBody contains call Found", code)? == "l"
+    assert reported("Found is function\nFound contains body Body", code)? == "i"
+    assert reported("Found is function\nFound encloses call Call", code)? == "a e i"
+    assert reported("Found is null", "fun a() = null")? == ""
+}
+
 test "conditions that can never be true are refused" {
-    for (body, is_possible) in [("Found is function\nFound has argument Value", false), ("Found is function\nFound has parameter Param\nParam has argument Any", false), ("Found calls \"a\"\nnot Found has parameter Param", false), ("Found calls \"a\"\nFound is \"suspend\"", false), ("any {\nFound is function\nFound calls \"a\"\n}\nFound has argument Value", true), ("Found has receiver Scope", true), ("Found is function\nFound has operand Side", false), ("Found is call\nFound is forced", false), ("Found is annotation\nFound lines 1", false)] {
+    for (body, is_possible) in [("Found is function\nFound has argument Value", false), ("Found is function\nFound has parameter Param\nParam has argument Any", false), ("Found calls \"a\"\nnot Found has parameter Param", false), ("Found calls \"a\"\nFound is \"suspend\"", false), ("any {\nFound is function\nFound calls \"a\"\n}\nFound has argument Value", true), ("Found has receiver Scope", true), ("Found is function\nFound has operand Side", false), ("Found is call\nFound is forced", false), ("Found is annotation\nFound lines 1", false), ("Found is function\nFound has body Body\nBody is empty", true), ("Found is property\nFound has body Body", false)] {
         let p = Program.link(parse_definitions("matcher a.b(Found) {\nreason \"r\"\nwhen {\n$body\n}\n}")?)?
         assert (try p.check_sense()).is_ok() == is_possible
     }

@@ -195,6 +195,57 @@ test "a name declared again closer by is something else" {
     }
 }
 
+test "a function's body doesn't change the anchors of the loops in it" {
+    let f = rules_see(kotlin("fun a() { for (b in c) d(); while (e) f() }"))
+    let anchors = [f.anchor(i) for i in 0..f.entities.len() if f.entities[i].kind() == BODY]
+    assert anchors == ["a.own-body", "a.body", "a.body#2"]
+}
+
+/// The kind and name of everything with a body of its own, with what's said of that body and its code.
+priv fn own_bodies(f: Reading) -> str {
+    assert f.error_at is .None
+    let out: Vec<str> = []
+    for i in 0..f.entities.len() {
+        let e = f.entities[i]
+        if e.kind == "body" && f.entities[e.inside].kind is "function" | "init" | "deinit" | "constructor" {
+            out.push("${f.entities[e.inside].name}: ${f.written(i)}${if e.words.is_empty() { "" } else { " (${std.text.join(e.words, " ")})" }}")
+        }
+    }
+    std.text.join(out, "\n")
+}
+
+test "functions have a body when there is one" {
+    let k = kotlin("""
+        fun a() { b(); return }
+        fun c() = null
+        fun d(): Nothing = throw e()
+        fun f() { /* later */ }
+        external fun g()
+        expect fun h(): Int
+        interface I { fun j(); fun k() {} }
+        abstract class L(m: Int) {
+            init { n() }
+            constructor() : this(1)
+            constructor(o: String) : this(2) { p() }
+            abstract fun q()
+            val r: Int get() { return 1 }
+            val s = fun() { t() }
+        }
+        """)
+    assert own_bodies(k) == "a: b(); return (leaving)\nc: null\nd: throw e() (leaving)\nf:  (empty)\nk:  (empty)\ninit: n()\nconstructor: p()"
+    let s = read_all(.Swift, "a.swift", """
+        protocol A { func b(); init(c: Int) }
+        class D: A {
+            init(c: Int) { e() }
+            deinit { }
+            func b() { f(); return }
+            func g() -> Int? { nil }
+            var h: Int { 1 }
+        }
+        """, false)
+    assert own_bodies(s) == "init: e()\ndeinit:  (empty)\nb: f(); return (leaving)\ng: nil"
+}
+
 /// Two places never have the same anchor, or an ignore would hide something nobody looked at.
 test "every place has its own anchor, on one line" {
     let f = rules_see(kotlin("// TODO one\nval a = 1\n// TODO two\nclass C { fun s() { save(true); save(true)\n save(true, false)\n a\n .b() } }"))
@@ -262,7 +313,7 @@ priv fn parts(f: Reading) -> str {
 test "parts of Kotlin code" {
     let f = kotlin("@A fun B.c(d: @E (F) -> G = {}) { h.i(1, j = null) { k(\"ž\") } }")
     assert f.error_at is .None
-    assert parts(f) == "parameter > lambda  empty\nparameter > type @E (F) -> G\ntype > annotation E\ntype > input F\ntype > result G\nparameter > default {}\ncall > argument 1 number\ncall > argument null null\ncall > lambda \ncall > argument \"ž\" string\ncall > receiver h\nfunction > annotation A\nfunction > receiver B\nfunction > result Unit"
+    assert parts(f) == "parameter > lambda  empty\nparameter > type @E (F) -> G\ntype > annotation E\ntype > input F\ntype > result G\nparameter > default {}\nfunction > body h.i(1, j = null) { k(\"ž\") }\ncall > argument 1 number\ncall > argument null null\ncall > lambda \ncall > argument \"ž\" string\ncall > receiver h\nfunction > annotation A\nfunction > receiver B\nfunction > result Unit"
 }
 
 test "a Kotlin property has what it starts with" {
@@ -325,6 +376,7 @@ test "branches and loops in Kotlin" {
         """)
     assert f.error_at is .None
     assert flow(f, true) == """
+        function > body
         if
         if > condition b
         if > branch
@@ -373,6 +425,7 @@ test "branches and loops in Swift" {
         """, false)
     assert f.error_at is .None
     assert flow(f, true) == """
+        function > body
         if
         if > condition b
         if > condition let c = d()
@@ -637,6 +690,7 @@ priv fn place_of(f: Reading, name: str) -> u64 {
 test "code around Kotlin operators stays where it was" {
     let f = read_kotlin("a.kt", "fun a() { b(x) { if (c) d() else { e() } } ?: f(!g()) }", false)
     assert flow(f, true) == """
+        function > body
         operation (alone)
         operation > operand (left)
         if (alone)

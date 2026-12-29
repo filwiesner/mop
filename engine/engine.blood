@@ -1639,7 +1639,7 @@ priv fn Program.is_named(p: Program, a: Atom, f: SourceFile, written: str) -> bo
 priv fn is_a(f: SourceFile, s: u64, word: u64) -> bool {
     let e = f.entities[s]
     if e.is(word) {
-        return true
+        return word != BODY || !f.is_own_body(s)
     }
     if word == LAST {
         for i in e.next()..f.entities.len() {
@@ -1702,7 +1702,7 @@ priv fn Program.related(p: Program, a: Atom, f: SourceFile, s: u64, o: u64) -> b
     let subject = f.entities[s]
     let object = f.entities[o]
     match a.verb {
-        .Has => object.inside() == s && is_a(f, o, a.term)
+        .Has => object.inside() == s && (object.is(a.term) || is_a(f, o, a.term))
         .Encloses => object.parent() == s && is_a(f, o, a.term)
         .Named => !object.name.is_empty() && f.short_name(s) == f.short_name(o)
         .Written => !f.written(s).is_empty() && f.written(s) == f.written(o)
