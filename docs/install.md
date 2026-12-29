@@ -50,6 +50,9 @@ Otherwise ask all of this in one message, with what you'd suggest, and wait for 
    - `compose.style`, a matter of taste: composables that only run an effect are called `…Effect`.
    - `kotlin.style`, a matter of taste: `a to b` instead of `Pair(a, b)`, sealed interfaces instead of sealed classes
      without state, and explicit backing fields from Kotlin 2.4 on.
+   - `kotlin.readable`, for code that's hard to follow in a review: lambdas inside each other on one line, long
+     conditions with both `&&` and `||`, and small private functions that are only used once. Useful when agents write
+     much of the code.
    - `swift.style`, a matter of taste: `if let user` instead of `if let user = user`.
    - `swiftui.style`, a matter of taste: `foregroundStyle` instead of the deprecated `foregroundColor`. Older projects
      can have hundreds of those.

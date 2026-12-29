@@ -68,7 +68,9 @@ rule compose.no-hashcode-key {
     good """
       @Composable
       fun UserList(users: List<User>, modifier: Modifier = Modifier) {
-          LazyColumn(modifier) { items(users, key = { it.id }) { Text(it.name) } }
+          LazyColumn(modifier) {
+              items(users, key = { it.id }) { Text(it.name) }
+          }
       }
     """
   }

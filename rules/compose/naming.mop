@@ -123,7 +123,9 @@ rule compose.remember-prefix {
       @Composable
       fun rememberShareAction(): () -> Unit {
           val context = LocalContext.current
-          return remember(context) { { context.startActivity(Intent("share")) } }
+          return remember(context) {
+              { context.startActivity(Intent("share")) }
+          }
       }
     """
   }
