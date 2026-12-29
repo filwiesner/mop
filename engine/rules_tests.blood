@@ -568,6 +568,15 @@ test "Swift that rules leave alone" {
             """)
             ("swiftui.button-for-taps", """
             struct StopRow: View {
+                @FocusState<Stop.Field?> private var focus
+
+                var body: some View {
+                    Text(note).onTapGesture { focus = .note }
+                }
+            }
+            """)
+            ("swiftui.button-for-taps", """
+            struct StopRow: View {
                 var body: some View {
                     Text(message).onTapGesture { dismissToast() }
                 }

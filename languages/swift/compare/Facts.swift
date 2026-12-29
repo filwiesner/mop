@@ -51,14 +51,27 @@ final class Facts: SyntaxVisitor {
 
   // Declarations
 
+  /// Says which attributes a declaration has. They're where the declaration is, because mop only knows their names.
+  func attributes(_ list: AttributeListSyntax, _ at: some SyntaxProtocol, of n: some SyntaxProtocol) {
+    for a in list {
+      if let a = a.as(AttributeSyntax.self) { say("annotation", bareName(a.attributeName), at, of: n) }
+    }
+  }
+  /// A type's name without type arguments, as in `A.C` for `A<B>.C`.
+  func bareName(_ t: TypeSyntax) -> String {
+    if let m = t.as(MemberTypeSyntax.self) { return bareName(m.baseType) + "." + m.name.text }
+    return t.as(IdentifierTypeSyntax.self)?.name.text ?? t.trimmedDescription
+  }
   func declared(_ kind: String, _ name: TokenSyntax, _ n: some SyntaxProtocol) -> SyntaxVisitorContinueKind {
     say(kind, name.text, name, of: n)
+    if let d = n.asProtocol(WithAttributesSyntax.self) { attributes(d.attributes, name, of: n) }
     return .visitChildren
   }
   func parameters(_ list: FunctionParameterListSyntax) {
     for p in list {
       let name = p.secondName ?? p.firstName
       say("parameter", name.text, name, of: p)
+      attributes(p.attributes, name, of: p)
       type("type", p.type, of: p.type)
     }
   }
@@ -72,7 +85,7 @@ final class Facts: SyntaxVisitor {
     var known: Set<String> = []
     func add(_ t: TypeSyntax, _ attributes: [String]) {
       if let a = t.as(AttributedTypeSyntax.self) {
-        add(a.baseType, attributes + a.attributes.compactMap { $0.as(AttributeSyntax.self)?.attributeName.trimmedDescription })
+        add(a.baseType, attributes + a.attributes.compactMap { $0.as(AttributeSyntax.self).map { bareName($0.attributeName) } })
       } else if let c = t.as(CompositionTypeSyntax.self) {
         c.elements.forEach { add($0.type, attributes) }
       } else if let p = t.as(TupleTypeSyntax.self), p.elements.count == 1, let one = p.elements.first?.type, one.is(CompositionTypeSyntax.self) {
@@ -100,10 +113,14 @@ final class Facts: SyntaxVisitor {
   override func visit(_ n: EnumDeclSyntax) -> SyntaxVisitorContinueKind { group("enum", n.name, n) }
   override func visit(_ n: ActorDeclSyntax) -> SyntaxVisitorContinueKind { group("actor", n.name, n) }
   override func visit(_ n: ProtocolDeclSyntax) -> SyntaxVisitorContinueKind { group("protocol", n.name, n) }
-  override func visit(_ n: EnumCaseElementSyntax) -> SyntaxVisitorContinueKind { declared("enum-entry", n.name, n) }
+  override func visit(_ n: EnumCaseElementSyntax) -> SyntaxVisitorContinueKind {
+    if let d = n.parent?.parent?.as(EnumCaseDeclSyntax.self) { attributes(d.attributes, n.name, of: n) }
+    return declared("enum-entry", n.name, n)
+  }
   override func visit(_ n: ExtensionDeclSyntax) -> SyntaxVisitorContinueKind {
     supertypes(n)
     say("extension", "", n.extendedType, of: n)
+    attributes(n.attributes, n.extendedType, of: n)
     return .visitChildren
   }
   override func visit(_ n: FunctionDeclSyntax) -> SyntaxVisitorContinueKind {
@@ -118,11 +135,16 @@ final class Facts: SyntaxVisitor {
   override func visit(_ n: DeinitializerDeclSyntax) -> SyntaxVisitorContinueKind { declared("deinit", n.deinitKeyword, n) }
   override func visit(_ n: PatternBindingSyntax) -> SyntaxVisitorContinueKind {
     say("property", n.pattern.trimmedDescription, n.pattern, of: n)
+    if let d = n.parent?.parent?.as(VariableDeclSyntax.self) { attributes(d.attributes, n.pattern, of: n) }
     if let t = n.typeAnnotation { type("type", t.type, of: t) }
     if let b = n.accessorBlock {
       switch b.accessors {
       case .getter: say("accessor", "get", b, of: b)
-      case .accessors(let all): for a in all { say("accessor", a.accessorSpecifier.text, a.accessorSpecifier, of: a) }
+      case .accessors(let all):
+        for a in all {
+          say("accessor", a.accessorSpecifier.text, a.accessorSpecifier, of: a)
+          attributes(a.attributes, a.accessorSpecifier, of: a)
+        }
       @unknown default: break
       }
     }
@@ -134,7 +156,7 @@ final class Facts: SyntaxVisitor {
     if n.initializer == nil, let p = n.pattern.as(IdentifierPatternSyntax.self) { say("reference", p.identifier.text, p, of: n.pattern) }
     return .visitChildren
   }
-  // Rules only see the names of these.
+  // Rules only see the names of these, which `attributes` says.
   override func visit(_ n: AttributeSyntax) -> SyntaxVisitorContinueKind { .skipChildren }
   override func visit(_ n: IfConfigClauseSyntax) -> SyntaxVisitorContinueKind {
     if let e = n.elements { walk(e) }

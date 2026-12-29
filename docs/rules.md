@@ -317,7 +317,8 @@ Property is "private(set)"
 ## Types
 
 A `type` is `named` without its type arguments, and `written` as it is in the code. `Param typed "List"` finds
-both `List<String>` and `List<Int>?`. This finds a list of things that can be null:
+both `List<String>` and `List<Int>?`. Annotations and attributes have neither those nor arguments in their name:
+`State annotated "FocusState"` also finds `@FocusState<Field?>`. This finds a list of things that can be null:
 
 ```
 Param has type Type
@@ -400,6 +401,10 @@ not {
 - `named` is a thing's own name: `named "launch"` finds `scope.launch { }` too. `written` compares how it's
   written: `Wait written "it.await"`. Without quotes, `named` compares two names: `Type named Fun`, or
   `file named Type`.
+- For types, annotations and `calls`, a regex only sees the last part of the name, unless it has a `\.`. So
+  `State annotated /^FocusState/` finds `@FocusState` and `@SwiftUI.FocusState`, but not `@FocusState.Binding`.
+  `/^FocusState(\.Binding)?$/` finds all three, and `calls /^Log\.[de]$/` finds `Log.d()`. It sees the name as it's
+  written, without looking at imports.
 - An argument or default can be `null` (also `nil`), `string`, `number` or `boolean`, when that's all it is:
   `x ?: null` isn't `null`. For anything else, use `written`, as in `Color written /^0x/`. A lambda or function is
   `empty` when it has no code in it. Comments don't count.
