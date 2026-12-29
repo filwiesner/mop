@@ -90,7 +90,7 @@ And this is how long linters take for the same work: over a million lines, with 
 
 <p><picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/speed-dark.svg">
-  <img alt="How long a check of over a million lines takes when all linters have the same rules. Kotlin with 14 rules: mop 0.28 seconds, detekt 1.5 (2.1 without a startup cache), ktlint 1.9 (2.4 without a startup cache). Swift with 13 rules: mop 0.24 seconds, SwiftLint 0.41, swift-format 1.9." src="docs/images/speed.svg">
+  <img alt="How long a check of over a million lines takes when all linters have the same rules. Kotlin with 14 rules: mop 0.28 seconds, detekt 1.5 (2.1 without a startup cache), ktlint 1.9 (2.4 without a startup cache). Swift with 13 rules: mop 0.24 seconds, SwiftLint 0.41, swift-format 1.9. Measured with mop 0.2.1, detekt 1.23.8, ktlint 2.0.0, SwiftLint 0.65.1 and swift-format 604.0.0." src="docs/images/speed.svg">
 </picture></p>
 
 [How this was measured, and how much memory they need](docs/speed.md#next-to-other-linters)

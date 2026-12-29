@@ -20,7 +20,7 @@ the same places. Everything else is turned off.
 
 <p><picture>
   <source media="(prefers-color-scheme: dark)" srcset="images/speed-dark.svg">
-  <img alt="How long a check of over a million lines takes when all linters have the same rules. Kotlin with 14 rules: mop 0.28 seconds, detekt 1.5 (2.1 without a startup cache), ktlint 1.9 (2.4 without a startup cache). Swift with 13 rules: mop 0.24 seconds, SwiftLint 0.41, swift-format 1.9." src="images/speed.svg">
+  <img alt="How long a check of over a million lines takes when all linters have the same rules. Kotlin with 14 rules: mop 0.28 seconds, detekt 1.5 (2.1 without a startup cache), ktlint 1.9 (2.4 without a startup cache). Swift with 13 rules: mop 0.24 seconds, SwiftLint 0.41, swift-format 1.9. Measured with mop 0.2.1, detekt 1.23.8, ktlint 2.0.0, SwiftLint 0.65.1 and swift-format 604.0.0." src="images/speed.svg">
 </picture></p>
 
 detekt and ktlint run on Java, which can keep a cache that makes it start faster. CI often doesn't have one, so there are
@@ -30,7 +30,7 @@ And the most memory that they needed at any time:
 
 <p><picture>
   <source media="(prefers-color-scheme: dark)" srcset="images/memory-dark.svg">
-  <img alt="How much memory the same checks need. Kotlin with 14 rules: mop 122 MB, detekt 2.2 GB, ktlint 585 MB. Swift with 13 rules: mop 65 MB, SwiftLint 172 MB, swift-format 337 MB." src="images/memory.svg">
+  <img alt="How much memory the same checks need. Kotlin with 14 rules: mop 122 MB, detekt 2.2 GB, ktlint 585 MB. Swift with 13 rules: mop 65 MB, SwiftLint 172 MB, swift-format 337 MB. Measured with mop 0.2.1, detekt 1.23.8, ktlint 2.0.0, SwiftLint 0.65.1 and swift-format 604.0.0." src="images/memory.svg">
 </picture></p>
 
 | Code | Linter | Time | Processor time | Memory |
