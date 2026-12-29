@@ -206,6 +206,9 @@ pub struct Atom {
     /// The smallest and largest amount that's true.
     pub least: u64 = 0
     pub most: u64 = NONE
+    /// Which of all conditions this is, so that what's known about it can be found again. It gets one when the
+    /// definitions are linked.
+    pub number: u64 = NONE
     pub line: u64 = 0
 }
 

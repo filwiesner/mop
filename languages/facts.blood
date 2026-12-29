@@ -227,6 +227,14 @@ pub fn SourceFile.modifies(f: SourceFile, e: u64, c: u64) -> bool {
     link != SMALL_NONE && f.links[link.to_u64()].modifies.contains(c)
 }
 
+/// The calls that call `e` is chained onto, in the order they're written.
+pub fn SourceFile.chained_onto(f: SourceFile, e: u64) -> Vec<u64> {
+    let link = f.entities[e].link
+    let out = if link == SMALL_NONE { [] } else { [c for c in f.links[link.to_u64()].modifies if f.entities[c].kind() == CALL] }
+    out.sort()
+    out
+}
+
 /// What `e` evaluates to, if that's known.
 pub fn SourceFile.values_of(f: SourceFile, e: u64) -> Vec<u64> {
     let one = f.entities[e]

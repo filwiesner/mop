@@ -702,7 +702,7 @@ priv fn scan(move p: Program, place: Place) -> Scan needs { std.sys.Fs, std.task
     let all = std.tasks.for_n_bounded(paths.len(), FILES_AT_ONCE, { i => read_source(p, place.root, paths[i], rules[i]) })
     let read: Set<str> = Set.new()
     let found: Vec<Vec<Hit>> = []
-    let glances: Vec<Glance> = []
+    let glances: Vec<Glance> = Vec.with_capacity(paths.len())
     // The files that are needed, and which ones they are.
     let files: Vec<SourceFile> = []
     let places: Vec<u64> = []
@@ -736,7 +736,7 @@ priv fn scan(move p: Program, place: Place) -> Scan needs { std.sys.Fs, std.task
         }
         found.push(r.hits)
     }
-    let learning = p.start_learning(glances)
+    let learning = p.start_learning(move glances)
     while p.next_to_find(mut learning) is .Some(matchers) {
         let finds = std.tasks.for_n_bounded(files.len(), FILES_AT_ONCE, { i => p.finds_in(matchers, files[i]) })
         p.take_in(mut learning, files, finds)
