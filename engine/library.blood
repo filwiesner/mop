@@ -2,6 +2,8 @@ namespace mop
 
 /// Where a project says which rules it uses.
 pub const CONFIG_FILE: str = ".mop/config"
+/// Where a repository has the rules it shares. Other `.mop` files in it can be for tests or examples.
+const RULES_FOLDER: str = "rules"
 
 const REFRESH_NS: i64 = 3_600_000_000_000
 const SECOND_NS: u64 = 1_000_000_000
@@ -517,7 +519,7 @@ pub fn newest_commit(address: str, folder: str, interactive: bool) -> str needs 
     commit
 }
 
-/// The rules in a Git repository, through a tested copy in `cache`. Looks for newer ones when the
+/// The rules in the `rules` folder of a Git repository, through a tested copy in `cache`. Looks for newer ones when the
 /// last look was over an hour ago, or always with `force`. If those can't be fetched or don't work,
 /// the copy stays in use. Ones pinned to a commit never change, so they're only fetched once.
 pub fn fetch_rules(url: str, cache: str, force: bool) -> Library needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process } fails { Stop, std.sys.IoError, std.Malformed } {
@@ -605,7 +607,9 @@ priv fn read_copy(file: str, url: str) -> Option<Library> needs { std.sys.Fs } {
 priv fn refresh(url: str, dir: str, interactive: bool) needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { Stop, std.sys.IoError } {
     let (address, pinned) = pin_of(url)
     let commit = if pinned.is_empty() { newest_commit(address, dir, interactive)? } else { pinned.clone() }
-    if read_copy(std.path.join(dir, "rules.mop"), url) is .Some(copy) && copy.commit == commit {
+    // Another version of mop may have read the same commit differently, so the first look of each one starts over.
+    let last_problem: Option<str> = try std.sys.Fs.read_text(looked_file(dir))
+    if last_problem == .Some("") && read_copy(std.path.join(dir, "rules.mop"), url) is .Some(copy) && copy.commit == commit {
         return
     }
     let draft = std.path.join(dir, "draft")
@@ -623,8 +627,12 @@ priv fn refresh(url: str, dir: str, interactive: bool) needs { std.sys.Fs, std.s
         }
         let _ = git(["-C", draft.clone(), "-c", "core.autocrlf=false", "checkout", "--quiet", "--detach", commit.clone()], 60, false)?
     }
+    let folder = std.path.join(draft, RULES_FOLDER)
+    if !std.sys.Fs.exists(folder)? {
+        fail Stop { why: "commit ${short(commit)} has no `$RULES_FOLDER` folder, and mop only looks for shared rules there" }
+    }
     let p = try {
-        compile(draft, [])?
+        compile(folder, [])?
     } catch {
         Stop { why } => fail Stop { why: "commit ${short(commit)} doesn't work here: ${why.replace("$draft/", "")}" }
     }

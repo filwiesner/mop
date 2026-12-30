@@ -14,6 +14,9 @@ rules https://github.com/filwiesner/mop.git
 rules git@github.com:team/rules.git
 ```
 
+A repository shares what's in its top-level `rules` folder. `mop` ignores `.mop` files anywhere else in it, so those
+can be for tests or examples.
+
 `check` fetches each repository's default branch with your own Git access, tests every rule against
 its examples, and keeps a copy in `~/.cache/mop` (or `$XDG_CACHE_HOME/mop`). It looks for newer rules
 at most once an hour; `mop update` looks right away. When the newest ones can't be fetched or don't

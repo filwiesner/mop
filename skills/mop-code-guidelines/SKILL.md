@@ -43,7 +43,7 @@ These are lines in `.mop/config`:
 
 | Line | What it does |
 |---|---|
-| `rules ADDRESS` | uses the rules in a Git repository, and gets new ones within an hour |
+| `rules ADDRESS` | uses the rules in the `rules` folder of a Git repository, and gets new ones within an hour |
 | `rules ADDRESS at COMMIT` | stays at one commit. `mop update` says when there are newer rules |
 | `rules .mop/rules` | uses the project's own rules in that folder |
 | `use NAME` | turns on an optional rule, or all that start with `NAME.` |
