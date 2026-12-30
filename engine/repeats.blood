@@ -41,7 +41,7 @@ pub fn Program.repeats(p: Program, tested: Vec<Definition>) -> Vec<str> {
 /// Its file and line, or its repository and the file in there.
 priv fn Definition.where_from(d: Definition) -> str {
     let is_file = !at_line("", d.place, 1).is_empty()
-    if is_file { d.place.clone() } else { "${d.place} (${d.file})" }
+    if is_file { d.place.clone() } else { "${without_secrets(d.place)} (${d.file})" }
 }
 
 /// A matcher's name as its file writes it.

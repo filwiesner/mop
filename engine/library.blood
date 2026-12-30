@@ -21,11 +21,20 @@ pub struct Stop {
 /// Rules ready to run. `problem` says why they aren't the newest ones, if they aren't.
 pub struct Library {
     pub program: Program
-    /// The commit they came from, or empty for a local folder.
+    /// The commit they came from, or the SHA-256 of a file.
     pub commit: str = ""
-    /// The Git address, or empty for a local folder.
+    /// The address in the config, with what it's pinned to.
     pub url: str = ""
     pub problem: str = ""
+}
+
+/// Such as `commit 1a2b3c4`, for people.
+pub fn Library.version(l: Library) -> str {
+    version_name(l.url, l.commit)
+}
+
+priv fn version_name(url: str, commit: str) -> str {
+    "${if is_file_address(url) { "version" } else { "commit" }} ${short(commit)}"
 }
 
 /// A path with `/` between its parts, on every system.
@@ -35,7 +44,7 @@ pub fn portable(path: str) -> str {
 
 /// A project's `.mop/config`.
 pub struct Config {
-    /// The Git addresses and folders its rules come from.
+    /// The addresses and folders its rules come from.
     pub sources: Vec<str> = []
     /// Versions the project uses, such as `kotlin` to `2.3`.
     pub versions: Map<str, str>
@@ -150,7 +159,7 @@ pub fn parse_config(text: str) -> Config fails { Problem } {
             continue
         }
         let words = std.text.split_whitespace(value)
-        if name == "rules" && words.len() == 3 && words[1] == "at" && words[0].contains(":") {
+        if name == "rules" && words.len() == 3 && words[1] == "at" && words[0].contains(":") && !is_file_address(value) {
             if !is_commit(words[2]) {
                 fail Problem { line, why: "after `at` goes a whole commit, which has 40 characters. Tags and branches can move, and short ones can be imitated" }
             }
@@ -158,6 +167,11 @@ pub fn parse_config(text: str) -> Config fails { Problem } {
         }
         if name != "rules" || value.is_empty() || value.starts_with("-") || out.sources.contains(value) {
             fail Problem { line, why: "expected a line like `rules git@github.com:team/rules.git`, once for each place, or `kotlin 2.3`" }
+        }
+        // Leaving it out with a warning would make a check pass without the rules it's for.
+        let wrong = address_problem(value)
+        if !wrong.is_empty() {
+            fail Problem { line, why: wrong }
         }
         out.sources.push(value)
     }
@@ -324,16 +338,16 @@ priv fn rename(mut conditions: Vec<Condition>, file: str, names: Map<str, str>) 
 
 priv fn check_new(d: Definition, others: Vec<Definition>) fails { Stop } {
     if !d.name.contains(".") {
-        fail Stop { why: "${d.place}: `${d.name}` needs a dot in its name, such as `team.${d.name}`; the ones without belong to mop" }
+        fail Stop { why: "${without_secrets(d.place)}: `${d.name}` needs a dot in its name, such as `team.${d.name}`; the ones without belong to mop" }
     }
     for x in others {
         if x.name == d.name {
-            fail Stop { why: "${d.place}: `${plain(d.name)}` is already defined in ${x.place}" }
+            fail Stop { why: "${without_secrets(d.place)}: `${plain(d.name)}` is already defined in ${without_secrets(x.place)}" }
         }
     }
 }
 
-/// Whether a source is a Git address and not a folder: `https://host/a.git` or `git@host:a.git`. What's in the project
+/// Whether a source is an address and not a folder: `https://host/a.git`, `git@host:a.git` or `https://host/a.mop`. What's in the project
 /// has no say in that, or it could have a folder with the name of a trusted address.
 pub fn is_address(source: str) -> bool {
     let colon = source.find(":") ?? return false
@@ -341,7 +355,49 @@ pub fn is_address(source: str) -> bool {
     source.contains("://") || (!is_drive && !source[..colon].contains("/"))
 }
 
-/// Everything a project's `sources` come to, and the Git repositories among them. A folder's rules
+/// Whether a source is the address of a single file with rules, and not of a Git repository.
+pub fn is_file_address(source: str) -> bool {
+    // Also with an `at` after it, which `address_problem` is about. Servers never see what's after a `#`.
+    let address = source[..source.find(" ") ?? source.len()]
+    address.contains("://") && !address.contains("#") && address[..address.find("?") ?? address.len()].ends_with(".mop")
+}
+
+/// Why a source can't be used, or empty when it can. It never has the address in it, which can have a login.
+pub fn address_problem(source: str) -> str {
+    if !is_address(source) {
+        return ""
+    }
+    if !is_file_address(source) {
+        return if pin_of(source).0.ends_with(".git") { "" } else { "an address has to end in `.git` for a repository, or in `.mop` for a file" }
+    }
+    if source.contains(" ") {
+        return "only a repository can stay at a commit; a file is always the newest one, so leave out `at`"
+    }
+    // Git takes `file://` too.
+    if !source.starts_with("https://") && !source.starts_with("file://") {
+        return "the address of a file has to start with `https://` or `file://`"
+    }
+    let host = source[(source.find("://") ?? 0) + 3..]
+    if host[..host.find("/") ?? host.len()].contains("@") {
+        return "leave out the login; files are downloaded without one"
+    }
+    ""
+}
+
+/// A source for people, who may be reading a log: `https://***@host/a.git` or `https://host/a.mop?***`. The name in
+/// `ssh://git@host/a.git` is no secret, but one for `https` can be a token.
+pub fn without_secrets(source: str) -> str {
+    let start = (source.find("://") ?? return source.clone()) + 3
+    let end = source.find_from("?", start) ?? source.len()
+    let query = if end < source.len() { "?***" } else { "" }
+    let host_end = std.num.min(source.find_from("/", start) ?? end, end)
+    let at = std.text.rfind(source[start..host_end], "@") ?? return "${source[..end]}$query"
+    let login = source[start..start + at]
+    let is_secret = login.contains(":") || source.starts_with("http")
+    "${source[..start]}${if is_secret { "***" } else { login }}${source[start + at..end]}$query"
+}
+
+/// Everything a project's `sources` come to, and those among them that were fetched. A folder's rules
 /// can use those from the sources before it. When the newest shared rules don't fit the project's own,
 /// such as when both define the same name, it uses the last ones that did. `max_age` is for `fetch_rules`.
 pub fn load_sources(root: str, sources: Vec<str>, cache: str, max_age: i64) -> (Program, Vec<Library>) needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process } fails { Stop, std.sys.IoError, std.Malformed } {
@@ -380,7 +436,7 @@ pub fn load_sources(root: str, sources: Vec<str>, cache: str, max_age: i64) -> (
     for l in newest {
         let .Some(k) = read_copy(kept_file(l.url, root, cache), l.url) else { fail Stop { why, is_in_project: true } }
         if k.commit != l.commit {
-            k.problem = "commit ${short(l.commit)} doesn't fit this project's own rules: $why"
+            k.problem = "${l.version()} doesn't fit this project's own rules: $why"
         }
         kept.push(move k)
     }
@@ -483,11 +539,12 @@ priv fn Program.failing_examples(mut p: Program, from: u64) -> Vec<str> {
     out
 }
 
-/// A folder name for a Git address: the repository's name, and a hash so that no two share one.
+/// A folder name for an address: what's there, and a hash so that no two share one.
 /// It's short because Windows limits how long a path can be.
 pub fn cache_name(url: str) -> str {
     let address = pin_of(url).0
-    let end = std.text.strip_suffix(address, ".git") ?? address
+    address = address[..address.find("?") ?? address.len()].clone()
+    let end = std.text.strip_suffix(address, ".git") ?? std.text.strip_suffix(address, ".mop") ?? address
     let name = ""
     for i in 0..end.len() {
         let c = end.byte(i)
@@ -497,11 +554,15 @@ pub fn cache_name(url: str) -> str {
             name = ""
         }
     }
+    "${name[..std.num.min(name.len(), 40)]}-${sha256_of(std.bytes.of_str(url))[..16]}"
+}
+
+priv fn sha256_of(bytes: Vec<u8>) -> str {
     let hash: Vec<u8> = []
-    for b in std.crypto.sha256(std.bytes.of_str(url).view_of()) {
+    for b in std.crypto.sha256(bytes.view_of()) {
         hash.push(b)
     }
-    "${name[..std.num.min(name.len(), 40)]}-${std.text.to_hex(hash)[..16]}"
+    std.text.to_hex(hash)
 }
 
 priv fn is_commit(text: str) -> bool {
@@ -531,7 +592,7 @@ pub fn newest_commit(address: str, folder: str, interactive: bool) -> str needs 
     commit
 }
 
-/// The rules in a Git repository, through a tested copy in `cache`. Looks for newer ones when the
+/// The rules in a Git repository or a file, through a tested copy in `cache`. Looks for newer ones when the
 /// last look was `max_age` nanoseconds ago, so always with 0. If those can't be fetched or don't work,
 /// the copy stays in use. Ones pinned to a commit never change, so they're only fetched once.
 pub fn fetch_rules(url: str, cache: str, max_age: i64) -> Library needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process } fails { Stop, std.sys.IoError, std.Malformed } {
@@ -551,7 +612,10 @@ pub fn fetch_rules(url: str, cache: str, max_age: i64) -> Library needs { std.sy
         std.sys.IoError { .. } => problem = "can't write to $cache; run `mop update` outside the sandbox"
         e => fail e
     }
-    let .Some(library) = copy else { fail Stop { why: "can't get the rules from $url: $problem" } }
+    // Git and curl can repeat the address.
+    let address = pin_of(url).0
+    problem = problem.replace(address, without_secrets(address))
+    let .Some(library) = copy else { fail Stop { why: "can't get the rules from ${without_secrets(url)}: $problem" } }
     library.problem = problem
     library
 }
@@ -623,7 +687,8 @@ priv fn read_copy(file: str, url: str) -> Option<Library> needs { std.sys.Fs } {
 
 priv fn refresh(url: str, dir: str, interactive: bool) needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { Stop, std.sys.IoError } {
     let (address, pinned) = pin_of(url)
-    let commit = if pinned.is_empty() { newest_commit(address, dir, interactive)? } else { pinned.clone() }
+    let file: Option<Vec<u8>> = if is_file_address(address) { .Some(download(address)?) } else { .None }
+    let commit = if file is .Some(bytes) { sha256_of(bytes) } else if pinned.is_empty() { newest_commit(address, dir, interactive)? } else { pinned.clone() }
     if read_copy(std.path.join(dir, "rules.mop"), url) is .Some(copy) && copy.commit == commit {
         return
     }
@@ -631,7 +696,10 @@ priv fn refresh(url: str, dir: str, interactive: bool) needs { std.sys.Fs, std.s
     if std.sys.Fs.exists(draft)? {
         std.sys.Fs.remove_tree(draft)?
     }
-    if pinned.is_empty() {
+    if file is .Some(bytes) {
+        std.sys.Fs.make_dir_all(draft)?
+        std.sys.Fs.write(std.path.join(draft, "rules.mop"), bytes)?
+    } else if pinned.is_empty() {
         let _ = git(["-C", dir.clone(), "-c", "core.autocrlf=false", "clone", "--quiet", "--depth", "1", "--", address.clone(), draft.clone()], 120, interactive)?
     } else {
         let _ = git(["-C", dir.clone(), "clone", "--quiet", "--no-checkout", "--", address.clone(), draft.clone()], 120, interactive)?
@@ -645,7 +713,11 @@ priv fn refresh(url: str, dir: str, interactive: bool) needs { std.sys.Fs, std.s
     let p = try {
         compile(draft, [])?
     } catch {
-        Stop { why } => fail Stop { why: "commit ${short(commit)} doesn't work here: ${why.replace("$draft/", "")}" }
+        Stop { why } => fail Stop { why: "${version_name(url, commit)} doesn't work here: ${why.replace("$draft/", "")}" }
+    }
+    // Such as after a mistake on the server. Otherwise everything would look fine with nothing checked.
+    if p.authored().is_empty() {
+        fail Stop { why: "${version_name(url, commit)} has no rules" }
     }
     std.sys.Fs.write_atomic(std.path.join(dir, "rules.mop"), std.bytes.of_str(copy_text(commit, p.authored())))?
     std.sys.Fs.remove_tree(draft)?
@@ -677,13 +749,34 @@ priv fn git(args: Vec<str>, seconds: u64, interactive: bool) -> str needs { std.
     command.args.append_move(args.clone())
     command.env = .Some(env)
     command.timeout_ns = seconds * SECOND_NS
+    std.text.from_utf8_lossy(output_of(command, 0)?)
+}
+
+/// The most that a file with rules can have.
+const MAX_FILE_BYTES: u64 = 10_000_000
+
+/// What's in the file at an address. It uses curl because most systems come with it, and it knows the system's
+/// certificates and proxies. Without encryption, anyone in between could change what the rules tell an agent.
+/// `--disable` leaves out the person's own settings, which can log in, skip checks or save the file somewhere else.
+priv fn download(address: str) -> Vec<u8> needs { std.sys.Process } fails { Stop } {
+    let command = std.sys.command("curl")
+    command.args = ["--disable", "--silent", "--show-error", "--fail", "--location", "--globoff", "--proto", "=https,file", "--proto-redir", "=https", "--connect-timeout", "15", "--url", address.clone()]
+    command.timeout_ns = 60 * SECOND_NS
+    output_of(command, MAX_FILE_BYTES)?
+}
+
+/// What a program prints. With a `limit`, it fails when that's more bytes.
+priv fn output_of(command: std.sys.Command, limit: u64) -> Vec<u8> needs { std.sys.Process } fails { Stop } {
     let done = try {
-        std.sys.run_bytes(command, 0)?
+        std.sys.run_bytes(command, limit)?
     } catch {
-        e => fail Stop { why: "git couldn't run, or took over $seconds seconds (${std.text.show(e)})" }
+        e => fail Stop { why: "${command.program} couldn't run, or took too long. Is it installed? (${std.text.show(e)})" }
+    }
+    if limit > 0 && done.truncated {
+        fail Stop { why: "it's over ${limit / 1_000_000} MB" }
     }
     if done.status != (.Code { code: 0 }) {
         fail Stop { why: std.text.from_utf8_lossy(done.stderr).trim() }
     }
-    std.text.from_utf8_lossy(done.stdout)
+    done.stdout.clone()
 }

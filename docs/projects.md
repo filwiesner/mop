@@ -39,6 +39,22 @@ The rules then only change when that line does. `mop update` says when there are
 The commit has to be a whole one from the default branch, because tags and branches can move.
 [Security](../SECURITY.md#what-rules-can-do) has more about what rules can and can't do.
 
+Rules can also come from a single file on a server, instead of a Git repository:
+
+```
+rules https://example.com/team.mop
+```
+
+- When the file changes, everyone gets the new rules as soon as from a repository. It can't be pinned, because
+  a server only has the newest one.
+- Its rules can't use matchers from the other lines.
+- `mop` downloads files with `curl`, without logging in, and only over `https://`. It leaves out your
+  `~/.curlrc`, but uses a proxy from variables such as `HTTPS_PROXY`.
+- When the file is empty or doesn't work, the last rules that did stay in use.
+
+An address has to end in `.git` for a repository, or in `.mop` for a file. Only after `.mop` can something like `?v=2`
+follow. Any other address is an error, and nothing is checked until it's fixed.
+
 A project can have rules of its own too. Add a line for a folder in the project:
 
 ```
