@@ -80,8 +80,8 @@ priv fn definition(message: str, verb: str) -> str {
 
 /// Commits `text` as the only file with rules in `repo`.
 priv fn commit(repo: str, text: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { Stop, std.sys.IoError } {
-    std.sys.Fs.make_dir_all(std.path.join(repo, "rules"))?
-    std.sys.write_text(std.path.join(std.path.join(repo, "rules"), "a.mop"), text)?
+    std.sys.Fs.make_dir_all(std.path.join(repo, "mop-rules"))?
+    std.sys.write_text(std.path.join(std.path.join(repo, "mop-rules"), "a.mop"), text)?
     commit_all(repo)?
 }
 
@@ -115,7 +115,7 @@ test "rules come from Git, and ones that don't work are never used" {
         commit(repo, definition("three", "is-surely"))?
         let kept = fetch_rules(url, cache, true)?
         assert kept.commit == second.commit
-        assert kept.problem.contains("rules/a.mop:6: unknown verb")
+        assert kept.problem.contains("mop-rules/a.mop:6: unknown verb")
         assert !fetch_rules(url, cache, false)?.problem.is_empty()
 
         commit(repo, definition("four", "is"))?
@@ -124,7 +124,7 @@ test "rules come from Git, and ones that don't work are never used" {
     }
 }
 
-test "only the rules folder of a repository is shared" {
+test "only the mop-rules folder of a repository is shared" {
     provide { std.sys.Host } {
         let dir = std.r#test.TempDir.with_prefix("mop")?
         defer std.r#test.TempDir.close_quiet(move dir)
@@ -149,11 +149,11 @@ test "only the rules folder of a repository is shared" {
         assert again.commit == first.commit && again.program.authored().len() == 1
 
         // Without the folder, the last rules that worked stay.
-        std.sys.Fs.remove_tree(std.path.join(repo, "rules"))?
+        std.sys.Fs.remove_tree(std.path.join(repo, "mop-rules"))?
         commit_all(repo)?
         let kept = fetch_rules(url, cache, true)?
         assert kept.commit == first.commit && kept.program.authored().len() == 1
-        assert kept.problem.contains("has no `rules` folder")
+        assert kept.problem.contains("has no `mop-rules` folder")
     }
 }
 

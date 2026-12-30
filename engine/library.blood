@@ -3,7 +3,7 @@ namespace mop
 /// Where a project says which rules it uses.
 pub const CONFIG_FILE: str = ".mop/config"
 /// Where a repository has the rules it shares. Other `.mop` files in it can be for tests or examples.
-const RULES_FOLDER: str = "rules"
+const RULES_FOLDER: str = "mop-rules"
 
 const REFRESH_NS: i64 = 3_600_000_000_000
 const SECOND_NS: u64 = 1_000_000_000
@@ -519,7 +519,7 @@ pub fn newest_commit(address: str, folder: str, interactive: bool) -> str needs 
     commit
 }
 
-/// The rules in the `rules` folder of a Git repository, through a tested copy in `cache`. Looks for newer ones when the
+/// The rules in the `mop-rules` folder of a Git repository, through a tested copy in `cache`. Looks for newer ones when the
 /// last look was over an hour ago, or always with `force`. If those can't be fetched or don't work,
 /// the copy stays in use. Ones pinned to a commit never change, so they're only fetched once.
 pub fn fetch_rules(url: str, cache: str, force: bool) -> Library needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process } fails { Stop, std.sys.IoError, std.Malformed } {

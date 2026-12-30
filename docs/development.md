@@ -6,7 +6,7 @@
 |---|---|
 | `main.blood` | The command line |
 | `docs/` | These pages |
-| `rules/` | The general guidelines, and [how to change them](../rules/README.md) |
+| `mop-rules/` | The general guidelines, and [how to change them](../mop-rules/README.md) |
 | `engine/` | The rule language, matching, running examples, fetching them and ignoring findings |
 | `languages/` | What rules can see in a file: functions, parameters, calls and so on |
 | `languages/kotlin/` | Reading Kotlin with our own parser, and comparing it with the Kotlin compiler's |

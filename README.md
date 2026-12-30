@@ -19,7 +19,7 @@ app/Stops.kt:13:5: warning: `refresh` is a suspend function, so it doesn't need
     waiting for. A suspend function can call the code directly.
 ```
 
-It comes with [general rules](rules) for Kotlin, Compose, Swift and SwiftUI. Teams and projects can add their own.
+It comes with [general rules](mop-rules) for Kotlin, Compose, Swift and SwiftUI. Teams and projects can add their own.
 
 > [!WARNING]
 > `mop` is experimental. Everything about the syntax of `.mop` files can still change, and a new version may not

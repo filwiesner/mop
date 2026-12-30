@@ -514,11 +514,11 @@ matcher team.outside-callbacks(Outer, Call) {
 
 ## Files and names
 
-- A repository shares only what's in its top-level `rules` folder, and any folders in that.
+- A repository shares only what's in its top-level `mop-rules` folder, and any folders in that.
 - There are no imports. Every `.mop` file under a rules folder is read together, so any of them can use
   any matcher by its name, unless it's private, and names have to be unique. A project's rules can use the shared matchers too.
 - A matcher can have one `when` block per language, like expect/actual. `ui.element` in
-  `rules/matchers/ui.mop` is a composable in Kotlin and a `View` struct in Swift, and rules that use it
+  `mop-rules/matchers/ui.mop` is a composable in Kotlin and a `View` struct in Swift, and rules that use it
   cover both.
 
 ## What a rule needs
@@ -558,6 +558,6 @@ A team that wants a name on each of its rules adds `require author` to the `.mop
 are in. `mop test` then fails for a rule that has none. Projects that use the rules aren't affected:
 
 ```
-rules rules
+rules mop-rules
 require author
 ```

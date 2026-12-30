@@ -8,7 +8,7 @@
 2. **Decide where it goes.**
    - Only true for this project: a `.mop` file in the project's own folder, usually `.mop/rules`. Create it if needed and
      add `rules .mop/rules` to `.mop/config`.
-   - True for all of the team's projects: a pull request in the team's rules repository. Only its top-level `rules`
+   - True for all of the team's projects: a pull request in the team's rules repository. Only its top-level `mop-rules`
      folder is shared.
 3. **Look for what's there.** `mop list` has all rules and matchers, and `mop show NAME` prints one. Change an existing
    rule instead of adding a second one, and use matchers such as `compose.composable` instead of describing it again.

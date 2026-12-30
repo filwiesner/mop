@@ -5,7 +5,7 @@ What is only `info` never fails it. It exits 2 when it couldn't run.
 
 ## Choosing rules
 
-The rules in [`rules/`](../rules) are general ones for Kotlin, Compose, Swift and SwiftUI. A team can keep its own
+The rules in [`mop-rules/`](../mop-rules) are general ones for Kotlin, Compose, Swift and SwiftUI. A team can keep its own
 in another Git repository. Merging a pull request in either is the approval, and publishes the rule. Each
 project says which rules it uses in `.mop/config`:
 
@@ -14,7 +14,7 @@ rules https://github.com/filwiesner/mop.git
 rules git@github.com:team/rules.git
 ```
 
-A repository shares what's in its top-level `rules` folder. `mop` ignores `.mop` files anywhere else in it, so those
+A repository shares what's in its top-level `mop-rules` folder. `mop` ignores `.mop` files anywhere else in it, so those
 can be for tests or examples.
 
 `check` fetches each repository's default branch with your own Git access, tests every rule against
