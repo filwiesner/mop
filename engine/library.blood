@@ -629,7 +629,8 @@ priv fn refresh(url: str, dir: str, interactive: bool) needs { std.sys.Fs, std.s
     }
     let folder = std.path.join(draft, RULES_FOLDER)
     if !std.sys.Fs.exists(folder)? {
-        fail Stop { why: "commit ${short(commit)} has no `$RULES_FOLDER` folder, and mop only looks for shared rules there" }
+        let hint = if pinned.is_empty() { "" } else { ". Pin the rules to a newer commit that has one" }
+        fail Stop { why: "commit ${short(commit)} has no `$RULES_FOLDER` folder, and mop only looks for shared rules there$hint" }
     }
     let p = try {
         compile(folder, [])?
