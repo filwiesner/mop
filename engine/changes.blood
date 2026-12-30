@@ -16,7 +16,7 @@ pub fn changes_since(root: str, version: str) -> Changes needs { std.sys.Env, st
     for a in ["rev-list", "--all", "--max-count=1"] {
         has_commits.push(a.clone())
     }
-    let everything = git(has_commits, 60, false)?.is_empty()
+    let everything = git(has_commits, 60)?.is_empty()
     let list = here.clone()
     for a in ["ls-files", "-z", "--others", "--exclude-standard"] {
         list.push(a.clone())
@@ -24,14 +24,14 @@ pub fn changes_since(root: str, version: str) -> Changes needs { std.sys.Env, st
     if everything {
         list.push("--cached")
     }
-    let whole_files = git(list, 60, false)?
+    let whole_files = git(list, 60)?
     let diff = here.clone()
     // A project's `.gitattributes` could say that code isn't text, or how to convert it.
     for a in ["diff", "--relative", "--text", "--no-textconv", "--no-ext-diff", "--ignore-submodules=all", "--no-color", "--no-prefix", "--unified=0", "--inter-hunk-context=0", "--merge-base", version.clone(), "--", "*.kt", "*.kts", "*.swift"] {
         diff.push(a.clone())
     }
     // Before the first commit there's nothing to compare with.
-    let out = parse_diff(if everything { "" } else { git(diff, 60, false)? })
+    let out = parse_diff(if everything { "" } else { git(diff, 60)? })
     for name in whole_files.split("\0") {
         out.files.insert(name.clone(), [(1, NONE)])
     }

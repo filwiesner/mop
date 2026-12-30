@@ -248,7 +248,7 @@ priv fn by_language(all: str) -> str {
 }
 
 /// The rules a project uses, with a warning if they aren't the newest.
-priv fn Args.rules(a: Args, place: Place) -> Program needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Process } fails { Stop, std.sys.IoError, std.Malformed } {
+priv fn Args.rules(a: Args, place: Place) -> Program needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Process, std.tasks.Tasks } fails { Stop, std.sys.IoError, std.Malformed } {
     let (program, sources) = a.library(place, false)?
     for s in sources {
         if !s.problem.is_empty() {
@@ -259,7 +259,7 @@ priv fn Args.rules(a: Args, place: Place) -> Program needs { std.sys.Fs, std.sys
 }
 
 /// The project's rules, or those from `--rules`, and the Git repositories they came from.
-priv fn Args.library(a: Args, place: Place, force: bool) -> (Program, Vec<Library>) needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process } fails { Stop, std.sys.IoError, std.Malformed } {
+priv fn Args.library(a: Args, place: Place, force: bool) -> (Program, Vec<Library>) needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Process, std.tasks.Tasks } fails { Stop, std.sys.IoError, std.Malformed } {
     let given = a.options.lookup("--rules") ?? ""
     if given.is_empty() {
         return load_sources(place.root, configuration(place.root)?.sources, cache_folder()?, force)?
@@ -308,7 +308,7 @@ priv fn say_clashes(move p: Program, tested: Vec<Definition>) needs { std.sys.St
 }
 
 /// Tests a project's own rules together with the shared ones they build on, or a folder on its own.
-priv fn test_rules(a: Args) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Process } fails { Stop, std.sys.IoError, std.Malformed } {
+priv fn test_rules(a: Args) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Process, std.tasks.Tasks } fails { Stop, std.sys.IoError, std.Malformed } {
     let path = if a.words.len() > 1 { a.words[1].clone() } else { "." }
     let place = a.locate(path)?
     if std.sys.Fs.exists(std.path.join(place.root, CONFIG_FILE))? {
@@ -334,7 +334,7 @@ priv fn test_rules(a: Args) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio
     0
 }
 
-priv fn update(a: Args) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Process } fails { Stop, std.sys.IoError, std.Malformed } {
+priv fn update(a: Args) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Process, std.tasks.Tasks } fails { Stop, std.sys.IoError, std.Malformed } {
     let (program, fetched) = a.library(a.locate(".")?, true)?
     let commits: Vec<str> = []
     for l in fetched {
@@ -350,7 +350,8 @@ priv fn update(a: Args) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, st
         if pinned.is_empty() {
             continue
         }
-        let newest = newest_commit(address, cache_folder()?, true)?
+        let folder = cache_folder()?
+        let newest = with_spinner() { newest_commit(address, folder)? }
         if newest != pinned {
             say("There are newer rules than the pinned ${short(pinned)}. To use them, change the line in $CONFIG_FILE to:\n  rules $address at $newest\n")?
         }
@@ -385,7 +386,7 @@ priv fn facts(a: Args) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { Stop, s
     0
 }
 
-priv fn show(a: Args) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Process } fails { Stop, std.sys.IoError, std.Malformed } {
+priv fn show(a: Args) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Process, std.tasks.Tasks } fails { Stop, std.sys.IoError, std.Malformed } {
     let name = a.word(1, "the name of a rule or matcher")?
     for v in verbs() {
         if v.word == name {
@@ -847,7 +848,7 @@ priv fn find(a: Args) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.
 }
 
 /// The matchers a search can use. It still works when the project's can't be read.
-priv fn Args.matchers(a: Args, place: Place) -> Vec<Definition> needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Process } fails { Stop, std.sys.IoError, std.Malformed } {
+priv fn Args.matchers(a: Args, place: Place) -> Vec<Definition> needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Process, std.tasks.Tasks } fails { Stop, std.sys.IoError, std.Malformed } {
     if a.has("--rules") {
         return a.rules(place)?.authored()
     }

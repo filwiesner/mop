@@ -16,7 +16,7 @@ rules git@github.com:team/rules.git
 
 `check` fetches each repository's default branch with your own Git access, tests every rule against
 its examples, and keeps a copy in `~/.cache/mop` (or `$XDG_CACHE_HOME/mop`). It looks for newer rules
-at most once an hour; `mop update` looks right away. When the newest ones can't be fetched or don't
+at most once an hour, and then says what it did and how long that took; `mop update` looks right away. When the newest ones can't be fetched or don't
 work, it says so and keeps using the last ones that did. That includes shared rules that no longer fit the
 project's own, because both define the same name or a matcher the project uses is gone.
 

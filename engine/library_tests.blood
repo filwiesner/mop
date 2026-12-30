@@ -68,6 +68,26 @@ test "bad examples come before good ones" {
     assert (try check_example_order(rule)).is_err()
 }
 
+test "the spinner is only for people" {
+    provide { std.sys.Stdio.Capture, std.sys.Env.Test } {
+        assert !can_animate()
+        std.sys.Stdio.Capture.set_tty(true)
+        assert can_animate()
+        std.sys.Env.Test.set("CI", "true")
+        assert !can_animate()
+        std.sys.Env.Test.set("CI", "false")
+        assert can_animate()
+        std.sys.Env.Test.set("TERM", "dumb")
+        assert !can_animate()
+    }
+}
+
+test "a look for newer rules says what it did" {
+    assert look_result("team", false, 1_649_000_000) == "updated the rules from team (took 1.6 seconds)"
+    assert look_result("team", true, 960_000_000) == "the rules from team are up to date (took 1.0 seconds)"
+    assert repository_name("https://user:secret@host/our-rules.git") == "our-rules"
+}
+
 test "every address gets its own readable folder" {
     let name = cache_name("git@github.com:team/our-rules.git")
     assert name.starts_with("our-rules-") && name.len() == 26
@@ -80,19 +100,19 @@ priv fn definition(message: str, verb: str) -> str {
 
 priv fn commit(repo: str, text: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { Stop, std.sys.IoError } {
     std.sys.write_text(std.path.join(repo, "a.mop"), text)?
-    let _ = git(["-C", repo.clone(), "add", "."], 10, false)?
-    let _ = git(["-C", repo.clone(), "-c", "user.name=a", "-c", "user.email=a@example.com", "-c", "commit.gpgsign=false", "commit", "-qm", "x"], 10, false)?
+    let _ = git(["-C", repo.clone(), "add", "."], 10)?
+    let _ = git(["-C", repo.clone(), "-c", "user.name=a", "-c", "user.email=a@example.com", "-c", "commit.gpgsign=false", "commit", "-qm", "x"], 10)?
 }
 
 test "rules come from Git, and ones that don't work are never used" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
         let dir = std.r#test.TempDir.with_prefix("mop")?
         defer std.r#test.TempDir.close_quiet(move dir)
         let repo = std.path.join(portable(dir.path()), "repo")
         let cache = std.path.join(dir.path(), "cache")
         // A Windows path starts with a drive instead of a slash.
         let url = if repo.starts_with("/") { "file://$repo" } else { "file:///$repo" }
-        let _ = git(["init", "-q", repo.clone()], 10, false)?
+        let _ = git(["init", "-q", repo.clone()], 10)?
         let none: Option<Library> = try fetch_rules(url, cache, false)
         assert none is .None
 
@@ -119,15 +139,15 @@ test "rules come from Git, and ones that don't work are never used" {
 }
 
 test "pinned rules stay the same until the line changes" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
         let dir = std.r#test.TempDir.with_prefix("mop")?
         defer std.r#test.TempDir.close_quiet(move dir)
         let repo = std.path.join(portable(dir.path()), "repo")
         let cache = std.path.join(dir.path(), "cache")
         let url = if repo.starts_with("/") { "file://$repo" } else { "file:///$repo" }
-        let _ = git(["init", "-q", repo.clone()], 10, false)?
+        let _ = git(["init", "-q", repo.clone()], 10)?
         commit(repo, definition("one", "is"))?
-        let first = newest_commit(url, portable(dir.path()), false)?
+        let first = newest_commit(url, portable(dir.path()))?
         commit(repo, definition("two", "is"))?
 
         let pinned = "$url at $first"
@@ -139,10 +159,10 @@ test "pinned rules stay the same until the line changes" {
         assert fetch_rules(url, cache, false)?.program.definitions[0].text.contains("two")
 
         // One that isn't on the default branch, such as from someone's fork.
-        let _ = git(["-C", repo.clone(), "checkout", "-q", "-b", "other"], 10, false)?
+        let _ = git(["-C", repo.clone(), "checkout", "-q", "-b", "other"], 10)?
         commit(repo, definition("three", "is"))?
-        let elsewhere = newest_commit(url, portable(dir.path()), false)?
-        let _ = git(["-C", repo.clone(), "checkout", "-q", "-"], 10, false)?
+        let elsewhere = newest_commit(url, portable(dir.path()))?
+        let _ = git(["-C", repo.clone(), "checkout", "-q", "-"], 10)?
         let why = try {
             let _ = fetch_rules("$url at $elsewhere", cache, false)?
             "nothing"
@@ -182,14 +202,14 @@ test "a project's own rules can use shared ones" {
 }
 
 test "shared rules that don't fit a project's own are left for later" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
         let dir = std.r#test.TempDir.with_prefix("mop")?
         defer std.r#test.TempDir.close_quiet(move dir)
         let repo = std.path.join(portable(dir.path()), "repo")
         let root = std.path.join(portable(dir.path()), "project")
         let cache = std.path.join(dir.path(), "cache")
         let url = if repo.starts_with("/") { "file://$repo" } else { "file:///$repo" }
-        let _ = git(["init", "-q", repo.clone()], 10, false)?
+        let _ = git(["init", "-q", repo.clone()], 10)?
         let function = "matcher team.fn(Fun) {\nreason \"r\"\nwhen {\nFun is function\n}\n}\n"
         commit(repo, function)?
         std.sys.Fs.make_dir_all(std.path.join(root, "own"))?
@@ -252,7 +272,7 @@ test "the hook is a real file, and never replaces another one" {
         let repo = portable(dir.path())
         let project = std.path.join(repo, "app")
         std.sys.Fs.make_dir_all(project)?
-        let _ = git(["init", "-q", repo.clone()], 10, false)?
+        let _ = git(["init", "-q", repo.clone()], 10)?
         let path = install_hook(project)?
         assert std.sys.Fs.read_text(path)?.contains("cd './app/'")
         assert install_hook(project)? == path
@@ -287,7 +307,7 @@ test "a folder that looks like a repository isn't used as one" {
         let dir = std.r#test.TempDir.with_prefix("mop")?
         defer std.r#test.TempDir.close_quiet(move dir)
         let repo = std.path.join(portable(dir.path()), "repo")
-        let _ = git(["init", "-q", "--bare", repo.clone()], 10, false)?
-        assert (try git(["-C", repo, "rev-parse", "--git-dir"], 10, false)).is_err()
+        let _ = git(["init", "-q", "--bare", repo.clone()], 10)?
+        assert (try git(["-C", repo, "rev-parse", "--git-dir"], 10)).is_err()
     }
 }

@@ -210,14 +210,14 @@ pub fn compile(path: str, shared: Vec<Definition>) -> Program needs { std.sys.Fs
 /// the definitions in `shared`.
 pub fn rules_at(folder: str, version: str, shared: Vec<Definition>) -> Program needs { std.sys.Env, std.sys.Process } fails { Stop } {
     check_version(version)?
-    let is_there: Option<str> = try git(["-C", folder.clone(), "rev-parse", "--git-dir"], 30, false)
+    let is_there: Option<str> = try git(["-C", folder.clone(), "rev-parse", "--git-dir"], 30)
     if is_there is .None {
         fail Stop { why: "run this in the folder with the rules, which has to be in a Git repository" }
     }
     let files: Vec<(str, str)> = []
-    for name in git(["-C", folder.clone(), "-c", "core.quotePath=false", "ls-tree", "-r", "--name-only", version.clone(), "."], 30, false)?.lines() {
+    for name in git(["-C", folder.clone(), "-c", "core.quotePath=false", "ls-tree", "-r", "--name-only", version.clone(), "."], 30)?.lines() {
         if name.ends_with(".mop") {
-            files.push(("$version:$name", git(["-C", folder.clone(), "show", "$version:./$name"], 30, false)?))
+            files.push(("$version:$name", git(["-C", folder.clone(), "show", "$version:./$name"], 30)?))
         }
     }
     read_rules("$version:", files, shared)?
@@ -330,7 +330,7 @@ pub fn is_address(source: str) -> bool {
 /// Everything a project's `sources` come to, and the Git repositories among them. A folder's rules
 /// can use those from the sources before it. When the newest shared rules don't fit the project's own,
 /// such as when both define the same name, it uses the last ones that did.
-pub fn load_sources(root: str, sources: Vec<str>, cache: str, force: bool) -> (Program, Vec<Library>) needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process } fails { Stop, std.sys.IoError, std.Malformed } {
+pub fn load_sources(root: str, sources: Vec<str>, cache: str, force: bool) -> (Program, Vec<Library>) needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Process, std.tasks.Tasks } fails { Stop, std.sys.IoError, std.Malformed } {
     let newest: Vec<Library> = []
     for s in sources {
         if is_address(s) {
@@ -469,9 +469,8 @@ priv fn Program.failing_examples(mut p: Program, from: u64) -> Vec<str> {
     out
 }
 
-/// A folder name for a Git address: the repository's name, and a hash so that no two share one.
-/// It's short because Windows limits how long a path can be.
-pub fn cache_name(url: str) -> str {
+/// The name of the repository at an address. It never has a login from the address in it.
+priv fn repository_name(url: str) -> str {
     let address = pin_of(url).0
     let end = std.text.strip_suffix(address, ".git") ?? address
     let name = ""
@@ -483,11 +482,17 @@ pub fn cache_name(url: str) -> str {
             name = ""
         }
     }
+    name[..std.num.min(name.len(), 40)].clone()
+}
+
+/// A folder name for a Git address: the repository's name, and a hash so that no two share one.
+/// It's short because Windows limits how long a path can be.
+pub fn cache_name(url: str) -> str {
     let hash: Vec<u8> = []
     for b in std.crypto.sha256(std.bytes.of_str(url).view_of()) {
         hash.push(b)
     }
-    "${name[..std.num.min(name.len(), 40)]}-${std.text.to_hex(hash)[..16]}"
+    "${repository_name(url)}-${std.text.to_hex(hash)[..16]}"
 }
 
 priv fn is_commit(text: str) -> bool {
@@ -508,8 +513,8 @@ pub fn pin_of(source: str) -> (str, str) {
 }
 
 /// The newest commit on the default branch. Git runs in `folder`, away from the settings of the project.
-pub fn newest_commit(address: str, folder: str, interactive: bool) -> str needs { std.sys.Env, std.sys.Process } fails { Stop } {
-    let found = git(["-C", folder.clone(), "ls-remote", "--", address.clone(), "HEAD"], 15, interactive)?
+pub fn newest_commit(address: str, folder: str) -> str needs { std.sys.Env, std.sys.Process } fails { Stop } {
+    let found = git(["-C", folder.clone(), "ls-remote", "--", address.clone(), "HEAD"], 15)?
     let commit = found[..found.find("\t") ?? 0].clone()
     if commit.is_empty() {
         fail Stop { why: "the repository is empty" }
@@ -520,16 +525,21 @@ pub fn newest_commit(address: str, folder: str, interactive: bool) -> str needs 
 /// The rules in a Git repository, through a tested copy in `cache`. Looks for newer ones when the
 /// last look was over an hour ago, or always with `force`. If those can't be fetched or don't work,
 /// the copy stays in use. Ones pinned to a commit never change, so they're only fetched once.
-pub fn fetch_rules(url: str, cache: str, force: bool) -> Library needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process } fails { Stop, std.sys.IoError, std.Malformed } {
+pub fn fetch_rules(url: str, cache: str, force: bool) -> Library needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Process, std.tasks.Tasks } fails { Stop, std.sys.IoError, std.Malformed } {
     let dir = std.path.join(cache, cache_name(url))
     let file = std.path.join(dir, "rules.mop")
     let copy = read_copy(file, url)
     let problem = ""
+    let looked = ""
     try {
         std.sys.Fs.make_dir_all(dir)?
         if copy is .None || (pin_of(url).1.is_empty() && (force || is_due(dir))) {
-            look_for_newer(url, dir, force)?
+            let start = std.sys.Clock.now()
+            let before = if copy is .Some(c) { c.commit.clone() } else { "" }
+            with_spinner() { look_for_newer(url, dir, force)? }
             copy = read_copy(file, url)
+            let is_same = copy is .Some(c) && c.commit == before
+            looked = "mop: ${look_result(repository_name(url), is_same, std.sys.Clock.now() - start)}"
         }
         problem = std.sys.Fs.read_text(looked_file(dir))?
     } catch {
@@ -538,8 +548,53 @@ pub fn fetch_rules(url: str, cache: str, force: bool) -> Library needs { std.sys
         e => fail e
     }
     let .Some(library) = copy else { fail Stop { why: "can't get the rules from $url: $problem" } }
+    // When something went wrong, the problem says so.
+    if problem.is_empty() && !looked.is_empty() {
+        std.sys.Stdio.eprintln(looked)
+    }
     library.problem = problem
     library
+}
+
+/// Says why a check took longer this time, also in logs, where there's no spinner.
+priv fn look_result(name: str, is_same: bool, ns: u64) -> str {
+    let tenths = (ns + 50_000_000) / 100_000_000
+    let what = if is_same { "the rules from $name are up to date" } else { "updated the rules from $name" }
+    "$what (took ${tenths / 10}.${tenths % 10} seconds)"
+}
+
+/// Shows a spinner on a terminal during `work`, which can take a few seconds.
+/// Inline, so that `work` can use services that have to stay on this thread.
+@inline
+pub fn with_spinner<T>(work: || -> T from { work } fails E) -> T needs { std.sys.Env, std.sys.Stdio, std.tasks.Tasks } fails { E } {
+    let is_shown = can_animate()
+    scope {
+        let spinner = fork { if is_shown { spin("Updating rules") } }
+        defer std.tasks.Task.cancel(move spinner)
+        work()?
+    }
+}
+
+/// Whether someone is watching. Some CI systems have a terminal too, but every step would end up in the log.
+priv fn can_animate() -> bool needs { std.sys.Env, std.sys.Stdio } {
+    let ci = std.sys.Env.var("CI") ?? ""
+    std.sys.Stdio.is_tty(2) && (ci.is_empty() || ci == "false") && std.sys.Env.var("TERM") != .Some("dumb")
+}
+
+/// Shows a spinner until it's cancelled, and then clears the line.
+priv fn spin(what: str) needs { std.sys.Stdio, std.tasks.Tasks } {
+    let frames = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"]
+    let i: u64 = 0
+    try {
+        loop {
+            std.sys.Stdio.write_err_bytes(std.bytes.of_str("\r${frames[i % frames.len()]} $what"))?
+            std.tasks.sleep(std.time.millis(80))?
+            i += 1
+        }
+    } catch {
+        _ => {}
+    }
+    let _ = try std.sys.Stdio.write_err_bytes(std.bytes.of_str("\r${std.text.repeat(" ", what.len() + 2)}\r"))
 }
 
 priv fn look_for_newer(url: str, dir: str, force: bool) needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process } fails { std.sys.IoError } {
@@ -547,7 +602,7 @@ priv fn look_for_newer(url: str, dir: str, force: bool) needs { std.sys.Fs, std.
         // Another check may have done it while this one waited.
         if force || read_copy(std.path.join(dir, "rules.mop"), url) is .None || is_due(dir) {
             let problem = try {
-                refresh(url, dir, force)?
+                refresh(url, dir)?
                 ""
             } catch {
                 Stop { why, .. } => why
@@ -602,9 +657,9 @@ priv fn read_copy(file: str, url: str) -> Option<Library> needs { std.sys.Fs } {
     }
 }
 
-priv fn refresh(url: str, dir: str, interactive: bool) needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { Stop, std.sys.IoError } {
+priv fn refresh(url: str, dir: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { Stop, std.sys.IoError } {
     let (address, pinned) = pin_of(url)
-    let commit = if pinned.is_empty() { newest_commit(address, dir, interactive)? } else { pinned.clone() }
+    let commit = if pinned.is_empty() { newest_commit(address, dir)? } else { pinned.clone() }
     if read_copy(std.path.join(dir, "rules.mop"), url) is .Some(copy) && copy.commit == commit {
         return
     }
@@ -613,15 +668,15 @@ priv fn refresh(url: str, dir: str, interactive: bool) needs { std.sys.Fs, std.s
         std.sys.Fs.remove_tree(draft)?
     }
     if pinned.is_empty() {
-        let _ = git(["-C", dir.clone(), "-c", "core.autocrlf=false", "clone", "--quiet", "--depth", "1", "--", address.clone(), draft.clone()], 120, interactive)?
+        let _ = git(["-C", dir.clone(), "-c", "core.autocrlf=false", "clone", "--quiet", "--depth", "1", "--", address.clone(), draft.clone()], 120)?
     } else {
-        let _ = git(["-C", dir.clone(), "clone", "--quiet", "--no-checkout", "--", address.clone(), draft.clone()], 120, interactive)?
+        let _ = git(["-C", dir.clone(), "clone", "--quiet", "--no-checkout", "--", address.clone(), draft.clone()], 120)?
         // GitHub also gives out commits from forks, which anyone can make.
-        let is_on_branch: Option<str> = try git(["-C", draft.clone(), "merge-base", "--is-ancestor", commit.clone(), "HEAD"], 30, false)
+        let is_on_branch: Option<str> = try git(["-C", draft.clone(), "merge-base", "--is-ancestor", commit.clone(), "HEAD"], 30)
         if is_on_branch is .None {
             fail Stop { why: "commit $commit isn't on the repository's default branch" }
         }
-        let _ = git(["-C", draft.clone(), "-c", "core.autocrlf=false", "checkout", "--quiet", "--detach", commit.clone()], 60, false)?
+        let _ = git(["-C", draft.clone(), "-c", "core.autocrlf=false", "checkout", "--quiet", "--detach", commit.clone()], 60)?
     }
     let p = try {
         compile(draft, [])?
@@ -639,15 +694,11 @@ pub fn short(commit: str) -> str {
 /// In a Git hook, these would point Git at the project being checked.
 const PROJECT_VARIABLES: str = " GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_PREFIX GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES "
 
-/// Runs Git. Unless `interactive`, it fails instead of asking for a password. A folder in a project can look like a
-/// repository of its own, with settings that run programs, so Git may only use one that has a `.git`.
-priv fn git(args: Vec<str>, seconds: u64, interactive: bool) -> str needs { std.sys.Env, std.sys.Process } fails { Stop } {
-    let env: Vec<str> = []
-    if !interactive {
-        env.push("GIT_TERMINAL_PROMPT=0")
-        env.push("SSH_ASKPASS=false")
-        env.push("SSH_ASKPASS_REQUIRE=force")
-    }
+/// Runs Git. It fails instead of asking for a password in the terminal, though a program in `GIT_ASKPASS` can still give
+/// one. A folder in a project can look like a repository of its own, with settings that run programs, so Git may only
+/// use one that has a `.git`.
+priv fn git(args: Vec<str>, seconds: u64) -> str needs { std.sys.Env, std.sys.Process } fails { Stop } {
+    let env: Vec<str> = ["GIT_TERMINAL_PROMPT=0", "SSH_ASKPASS=false", "SSH_ASKPASS_REQUIRE=force"]
     for (name, value) in std.sys.Env.vars() {
         if !name.is_empty() && !PROJECT_VARIABLES.contains(" $name ") && !env.any({ e => e.starts_with("$name=") }) {
             env.push("$name=$value")
