@@ -1,0 +1,164 @@
+namespace mop
+
+// What the code around a call says about a name: what declares it closer by, and what may have changed its type.
+
+/// The property with this name in the type around `e`, or `NONE`.
+pub fn SourceFile.member_at(f: SourceFile, name: str, e: u64) -> u64 {
+    for o in f.owners(e) {
+        if HOME_MARKS.has(f.entities[o].kind()) {
+            for i in o + 1..f.entities[o].next() {
+                if f.entities[i].name == name && f.entities[i].parent() == o && f.entities[i].is(PROPERTY) {
+                    return i
+                }
+            }
+            return NONE
+        }
+    }
+    NONE
+}
+
+/// Whether something around `e` has a type parameter with this name.
+pub fn SourceFile.is_type_parameter(f: SourceFile, name: str, e: u64) -> bool {
+    let (from, to) = f.places(TYPE_PARAMETER)
+    for place in from..to {
+        let i = f.at_place(place)
+        let around = f.entities[i].inside()
+        if f.entities[i].name == name && around != NONE && around <= e && e < f.entities[around].next() {
+            return true
+        }
+    }
+    false
+}
+
+/// Whether a parameter or property in this file has this name at `c`.
+pub fn SourceFile.has_nearer(f: SourceFile, name: str, c: u64) -> bool {
+    for kind in [PROPERTY, PARAMETER] {
+        let (from, to) = f.places(kind)
+        for place in from..to {
+            let i = f.at_place(place)
+            if f.entities[i].name == name && f.is_visible(i, c) && f.is_declared_for(i, c) {
+                return true
+            }
+        }
+    }
+    false
+}
+
+/// Whether the code before `e`, from entity `after` on, gives something else this name in a way that isn't a property:
+/// `for name in names`, `{ name in … }` or `case .open(let name)`.
+pub fn SourceFile.is_bound_in_code(f: SourceFile, name: str, e: u64, after: u64) -> bool {
+    if name.is_empty() {
+        return false
+    }
+    let from = f.entities[after].at()
+    for o in f.owners(e) {
+        if after == 0 && !HOME_MARKS.has(f.entities[o].kind()) {
+            from = f.entities[o].at()
+        }
+    }
+    let to = f.entities[e].at()
+    loop {
+        let at = f.src.find_from(name, from) catch { std.NotFound { .. } => return false }
+        if at >= to {
+            return false
+        }
+        from = at + name.len()
+        if (at > 0 && is_name_byte(f.src.byte(at - 1))) || is_name_byte(f.src.byte(from)) || (at > 0 && f.src.byte(at - 1) == '.') {
+            continue
+        }
+        if f.is_binding(at, from) {
+            return true
+        }
+    }
+}
+
+/// Whether the name between these bytes is new there.
+priv fn SourceFile.is_binding(f: SourceFile, at: u64, end: u64) -> bool {
+    let start = at
+    while start > 0 && !(f.src.byte(start - 1) is '\n' | '{' | '}' | ';' | '=' | ')') {
+        start -= 1
+    }
+    let before = names_in(f.src[start..at])
+    let words: Vec<str> = if f.lang == .Kotlin { ["for", "catch", "val", "var"] } else { ["for", "catch", "let", "var", "case"] }
+    // In `for a in name`, it's used.
+    if before.contains("in") {
+        return false
+    }
+    if before.any({ w => words.contains(w) }) {
+        return true
+    }
+    // `{ name in`, `{ (a: A, name) in` or `{ name, b ->`
+    let to = end
+    while to < f.src.len() && !(f.src.byte(to) is '\n' | '{' | '}' | ';' | '=' | '-' | '"') {
+        to += 1
+    }
+    if f.lang == .Kotlin { to + 1 < f.src.len() && f.src.byte(to) == '-' && f.src.byte(to + 1) == '>' } else { names_in(f.src[end..to]).contains("in") }
+}
+
+/// Somewhere that Kotlin code checks what type something has, as in `if (name is Row)` or `when (name)`.
+@derive(Copy)
+pub struct Cast {
+    /// Where the name ends.
+    name_end: u64
+    /// Where it has to start, or `NONE` when anything can be in front of it.
+    name_start: u64
+    /// Code after this is what can count on it.
+    to: u64
+}
+
+pub fn SourceFile.casts(f: SourceFile) -> Vec<Cast> {
+    let out: Vec<Cast> = []
+    if f.lang != .Kotlin {
+        return out
+    }
+    for word in [" is ", " !is ", " as "] {
+        for at in all_places(f.src, word) {
+            let to = at + word.len()
+            // Not `// this is about`.
+            if to < f.src.len() && std.text.is_ascii_upper(f.src.byte(to)) {
+                out.push(Cast { name_end: at, name_start: NONE, to })
+            }
+        }
+    }
+    for word in ["when (", "when("] {
+        for at in all_places(f.src, word) {
+            let name_start = at + word.len()
+            let name_end = f.src.find_from(")", name_start) ?? f.src.len()
+            out.push(Cast { name_end, name_start, to: name_end })
+        }
+    }
+    out
+}
+
+priv fn all_places(text: str, word: str) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let from: u64 = 0
+    loop {
+        let at = text.find_from(word, from) catch { std.NotFound { .. } => return out }
+        out.push(at)
+        from = at + word.len()
+    }
+}
+
+/// Whether code before the call checks what type `name` has. After that it can have that type.
+pub fn Search.may_be_cast(s: Search, name: str) -> bool {
+    if s.casts.is_empty() {
+        return false
+    }
+    let f = s.f
+    let from: u64 = 0
+    for o in f.owners(s.c) {
+        if !HOME_MARKS.has(f.entities[o].kind()) {
+            from = f.entities[o].at()
+        }
+    }
+    let call = f.entities[s.c].at()
+    s.casts.any({ c =>
+        if c.to >= call || c.name_end < from + name.len() {
+            false
+        } else {
+            let at = c.name_end - name.len()
+            f.src[..c.name_end].ends_with(name) && (if c.name_start == NONE { at == 0 || !is_name_byte(f.src.byte(at - 1)) } else { at == c.name_start })
+        }
+    })
+}

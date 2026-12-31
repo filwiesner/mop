@@ -15,21 +15,34 @@ rules git@github.com:team/rules.git
 ```
 
 A repository shares what's in its top-level `mop-rules` folder. `mop` ignores `.mop` files anywhere else in it, so those
-can be for tests or examples.
+can be for tests or examples. It checks out only that folder. When the Git server supports partial clones,
+it also skips downloading the contents of files outside it.
 
 `check` fetches each repository's default branch with your own Git access, tests every rule against
-its examples, and keeps a copy in `~/.cache/mop` (or `$XDG_CACHE_HOME/mop`). It looks for newer rules
-at most once an hour; `mop update` looks right away. When the newest ones can't be fetched or don't
+its examples, and keeps a copy in `~/.cache/mop/mop-rules` (or `$XDG_CACHE_HOME/mop/mop-rules`). It looks for newer rules
+once a day; `mop update` looks right away. When the newest ones can't be fetched or don't
 work, it says so and keeps using the last ones that did. That includes shared rules that no longer fit the
 project's own, because both define the same name or a matcher the project uses is gone.
+
+To look more or less often, add a line with the number of hours between looks:
+
+```
+update-hours 6
+```
+
+After a look that failed, such as without a network, `mop` tries again within an hour.
+
+With `update-hours 0`, `mop` never looks on its own, only when you run `mop update`. It still fetches rules that
+aren't on the computer yet. The copy is shared, so an update from another project on the same computer counts here too.
 
 Agents do what rules say, so only use repositories where you trust everyone who can merge. To look at new rules before
 they arrive, pin a repository to a commit. That's a good idea for rules from outside your team:
 
 ```
-rules https://github.com/filwiesner/mop.git at fa2acda7449c26c3306e63cc2e4f7e3e96476cd0
+rules https://github.com/filwiesner/mop.git at <full-commit-hash>
 ```
 
+Replace `<full-commit-hash>` with a commit that has a `mop-rules` folder.
 The rules then only change when that line does. `mop update` says when there are newer ones and prints the new line.
 The commit has to be a whole one from the default branch, because tags and branches can move.
 [Security](../SECURITY.md#what-rules-can-do) has more about what rules can and can't do.

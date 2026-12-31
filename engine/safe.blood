@@ -7,7 +7,9 @@ pub fn printable(text: str) -> str {
     let from: u64 = 0
     let i: u64 = 0
     while i < text.len() {
-        let length = hidden_length(text, i)
+        // Nearly everything is plain, and a search can print a lot.
+        let is_plain = text.byte(i) >= 32 && text.byte(i) < 127
+        let length = if is_plain { 0 } else { hidden_length(text, i) }
         if length > 0 {
             out.push(text[from..i])
             out.push("?")

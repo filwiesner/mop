@@ -44,12 +44,12 @@ pub struct Draft {
 
 /// A type as it's written, or a type parameter with what it's bound to.
 pub struct TypeForm {
-    /// Without type arguments. Every function type is a `function`, and Swift's `[A]` is an `Array`.
+    /// Without type arguments. Swift's `[A]` is an `Array`. A function type or a tuple has none.
     pub name: str = ""
     /// Where it is in the source, or 0 and 0 when the code leaves it out.
     pub from: u64 = 0
     pub to: u64 = 0
-    /// `nullable`, or `forced` for Swift's `A!`.
+    /// `function-type`, `tuple`, `nullable`, or `forced` for Swift's `A!`.
     pub words: Vec<str> = []
     pub modifiers: Vec<str> = []
     pub annotations: Vec<str> = []
@@ -63,6 +63,11 @@ pub struct TypeForm {
     pub all_of: Vec<TypeForm> = []
 }
 
+/// Whether there was a type to read. Some have no name.
+pub fn TypeForm.is_read(t: TypeForm) -> bool {
+    !t.name.is_empty() || t.words.contains("function-type") || t.words.contains("tuple")
+}
+
 /// Declares `e` with this type, unless it couldn't be read.
 pub fn Draft.set_type(mut e: Draft, t: TypeForm) {
     e.only_type("type", t)
@@ -74,7 +79,7 @@ pub fn Draft.set_type(mut e: Draft, t: TypeForm) {
 /// Makes `t` the only type `e` has as this part.
 pub fn Draft.only_type(mut e: Draft, part: str, t: TypeForm) {
     e.types = [one.clone() for one in e.types if one.0 != part]
-    if !t.name.is_empty() {
+    if t.is_read() {
         e.types.push((part.clone(), t.clone()))
     }
 }
@@ -136,6 +141,8 @@ pub struct Reading {
     pub lang: Lang
     pub package: str = ""
     pub imports: Vec<Import> = []
+    /// Names of type aliases, and of Swift's associated types.
+    pub type_aliases: Vec<str> = []
     pub entities: Vec<Draft> = []
     /// Only for Swift. A name is listed once for each declaration that mentions it.
     pub mentions: Vec<Mention> = []
@@ -521,6 +528,7 @@ pub fn Reading.finish(move r: Reading) -> SourceFile {
         lang: r.lang
         package: r.package.clone()
         imports: r.imports.clone()
+        type_aliases: r.type_aliases.clone()
         aliases: [i.clone() for i in r.imports if !i.name.is_empty() && last_segment(i.path) != i.name]
         entities
         links

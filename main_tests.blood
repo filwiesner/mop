@@ -10,3 +10,122 @@ test "every --use counts, and other options can only be given once" {
     }
     assert (try parse_args(["check", "--use"])).is_err()
 }
+
+/// A project on disk with a rule about functions that taps call, which can be in other files.
+priv fn write_project(root: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    for folder in [".mop/rules", "app", "lib"] {
+        std.sys.Fs.make_dir_all(std.path.join(root, folder))?
+    }
+    for (path, text) in [
+        (".mop/config", "rules .mop/rules\n"),
+        (".mop/rules/a.mop", """
+            rule team.no-log {
+              filed 2026-12-31
+              reason "Test."
+              when {
+                Tap named "tapped"
+                Tap contains call Call
+                Call calls Helper
+                Helper contains call Log
+                Log named "log"
+              }
+              error at Helper "`{Helper}` logs, and `{Tap}` calls it"
+              swift {
+                bad "func a() { tapped { help() } }; func help() { log() }"
+              }
+            }
+            rule team.no-deep {
+              filed 2026-12-31
+              reason "Test."
+              when {
+                Tap named "tapped"
+                Tap contains call Call
+                Call calls One
+                One contains call Inner
+                Inner calls Two
+                Two contains call Stop
+                Stop named "stop"
+              }
+              warning at Tap "`{One}` calls `{Two}`, which stops"
+              swift {
+                bad "func a() { tapped { b() } }; func b() { c() }; func c() { stop() }"
+              }
+            }
+            """),
+        ("app/a.swift", "func a() { tapped { help() }; tapped { help() } }\n"),
+        ("app/b.swift", "func b() { tapped { help() }; tapped { deep() } }\n"),
+        ("lib/c.swift", "// first\nfunc help() { log() }\nfunc other() { log() }\nfunc deep() { deeper() }\n"),
+        ("lib/d.swift", "func deeper() { stop() }\n")
+    ] {
+        std.sys.write_text(std.path.join(root, path), text)?
+    }
+}
+
+/// What checking a path in a project finds, as `path:line rule`, with what's ignored in brackets.
+priv fn checked(root: str, path: str) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Process, std.tasks.Tasks } fails { Stop, std.sys.IoError, std.Malformed } {
+    let a = parse_args(["check", std.path.join(root, path)])?
+    let place = a.locate_all(a.words[1..])?
+    let s = scan(a.rules(place)?, place, false)?
+    std.text.join([if h.ignored { "(${h.path}:${h.line} ${h.rule})" } else { "${h.path}:${h.line} ${h.rule}" } for h in s.hits], ", ")
+}
+
+test "a check follows calls to other files, and reports what's in the files it was asked about" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.with_prefix("mop")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = portable(dir.path())
+        write_project(root)?
+        // Three calls lead to `help`, and it's reported once, in its own file.
+        assert checked(root, ".")? == "app/b.swift:1 team.no-deep, lib/c.swift:2 team.no-log"
+        // The calls are in one file and the function is in another, so it depends on which one is checked.
+        assert checked(root, "app")? == "app/b.swift:1 team.no-deep"
+        assert checked(root, "app/b.swift")? == "app/b.swift:1 team.no-deep"
+        assert checked(root, "app/a.swift")? == ""
+        assert checked(root, "lib/c.swift")? == "lib/c.swift:2 team.no-log"
+        assert checked(root, "lib/d.swift")? == ""
+        assert run_command(parse_args(["check", std.path.join(root, "app"), "--json"])?)? == 0
+        assert run_command(parse_args(["check", std.path.join(root, "lib/c.swift"), "--json"])?)? == 1
+
+        // An ignore is about where the function is.
+        let place = parse_args(["check", root.clone()])?.locate(root)?
+        save_ignores(place.root, [Ignore { rule: "team.no-log", path: "lib/c.swift", anchor: "help", reason: "why - me, 2026-12-31" }])?
+        assert checked(root, ".")? == "app/b.swift:1 team.no-deep, (lib/c.swift:2 team.no-log)"
+        assert checked(root, "lib")? == "(lib/c.swift:2 team.no-log)"
+        assert run_command(parse_args(["check", std.path.join(root, "lib"), "--json"])?)? == 0
+    }
+}
+
+test "a second function that fits makes a call unclear, also in a check" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.with_prefix("mop")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = portable(dir.path())
+        write_project(root)?
+        std.sys.write_text(std.path.join(root, "lib/e.swift"), "func help() {}\n")?
+        // Two of them fit now.
+        assert checked(root, ".")? == "app/b.swift:1 team.no-deep"
+    }
+}
+
+test "the source files of a project come in one order, without those that Git ignores" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.with_prefix("mop")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = portable(dir.path())
+        for folder in [".git", "a/b/c/d", "a/b/out/e", "a/c.kt/d"] {
+            std.sys.Fs.make_dir_all(std.path.join(root, folder))?
+        }
+        let files = ["a/b/a.kt", "a/b/c/d/a.kt", "a/b/c/z.swift", "a/c.kt/d/a.kt", "a/z.kt", "b.kt"]
+        for f in files {
+            std.sys.write_text(std.path.join(root, f), "")?
+        }
+        // These are ignored by files above the folders they're in.
+        for f in ["a/b/out/e/a.kt", "a/b/c/d/skipped.kt", "a/b/c/d/own.kt", "a/b/a.txt"] {
+            std.sys.write_text(std.path.join(root, f), "")?
+        }
+        std.sys.write_text(std.path.join(root, ".gitignore"), "out/\n/a/b/c/d/skipped.kt\n")?
+        std.sys.write_text(std.path.join(root, "a/b/c/.gitignore"), "own.kt\n")?
+        let place = parse_args(["check", root.clone()])?.locate(root)?
+        assert [std.path.relative(root, f) for f in source_paths(place)] == files
+    }
+}

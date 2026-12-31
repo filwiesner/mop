@@ -327,10 +327,14 @@ Type has type-argument Item
 Item is nullable
 ```
 
-- Every function type is named `"function"`. It has an `input` for each parameter, a `result`, and in Kotlin
+- `(Int) -> Unit` has no name, but it's a `function-type`. It has an `input` for each parameter, a `result`, and in Kotlin
   maybe a `receiver`, as in `RowScope.() -> Unit`.
-- Swift's `[Int]` is named `"Array"`, `[String: Int]` is `"Dictionary"`, `()` is `"Void"` and `(Int, Int)` is `"tuple"`. To
-  find only one way of writing it, use `written`: `Type written /^Array</`.
+- Swift's `(Int, Int)` has no name either. It's a `tuple`, with a `type-argument` for each value.
+- These two words go without quotes, because they aren't names from the code: `Type is function-type`,
+  `Param typed function-type`, `Fun returns tuple`. `Param typed "function"` is refused. For a type that's really called
+  that, use `/^function$/`.
+- Swift's `[Int]` is named `"Array"`, `[String: Int]` is `"Dictionary"` and `()` is `"Void"`. To find only one way of writing
+  it, use `written`: `Type written /^Array</`.
 - `some View` and `any View` are both named `"View"`, and are `"some"` and `"any"`. Swift's `View!` is `forced`.
 - A function that doesn't say what it returns still has a `result` named `"Unit"` or `"Void"`, but that isn't
   `written` as anything.
@@ -355,7 +359,8 @@ fun load() = listOf("a", "b")       // returns "List"
 - That's why `not Property typed "Foo"` is also true when the type isn't known. To report something because of the type
   it has, say which types are wrong instead of which are right.
 - `has type` and `has result` only find types that are written down, and `inferred` only the others.
-- `mop facts FILE` shows the types it worked out, as in `inferred=List`.
+- `mop facts FILE` shows the types it worked out, as in `inferred=List`, or `inferred=<function-type>` for one without a
+  name.
 
 ## Comments
 
@@ -401,16 +406,18 @@ not {
 - `named` is a thing's own name: `named "launch"` finds `scope.launch { }` too. `written` compares how it's
   written: `Wait written "it.await"`. Without quotes, `named` compares two names: `Type named Fun`, or
   `file named Type`.
-- For types, annotations and `calls`, a regex only sees the last part of the name, unless it has a `\.`. So
-  `State annotated /^FocusState/` finds `@FocusState` and `@SwiftUI.FocusState`, but not `@FocusState.Binding`.
-  `/^FocusState(\.Binding)?$/` finds all three, and `calls /^Log\.[de]$/` finds `Log.d()`. It sees the name as it's
-  written, without looking at imports.
+- For types, annotations and `calls`, what a regex matches can start at any part of a name with dots, but has to reach
+  the last one. So `State annotated /^FocusState/` finds `@FocusState` and `@SwiftUI.FocusState`, but not
+  `@FocusState.Binding`. `/^FocusState(\.Binding)?$/` finds all three, and `calls /^Log\.[de]$/` finds `Log.d()`.
+  Leave out a `.*` at the end: `calls /^hide.*/` also finds `hideButton.tap()`, and `/^hide/` doesn't. A regex sees the
+  name as it's written, without looking at imports.
 - An argument or default can be `null` (also `nil`), `string`, `number` or `boolean`, when that's all it is:
   `x ?: null` isn't `null`. For anything else, use `written`, as in `Color written /^0x/`. A lambda or function is
   `empty` when it has no code in it. Comments don't count.
 - `calls` is for calls: `Blocking calls "runBlocking"`. A name with its package, such as
   `Waiting calls "kotlin.coroutines.suspendCoroutine"`, only matches that one.
-- `First calls Slot` finds calls of a parameter or property, such as `content()`.
+- `First calls Slot` finds calls of a parameter or property, such as `content()`. When `Slot` is a function,
+  [there's more to it](#from-a-call-to-its-function).
 - `calls` also takes a matcher: `Inner calls compose.drawing` is true when `Inner` calls something in
   the project that `compose.drawing` finds, in any file. A matcher can use itself this way, which is how
   `compose.drawing` finds composables that put something on screen, however many calls down.
@@ -425,6 +432,128 @@ not {
 - Swift macros are `macro`, named without the `#`: `Code is macro` and `Code named "Preview"` find `#Preview { }`.
 - Names with dots are resolved through the file's imports, so androidx's `Modifier` and another
   library's are different.
+
+## From a call to its function
+
+`Call calls Helper` goes from a call to the function that it's to, in whichever file that is. Everything else can then be
+asked about `Helper`. This finds taps that move the focus, also when a function does it:
+
+```
+Tap named "onTapGesture"
+Tap contains call Call
+Call calls Step
+Focus is property
+Focus annotated "FocusState"
+Step uses Focus
+```
+
+`Call named Step` would be about something else: whether they have the same name. In a view with its own `edit()`, it's
+also true for `model.edit()` and for the `edit()` of another view in the file. Use it when the name is what matters, as
+when looking for overloads.
+
+**When `mop` says which function a call is to, it should be the one that the compiler picks.** When it can't be sure, it says
+nothing. A wrong answer is a bug, and a missing one usually isn't. It goes by:
+
+- **Whose it is:** `edit()` and `self.edit()` are looked for in the type around them, its extensions and what it extends, and
+  `edit()` then outside of it. For `model.edit()`, the type of `model` has to be [clear from the file](#types).
+  `Editor.edit()` is a `static` function, or one in an `object` or companion.
+- **What it takes:** the number of arguments, their labels, defaults, `vararg` or `...`, and lambdas at the end. Between
+  texts, numbers and truth values, types count too, so `show("a")` isn't a call to `show(count: Int)`.
+- **What can be seen:** `private`, and in Kotlin packages and imports, also with `as`. Members go before what's
+  imported. A variable, parameter or local function that's closer goes first. A Kotlin local function counts from where it's
+  declared, and a Swift one in all of its block. What's in a
+  `private extension` is private too.
+
+**When it isn't clear, `Call calls Helper` isn't true for any function.** `mop` doesn't pick the most likely one. That happens when:
+
+- two functions fit, such as overloads that only differ in types like `Stop` and `Route`, also when one of them is inherited, a
+  protocol's function and its default in an extension, `expect` and `actual`, or the same function in two targets
+- the type of what it's called on isn't known, as in `repository.stops().show()`, or several types have its name
+- it's in a Kotlin lambda that may have another `this`, as in `with(model) { edit() }` or `val block: Editor.() -> Unit = { edit() }`.
+  `mop` knows the lambdas of the project's own functions, of common library functions such as `forEach`, `launch` and `Column`, and
+  those for `onClick` and other parameters that start with `on`. In any other, only local functions are clear
+- Kotlin code before it checks the type of what it's called on, as in `if (a is Row) a.edit()`
+- it's in an anonymous object, and something else in the project has a function with that name
+- the type is written with a `typealias`, or both the type and its optional have the function, as with `fun Row?.edit()`
+- it's `super.edit()`, or the parser lost track in the file
+
+So `not` is also true for calls that aren't clear. When a rule reports something because a function *doesn't* do something, name
+the function outside of the `not`. This leaves out calls that aren't clear:
+
+```
+Call calls Helper
+not Helper contains call Log
+```
+
+And this doesn't:
+
+```
+not {
+  Call calls Helper
+  Helper contains call Log
+}
+```
+
+These are the places where `mop` can still differ from the compiler, because it only knows the project's own code:
+
+- When a type extends one from a library, that can have a function with the same name. `mop` doesn't see it, and may go on
+  to one further out.
+- When only one function in the project has the name, a library's overload for other types, such as an extension, isn't
+  considered. Types only count between texts, numbers and truth values.
+- `mop` trusts names of library functions. A function called `forEach` or a parameter called `onClick` whose lambda does have
+  another `this` is taken for the usual one.
+- It's not known which files belong to one module or target, or whether something is `internal`.
+
+Good to know:
+
+- It's the function that's declared, not one that overrides it: for `val shape: Shape`, `shape.draw()` is to the one in `Shape`.
+- `Call calls Helper` is only about functions, parameters and properties. Creating something, as in `Editor()`, isn't a call to one,
+  and neither is `::edit`.
+- What's found through `Helper` is in the file of `Helper`: `Helper contains call Inner`, and then
+  `Inner calls Other` goes on from there. Something that's named on its own, like `Focus` above, is in the file that's being checked.
+- The order of lines doesn't matter, but in `not { Call calls Helper }`, a `Helper` that's only named outside of the `not` is
+  one in the file that's being checked.
+- Between two files, only `calls`, `uses`, `named` and `written` can be true. `Helper uses Focus` then also asks whether both
+  belong to the same type.
+- `warning at Helper` reports it in its own file, once, however many calls there are.
+
+### A function or a matcher after `calls`
+
+`Call calls Helper` and `Call calls team.matcher` look alike, but they don't work the same yet:
+
+| | `Call calls Helper` | `Call calls team.matcher` |
+|---|---|---|
+| Finds the function by | what's declared: types, arguments, visibility | name, package and imports |
+| `model.edit()` | is to the `edit` of the type of `model` | fits when any member or extension called `edit` fits the matcher |
+| When it isn't clear | isn't true | can still be true |
+| Gives you | the function, for more conditions | only whether it fits |
+| Can follow itself | no, each step is written out | yes, a matcher can name itself after `calls`, however deep that goes |
+
+So this can find fewer calls than `Call calls team.matcher`, and is the exact way to ask it:
+
+```
+Call calls Helper
+team.matcher(Helper)
+```
+
+### One file or the whole project
+
+| Condition | What it knows |
+|---|---|
+| `Call calls Helper` | the whole project, by what's declared. Nothing when it isn't clear |
+| `Call calls Slot`, for a parameter or property | the file |
+| `Call calls "launch"` | the name, through the file's imports |
+| `Call calls team.matcher` | the whole project, by name, package and import. For `value.edit()` it's true when any member or extension called `edit` fits the matcher |
+| `Fun used-in team.matcher`, `used-outside` | the whole project, only by name |
+| `State is passed` | the whole project, by the names of the type and the property |
+| `Fun uses Param`, `file uses Param` | the file, by name, and what hides that name. Between two files, also the type |
+| `First named Second`, `written` | only the text |
+| `typed`, `returns`, `inferred` | the file |
+| `has`, `contains`, `encloses` and all others | the file that the thing is in |
+
+Conditions that know the whole project read all of it, even when you check one folder. For calls to functions, that only
+happens when a rule that's turned on asks. It's faster and takes less memory when a rule also says something about the call or the
+name of the function, such as `Helper named "edit"`.
 
 ## What isn't there
 
@@ -473,6 +602,9 @@ Any matcher whose first parameter is code can be used like a verb: `Button team.
 `team.launches-in(Button, "onClick")`. Many of mop's own words are made this way, such as `typed`, `annotated` and
 `returns`, and `mop show typed` prints how. Names without a dot belong to mop, so that new words never clash with yours.
 
+Names from the code go in quotes there too. Without quotes, a matcher only takes mop's own words: a kind, as in
+`Call takes call Work`, or `function-type` and `tuple` when it passes them on to `typed`, `returns`, `inferred` or `named`.
+
 ### Private matchers
 
 A long condition is easier to read when its parts have names. When only one file needs such a part, make it private.
@@ -520,6 +652,33 @@ matcher team.outside-callbacks(Outer, Call) {
 - A matcher can have one `when` block per language, like expect/actual. `ui.element` in
   `mop-rules/matchers/ui.mop` is a composable in Kotlin and a `View` struct in Swift, and rules that use it
   cover both.
+
+## Messages
+
+A name in braces shows the name of what was found, and with `written` its code:
+
+```
+Call calls "delay"
+Call has argument Time
+warning at Time "`{Call}({Time written})` doesn't say which unit it is"
+```
+
+| `Found` is | `{Found}` | `{Found written}` |
+|---|---|---|
+| the argument in `delay(5000)` | `5000` | `5000` |
+| the argument in `delay(timeMillis = 5000)` | `timeMillis` | `5000` |
+| the type in `names: List<String>?` | `List` | `List<String>?` |
+| the operation `names == null` | `==` | `names == null` |
+
+- What has no name, such as a comment, a condition or an argument without a label, always shows its code.
+- `written` is the same as in conditions. For a call or declaration that's only its name: `scope.launch` for
+  `scope.launch { }`.
+- Code is put on one line, and cut after 60 characters. Any space or line break in it becomes a single space, also inside
+  quotes: `"a   b"` is shown as `"a b"`.
+- Messages can end up in CI logs and in front of coding agents. A rule about passwords or keys in code shouldn't show
+  them: leave out `{Value written}`, and `{Value}` when it can be something without a name.
+- Other braces stay as they are, as in `= remember { ... }`. So does a name that the rule doesn't have, or one that
+  isn't always found.
 
 ## What a rule needs
 

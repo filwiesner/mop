@@ -79,6 +79,7 @@ rule shop.no-run-blocking {
 | how it's written in the code. `5000`, `5_000` and `5.seconds` are all different | `Size written "0"`, `Time written /^5_?000$/` |
 | what its whole value is | `Arg evaluates-to Call` |
 | a call to something | `Call calls "launch"`, which also finds `scope.launch { }` |
+| the project's own function that a call is to, in any file | `Call calls Helper`, and then `Helper contains call Inner` |
 | a part of it | `Fun has parameter Param`, `Call has argument Arg`, `Arg has lambda Block` |
 | that a function has code, unlike an `abstract` one | `Fun has body Body` |
 | that a property is computed, or what it does when it changes | `Prop has accessor Getter`, `Getter named "get"`. In Kotlin also `not Getter uses "field"`, because with that it stores a value |
@@ -121,10 +122,19 @@ types are wrong, not which are right. `mop facts FILE | grep inferred` shows wha
 
 **`named` or `written`.** `scope.launch { }` is `named "launch"`. It's `written "scope.launch"`.
 
+**`calls` or `named`.** `Call calls Helper` finds the function that's really called, by its type, arguments and imports.
+`Call named Helper` only compares names, so `model.edit()` fits every `edit()`. Use that for overloads and other questions
+about names.
+
+**`not` with calls that aren't clear.** When more than one function fits, or the type before the dot isn't known,
+`Call calls Helper` is true for none. So `not { Call calls Helper … }` is true then. To report what a function doesn't do, put
+`Call calls Helper` outside of the `not`.
+
 **Only `call`s are calls.** A name without `()` is a `reference`.
 
-**Regexes match anywhere**, unless they have `^` and `$`. For types, annotations and `calls`, they only see the last part
-of a name such as `FocusState.Binding`, unless they have a `\.`: `/^FocusState\.Binding$/`.
+**Regexes match anywhere**, unless they have `^` and `$`. For types, annotations and `calls`, a match has to reach
+the last part of a name with dots: `/^FocusState/` doesn't find `FocusState.Binding`, but `/^FocusState\.Binding$/` does.
+Don't end one with `.*`, because `calls /^hide.*/` also finds `hideButton.tap()`.
 
 **Nothing found?** Remove conditions until something is, and compare `mop facts FILE` with what you wrote.
 
@@ -148,7 +158,9 @@ matcher shop.view-model(Type) {
 
 - Use it in a rule as `shop.view-model(Model)`. A matcher can also take more than one name.
 - A `private` one has no dot and only works in its file. Others work in every file, without importing them.
-- `Call calls shop.some-matcher` is true when it calls something in the project that the matcher finds, in any file.
+- `Call calls shop.some-matcher` is true when it calls something in the project that the matcher finds, in any file. It
+  goes by name and imports, and follows calls however many functions down. `Call calls Helper` is exact, and goes one down. With
+  `shop.some-matcher(Helper)` after it, it asks the same exactly.
 
 ## Not a rule
 

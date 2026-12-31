@@ -1,0 +1,51 @@
+namespace mop
+
+// Matches hold numbers. Most are of things in the file that's being checked, and calls can lead to things in others. Only
+// this file knows how one number says both.
+
+/// Something in one of the project's files. For a match it's as small as the number of an entity.
+@derive(Copy, Eq)
+pub struct Ref {
+    /// Which file, counted from 1 and `PER_FILE` apart, plus the entity in it.
+    packed: u64
+}
+
+/// Files have fewer entities than this, and what's below it is in the file that's being checked.
+const PER_FILE: u64 = 4294967296
+
+pub fn Ref.new(file: u64, entity: u64) -> Ref {
+    Ref { packed: (file + 1) * PER_FILE + entity }
+}
+
+/// The number for a match.
+pub fn Ref.number(r: Ref) -> u64 {
+    r.packed
+}
+
+/// The number of the file.
+pub fn Ref.file(r: Ref) -> u64 {
+    r.packed / PER_FILE - 1
+}
+
+pub fn Ref.entity(r: Ref) -> u64 {
+    r.packed % PER_FILE
+}
+
+/// What a number in a match is, when that's in another file than the one that's being checked.
+pub fn elsewhere(v: u64) -> Option<Ref> {
+    if is_elsewhere(v) { .Some(Ref { packed: v }) } else { .None }
+}
+
+pub fn is_elsewhere(v: u64) -> bool {
+    v >= PER_FILE && v != NONE
+}
+
+/// The file with what a match has, and its entity there. `f` is the one that's being checked.
+pub fn Program.at(p: Program, f: SourceFile, v: u64) -> (view SourceFile, u64) {
+    if elsewhere(v) is .Some(r) { (p.files[p.place_of(r.file())], r.entity()) } else { (f, v) }
+}
+
+/// Where a file is in `files`, or `NONE` when it wasn't kept.
+pub fn Program.place_of(p: Program, file: u64) -> u64 {
+    p.held.lookup(file) ?? NONE
+}

@@ -440,6 +440,38 @@ test "Kotlin that rules report" {
     }
 }
 
+test "a focus binding leaves unrelated taps in this view and other views reportable" {
+    provide { std.sys.Host } {
+        let p = compile("mop-rules", [])?
+        let f = read_code(.Swift, "", """
+            struct Editor: View {
+                @FocusState.Binding var isEditing: Bool
+
+                var body: some View {
+                    Text("Edit").onTapGesture { isEditing = true }
+                    Text("Save").onTapGesture { store.save() }
+                }
+
+                private func save() {
+                    isEditing = false
+                }
+            }
+
+            struct Row: View {
+                var body: some View {
+                    Text("Open").onTapGesture { open() }
+                }
+            }
+            """, true)
+        p.learn([f.clone()])
+        let taps = p.run(p.find("swiftui.button-for-taps") ?? NONE, f)
+        let lines = [line_of(f.src, f.entities[tap.entity].at()).trim() for tap in taps]
+        assert lines.len() == 2
+        assert lines.contains("Text(\"Save\").onTapGesture { store.save() }")
+        assert lines.contains("Text(\"Open\").onTapGesture { open() }")
+    }
+}
+
 test "Swift that rules leave alone" {
     provide { std.sys.Host } {
         let p = compile("mop-rules", [])?
@@ -572,6 +604,24 @@ test "Swift that rules leave alone" {
 
                 var body: some View {
                     Text(note).onTapGesture { focus = .note }
+                }
+            }
+            """)
+            ("swiftui.button-for-taps", """
+            struct StopRow: View {
+                @FocusState.Binding var isEditing: Bool
+
+                var body: some View {
+                    Text(note).onTapGesture { isEditing = true }
+                }
+            }
+            """)
+            ("swiftui.button-for-taps", """
+            struct StopRow: View {
+                @FocusState private var isEditing: Bool
+
+                var body: some View {
+                    Text(note).onTapGesture { move($$isEditing) }
                 }
             }
             """)
