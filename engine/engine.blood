@@ -310,14 +310,14 @@ priv fn fill_uses(mut conditions: Vec<Condition>, all: Vec<Definition>, mut know
             .Use { matcher, args, texts, gives_text, line } => {
                 let k = known.lookup(matcher) ?? NONE
                 if k < all.len() && all[k].report is .None && !all[k].is_copy && all[k].takes_text != gives_text {
-                    fail BadDefinition { name: d.name.clone(), problem: Problem { line, why: "`${plain(matcher)}` is used like this: ${all[k].usage}. What starts with a small letter there goes in quotes, or is a /regex/" } }
+                    fail BadDefinition { name: d.name.clone(), problem: Problem { line, why: "`${plain(matcher)}` is used like this: ${all[k].usage}. What starts with a small letter there is \"text\", a /regex/ or one of mop's own words" } }
                 }
                 if texts.is_empty() || k == NONE {
                     .Use { matcher, args, texts, gives_text, line }
                 } else {
                     let name = matcher.clone()
                     for t in texts {
-                        name.push(if t.is_regex { " /${t.text}/" } else { " \"${t.text}\"" })
+                        name.push(if t.is_word { " ${t.text}" } else if t.is_regex { " /${t.text}/" } else { " \"${t.text}\"" })
                     }
                     if all.len() + added.len() > MOST_COPIES {
                         fail BadDefinition { name: d.name.clone(), problem: Problem { line, why: "matchers are used with too many different texts" } }
@@ -335,7 +335,7 @@ priv fn fill_uses(mut conditions: Vec<Condition>, all: Vec<Definition>, mut know
                         known.insert(name.clone(), all.len() + added.len())
                         added.push(copy)
                     }
-                    .Use { matcher: name, args, texts: [], gives_text, line }
+                    .Use { matcher: name, args, texts, gives_text, line }
                 }
             }
         }
@@ -348,15 +348,9 @@ priv fn fill_texts(mut conditions: Vec<Condition>, texts: Vec<Given>, d: Definit
             .Test(a) => {
                 let next = a.clone()
                 if next.hole != NONE {
-                    next.text = texts[next.hole].text.clone()
-                    next.term = term(next.text)
-                    next.is_regex = texts[next.hole].is_regex
-                    next.hole = NONE
-                    if next.verb is .Has | .Contains | .Encloses {
-                        let why = if is_listed(KINDS, next.text) { wrong_relation(next) } else { "`${next.text}` isn't a kind; `mop verbs` lists them" }
-                        if !why.is_empty() {
-                            fail BadDefinition { name: d.name.clone(), problem: Problem { line, why } }
-                        }
+                    let why = next.fill(texts[next.hole])
+                    if !why.is_empty() {
+                        fail BadDefinition { name: d.name.clone(), problem: Problem { line, why } }
                     }
                 }
                 .Test(next)
@@ -1161,7 +1155,7 @@ priv fn Program.check_uses(p: Program, d: Definition, lang: Option<Lang>, condit
                     }
                 }
             }
-            .Use { matcher, args, line, .. } => {
+            .Use { matcher, args, texts, line, .. } => {
                 let why = match p.find(matcher) {
                     .None => p.unknown(matcher, true)
                     .Some(i) => {
@@ -1173,6 +1167,11 @@ priv fn Program.check_uses(p: Program, d: Definition, lang: Option<Lang>, condit
                         } else {
                             missing_language(used, lang)
                         }
+                    }
+                }
+                for t in texts {
+                    if t.is_word && why.is_empty() && lang is .Some(l) {
+                        why = wrong_language(t.text, l)
                     }
                 }
                 if !why.is_empty() {
@@ -1869,7 +1868,11 @@ priv fn Program.holds(p: Program, a: Atom, f: SourceFile, s: u64) -> bool {
         .UsedIn => p.is_used(a, f, s)
         .UsedOutside => p.is_used(a, f, s)
         .Uses => p.uses_name(a, f, s, e.next())
-        .Inferred => p.is_named(a, f, f.inferred_type(s))
+        .Inferred => {
+            let type = f.inferred_type(s)
+            // Mop's own words and names never match each other.
+            if type.starts_with("<") { a.term != NONE && type == "<${a.text}>" } else { a.term == NONE && p.is_named(a, f, type) }
+        }
         .Lines => a.allows(f.lines(s, a.enough()))
         .LineLength => a.allows(f.line_length(s, a.enough()))
         _ => false

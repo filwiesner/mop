@@ -827,6 +827,8 @@ test "types in Kotlin" {
     assert kotlin_types("val a: B<in C, *>?") == "type B<in C, *>? (nullable); type-argument in C (in); type-argument *"
     assert kotlin_types("fun a(b: suspend C?.(D) -> E) { }") == "type suspend C?.(D) -> E (function-type suspend); receiver C? (nullable); input D; result E"
     assert kotlin_types("fun <reified A : B> C<D>?.e() where A : F { }") == "type-parameter reified A : B (reified); type B; type F; receiver C<D>? (nullable); type-argument D"
+    assert kotlin_types("class A : suspend () -> B") == "supertype suspend () -> B (function-type suspend); result B"
+    assert kotlin_types("fun a(b: (() -> (C) -> D)?) { }") == "type (() -> (C) -> D)? (function-type nullable); result (C) -> D (function-type); input C; result D"
     assert kotlin_types("class A<out B>(c: (D)?) : E<B>()") == "type (D)? (nullable); type-parameter out B (out); supertype E<B>; type-argument B"
     assert kotlin_types("val a = b<C<D>>() as E<F>") == "type-argument C<D>; type-argument D; type E<F>; type-argument F"
 }
@@ -837,6 +839,8 @@ test "types in Swift" {
         ("func a(b: @escaping (inout C) async -> ()) { }", "type (inout C) async -> () (function-type async); input C (inout); result ()"),
         ("func a<B: C>() -> some D where B: E { }", "type-parameter B: C; type C; type E; result some D (some)"),
         ("let a: (B, c: C)?", "type (B, c: C)? (tuple nullable); type-argument B; type-argument C"),
+        ("let a: ((B) -> C)!", "type ((B) -> C)! (function-type forced); input B; result C"),
+        ("let a: (() -> B) & C", "type (() -> B) & C"),
         ("struct A: B<C> { let d: (any E)? }", "type (any E)? (nullable any); supertype B<C>; type-argument C"),
         ("protocol A: B & C<D>, E { }", "supertype B; supertype C<D>; type-argument D; supertype E"),
         ("class A: (B & C) & D { }", "supertype B; supertype C; supertype D"),

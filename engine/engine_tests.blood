@@ -637,9 +637,79 @@ test "function types and tuples have no name" {
     let code = "fun a(b: () -> Unit, c: function, d: (() -> Unit)?) { }\nfun e(): () -> Unit = f"
     assert reported("Found has type Type\nType is function-type", code)? == "b d"
     assert reported("Found has result Made\nMade is function-type", code)? == "e"
-    assert reported("Found typed \"function\"", code)? == "c"
+    assert reported("Found typed function-type", code)? == "b d"
+    assert reported("Found is parameter\nnot Found typed function-type", code)? == "c"
+    assert reported("Found is parameter\nany {\nFound typed function-type\nFound named \"c\"\n}", code)? == "b c d"
+    assert reported("Found typed /^function$$/", code)? == "c"
+    assert reported("Found typed /./", code)? == "c"
     assert found_in_swift("Found has type Type\nType is tuple", "let a: (B, C); let b: tuple; let c: (B); let d: ()")? == "a"
+    assert found_in_swift("Found typed tuple", "let a: (b: B, C)?; let b: tuple; let c: (B); let d: (); let e: [(B, C)]")? == "a"
+    assert found_in_swift("Found typed function-type", "func a(b: @escaping (B) async -> C, c: ((B) -> C)?, d: ((B) -> C)!, e: (B, C)) { }")? == "b c d"
+}
+
+test "function types and tuples are worked out" {
+    let code = "fun five(): () -> Unit = { }\nfun six() = five()\nval b: (() -> Unit)? = null\nval a = b\nval c = d as (Int) -> Unit\nval g = { }\nfun h(): function = i"
+    assert reported("Found returns function-type", code)? == "five six"
+    assert reported("Found typed function-type", code)? == "b as a c"
+    assert reported("Found inferred function-type", code)? == "six a c"
+    // Neither a name nor a regex finds them.
+    assert reported("Found inferred /./", code)? == ""
+    assert reported("Found returns function-type\nFound is property", "val a: () -> () -> Unit = b")? == "a"
+    let swift = "let a: (B, C) = d; let e = a; func f() -> (B, C) { g }; func h() -> (B) -> C { i }; let j = f(); let k = h()"
+    assert found_in_swift("Found typed tuple", swift)? == "a e j"
+    assert found_in_swift("Found returns tuple", swift)? == "f"
+    assert found_in_swift("Found inferred function-type", swift)? == "k"
+}
+
+test "only words for types without a name go without quotes" {
+    for verb in ["typed", "returns", "inferred"] {
+        assert refused_when("when { Found $verb function-type }") == ""
+        assert refused_when("when { not Found $verb nullable }").contains("a name goes in quotes: `\"nullable\"`")
+        assert refused_when("when { Found $verb \"function\" }").contains("goes without quotes: `Param typed function-type`")
+        assert refused_when("when { not Found $verb \"function-type\" }").contains("goes without quotes")
+        assert refused_when("when { any {\nFound $verb \"tuple\"\nFound $verb \"List\" } }").contains("goes without quotes: `Param typed tuple`")
+        assert refused_when("when { Found $verb /^function$$/ }") == ""
+        assert refused_when("when { Found $verb tuple }") == ""
+        assert refused_when("when kotlin { not Found $verb tuple }") == "nothing is `tuple` in Kotlin"
+    }
     assert refused_when("when kotlin { Found is tuple }") == "nothing is `tuple` in Kotlin"
+    assert refused_when("when kotlin { Found takes switch Any }") == "nothing is `switch` in Kotlin; use `when`"
+    assert refused_when("when { Found annotated composable }").contains("a name goes in quotes")
+}
+
+/// Why a rule with these conditions is refused, when `team.t` passes what it's given on to `typed`, or nothing.
+priv fn passed_on(conditions: str) -> str {
+    try {
+        let p = Program.link(parse_definitions("matcher team.t(Thing, name) {\nreason \"r\"\nwhen { Thing typed name }\n}\nmatcher team.n(Thing, name) {\nreason \"r\"\nwhen {\nThing has type Type\nType named name\n}\n}\nmatcher team.u(Found) {\nreason \"r\"\nwhen kotlin { $conditions }\n}")?)?
+        p.check_sense()?
+        let f = read_code(.Kotlin, "a.kt", "fun a(b: () -> Unit, c: List<Int>) { }", true)
+        std.text.join([f.entities[m[0]].name.clone() for m in p.solve_definition(p.definitions[2], f, [NONE for _ in p.definitions[2].variables], mut Answers.new())], " ")
+    } catch {
+        BadDefinition { problem, .. } => problem.why.clone()
+        Problem { why, .. } => why.clone()
+        Stop { why } => why.clone()
+    }
+}
+
+test "a matcher passes words and names on" {
+    for name in ["team.t", "team.n"] {
+        assert passed_on("Found $name function-type") == "b"
+        assert passed_on("Found $name \"List\"") == "c"
+        assert passed_on("Found $name /^L/") == "c"
+        assert passed_on("Found $name lambda").contains("a name goes in quotes")
+        assert passed_on("Found $name tuple") == "nothing is `tuple` in Kotlin"
+        assert passed_on("Found $name \"function\"").contains("goes without quotes")
+    }
+}
+
+test "a type isn't named function, but a function can be" {
+    for conditions in ["Param has type Type\nType named \"function\"", "Type named \"function\"\nParam has type Type", "Param has type Type\nnot Type named \"tuple\"", "Param is parameter\nnot {\nParam has type Type\nany {\nType named \"function\"\nType named \"a\"\n}\n}", "Fun has result Type\nany {\nFun named \"a\"\nType named \"function\"\n}"] {
+        assert passed_on("Found is function\n$conditions").contains("Type is ")
+    }
+    assert passed_on("Found is function\nFound named \"function\"") == ""
+    assert passed_on("Found named \"function\"") == ""
+    assert passed_on("Found has type Type\nType named /^function$$/") == ""
+    assert passed_on("Found has annotation Note\nNote named \"function\"") == ""
 }
 
 test "accessors can be asked about" {
