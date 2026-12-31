@@ -515,7 +515,10 @@ priv struct Hit {
     code: str
     /// The line of the last thing in what was reported.
     last_line: u64
+    /// What it's called in an ignore. Empty when nothing asks, because it takes longer to work out than all the rest.
     anchor: str
+    /// Its number in its file.
+    entity: u64
     ignored: bool
     /// It's about who uses this, so a change somewhere else can be what caused it.
     is_about_uses: bool
@@ -641,7 +644,7 @@ priv struct Read {
 }
 
 /// Reads a file and runs the rules on it that need no others. Few files have to be kept after that.
-priv fn read_source(p: Program, root: str, full: str, rules: Vec<u64>) -> Read needs { std.sys.Fs } {
+priv fn read_source(p: Program, root: str, full: str, rules: Vec<u64>, anchored: Set<u64>) -> Read needs { std.sys.Fs } {
     let out = Read { path: std.path.relative(root, full) }
     let .Some(lang) = Lang.from_path(full) else { return out }
     let f = try { read_code(lang, out.path, read_file(full)?, false) } catch {
@@ -654,7 +657,7 @@ priv fn read_source(p: Program, root: str, full: str, rules: Vec<u64>) -> Read n
     out.lang = .Some(lang)
     out.error_line = if f.error_at is .Some(at) { position(f.src, at).0 } else { 0 }
     out.error = "the parser lost track here"
-    out.hits = hits_in(p, [r for r in rules if !p.takes_others(r)], f, mut answers)
+    out.hits = hits_in(p, [r for r in rules if !p.takes_others(r)], anchored, f, mut answers)
     if answers.is_partial && out.error_line == 0 {
         out.error_line = 1
         out.error = TOO_MANY
@@ -666,8 +669,8 @@ priv fn read_source(p: Program, root: str, full: str, rules: Vec<u64>) -> Read n
     out
 }
 
-/// What these rules find in one file.
-priv fn hits_in(p: Program, rules: Vec<u64>, f: SourceFile, mut answers: Answers) -> Vec<Hit> {
+/// What these rules find in one file. Those in `anchored` need anchors for it.
+priv fn hits_in(p: Program, rules: Vec<u64>, anchored: Set<u64>, f: SourceFile, mut answers: Answers) -> Vec<Hit> {
     let out: Vec<Hit> = []
     // Findings mostly come in the order of the file.
     let cursor = Cursor {}
@@ -676,15 +679,24 @@ priv fn hits_in(p: Program, rules: Vec<u64>, f: SourceFile, mut answers: Answers
         if d.report is .None {
             continue
         }
-        for found in p.run_sharing(i, f, mut answers) {
-            out.push(if found.other == NONE { hit_at(p, i, f, found, mut cursor) } else { hit_at(p, i, p.files[found.other], found, mut Cursor {}) })
+        let all = p.run_sharing(i, f, mut answers)
+        if all.is_empty() {
+            continue
+        }
+        let (has_anchor, is_about_uses) = (anchored.contains(i), p.is_about_uses(i))
+        for found in all {
+            out.push(if found.other == NONE {
+                hit_at(p, i, f, found, has_anchor, is_about_uses, mut cursor)
+            } else {
+                hit_at(p, i, p.files[found.other], found, has_anchor, is_about_uses, mut Cursor {})
+            })
         }
     }
     out
 }
 
 /// Something that rule `i` found, in the file it's in.
-priv fn hit_at(p: Program, i: u64, f: SourceFile, found: Finding, mut cursor: Cursor) -> Hit {
+priv fn hit_at(p: Program, i: u64, f: SourceFile, found: Finding, has_anchor: bool, is_about_uses: bool, mut cursor: Cursor) -> Hit {
     let d = p.definitions[i]
     let (line, column) = cursor.go_to(f.src, f.entities[found.entity].at())
     let last = f.entities[found.entity].next() - 1
@@ -706,9 +718,10 @@ priv fn hit_at(p: Program, i: u64, f: SourceFile, found: Finding, mut cursor: Cu
         column
         code: line_of(f.src, f.entities[found.entity].at())
         last_line
-        anchor: f.anchor(found.entity)
+        anchor: if has_anchor { f.anchor(found.entity) } else { "" }
+        entity: found.entity
         ignored: false
-        is_about_uses: p.is_about_uses(i)
+        is_about_uses
     }
 }
 
@@ -717,6 +730,12 @@ priv struct Tried<T> {
     result: T
     wanted: Vec<u64>
     targets: Map<u64, Resolution>
+}
+
+priv fn tried_with<T>(move result: T, move answers: Answers) -> Tried<T> {
+    // What the calls are to is only for another try, and it's a lot for every file of a project.
+    let targets = if answers.wanted.is_empty() { Map.new() } else { answers.targets }
+    Tried { result, wanted: answers.wanted, targets }
 }
 
 /// Takes the results for the files in `left`, and says which ones have to be worked out again. Calls can lead to files that
@@ -750,7 +769,8 @@ priv fn read_again(root: str, path: str) -> Option<SourceFile> needs { std.sys.F
     try { .Some(read_code(lang, path, read_file(std.path.join(root, path))?, false)) } catch { _ => .None }
 }
 
-priv fn scan(move p: Program, place: Place) -> Scan needs { std.sys.Fs, std.tasks.Tasks } fails { Stop, std.sys.IoError, std.Malformed } {
+/// Everything that the rules find. With `is_saved`, it's for `.mop/ignore`, which needs anchors.
+priv fn scan(move p: Program, place: Place, is_saved: bool) -> Scan needs { std.sys.Fs, std.tasks.Tasks } fails { Stop, std.sys.IoError, std.Malformed } {
     let ignores = read_ignores(place.root)?
     let config = project_config(place.root)?
     let useless = config.useless(p)
@@ -768,6 +788,12 @@ priv fn scan(move p: Program, place: Place) -> Scan needs { std.sys.Fs, std.task
     let running = kotlin.rules.clone()
     running.append_move(swift.rules.clone())
     p.run_only(running)
+    let anchored: Set<u64> = Set.new()
+    for r in running {
+        if is_saved || ignores.any({ i => i.rule == p.definitions[r].name }) {
+            let _ = anchored.insert(r)
+        }
+    }
     let wanted = source_paths(place)
     // Calls can lead to files that weren't asked about. Those aren't reported on.
     let is_followed = p.needs_project() && place.path != place.root
@@ -792,7 +818,7 @@ priv fn scan(move p: Program, place: Place) -> Scan needs { std.sys.Fs, std.task
     let from_afar = [r for r in running if p.reports_elsewhere(r)]
     // Which rules run on each file that's read.
     let rules = [if !asked.contains(f) { from_afar.clone() } else if Lang.from_path(f) == .Some(.Kotlin) { kotlin.rules.clone() } else { swift.rules.clone() } for f in paths]
-    let all = std.tasks.for_n_bounded(paths.len(), FILES_AT_ONCE, { i => read_source(p, place.root, paths[i], rules[i]) })
+    let all = std.tasks.for_n_bounded(paths.len(), FILES_AT_ONCE, { i => read_source(p, place.root, paths[i], rules[i], anchored) })
     let read: Set<str> = Set.new()
     let found: Vec<Vec<Hit>> = []
     let glances: Vec<Glance> = Vec.with_capacity(paths.len())
@@ -840,7 +866,7 @@ priv fn scan(move p: Program, place: Place) -> Scan needs { std.sys.Fs, std.task
             let tried = std.tasks.for_n_bounded(left.len(), FILES_AT_ONCE, { i =>
                 let answers = Answers.new()
                 let result = p.finds_in(matchers, p.files[left[i]], mut answers)
-                Tried { result, wanted: answers.wanted, targets: answers.targets }
+                tried_with(result, answers)
             })
             left = settle(mut p, place.root, left, move tried, mut finds)
         }
@@ -868,13 +894,13 @@ priv fn scan(move p: Program, place: Place) -> Scan needs { std.sys.Fs, std.task
     while !left.is_empty() {
         let tried = std.tasks.for_n_bounded(left.len(), FILES_AT_ONCE, { i =>
             let answers = Answers.new()
-            let hits = hits_in(p, [r for r in rules[places[left[i]]] if p.takes_others(r) && p.can_tell(r)], p.files[left[i]], mut answers)
-            Tried { result: (hits, answers.is_partial), wanted: answers.wanted, targets: answers.targets }
+            let hits = hits_in(p, [r for r in rules[places[left[i]]] if p.takes_others(r) && p.can_tell(r)], anchored, p.files[left[i]], mut answers)
+            tried_with((hits, answers.is_partial), answers)
         })
         left = settle(mut p, place.root, left, move tried, mut others)
     }
     // Calls from several files can lead to the same function.
-    let seen: Set<(u64, u64, str)> = Set.new()
+    let seen: Set<(u64, u64, u64)> = Set.new()
     let at: u64 = 0
     for one in move others {
         let (hits, is_partial) = one ?? ([], false)
@@ -883,8 +909,10 @@ priv fn scan(move p: Program, place: Place) -> Scan needs { std.sys.Fs, std.task
             out.partial.push(Partial { place: "$path:1", why: TOO_MANY })
         }
         for h in move hits {
-            let home = if h.path == path { places[at] } else { place_of_path.lookup(h.path) ?? NONE }
-            if home != NONE && (!p.asks_for_calls || (asked.contains(paths[home]) && seen.insert((h.order, home, "${h.line}:${h.column} ${h.anchor}")))) {
+            // Only these rules run on files that weren't asked about, or can find the same from several.
+            let is_afar = p.reports_elsewhere(h.order)
+            let home = if !is_afar || h.path == path { places[at] } else { place_of_path.lookup(h.path) ?? NONE }
+            if !is_afar || (home != NONE && asked.contains(paths[home]) && seen.insert((h.order, home, h.entity))) {
                 found[home].push(move h)
             }
         }
@@ -945,7 +973,7 @@ priv fn find(a: Args) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.
     if text.trim().is_empty() {
         fail Stop { why: "this needs conditions after the path or as input, such as 'Call calls \"runBlocking\"'; `mop verbs` lists them" }
     }
-    let s = scan(search_program(a.matchers(place)?, text, a.options.lookup("--show") ?? "")?, place)?
+    let s = scan(search_program(a.matchers(place)?, text, a.options.lookup("--show") ?? "")?, place, false)?
     let searched = a.only_changed(mut s)?
     if a.has("--json") {
         let out = std.bytes.Bytes.new()
@@ -964,9 +992,12 @@ priv fn find(a: Args) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.
         say(out.to_str()?)?
         return 0
     }
+    // A search can find a hundred thousand things, and each `say` is a write.
+    let lines = ""
     for h in s.hits {
-        say("${single_line(h.path)}:${h.line}:${h.column}: ${h.code}\n")?
+        lines.push("${single_line(h.path)}:${h.line}:${h.column}: ${h.code}\n")
     }
+    say(lines)?
     // Not among the results, so that those can be counted or passed on.
     let missed = if s.partial.is_empty() { "" } else { "; ${s.partial.len()} couldn't be searched completely, such as ${s.partial[0].place}" }
     warn("${s.hits.len()} found in $searched$missed")
@@ -992,7 +1023,7 @@ priv fn Args.matchers(a: Args, place: Place) -> Vec<Definition> needs { std.sys.
 
 priv fn check(a: Args) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Process, std.tasks.Tasks } fails { Stop, std.sys.IoError, std.Malformed } {
     let place = a.locate_all(a.words[1..])?
-    let s = scan(a.rules(place)?, place)?
+    let s = scan(a.rules(place)?, place, false)?
     let checked = a.only_changed(mut s)?
     if a.has("--rules") {
         // What's for the project's other rules looks unneeded then.
@@ -1058,8 +1089,8 @@ priv fn compare(a: Args) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, s
         let (now, shared) = a.library(here, false)?
         (put_together(here.root, config.sources, shared, version)?, now)
     }
-    let before = scan(old, place)?.hits
-    let after = scan(new, place)?.hits
+    let before = scan(old, place, false)?.hits
+    let after = scan(new, place, false)?.hits
     let gone = missing_from(after, before)
     let added = missing_from(before, after)
     for h in gone {
@@ -1160,7 +1191,7 @@ priv fn sign(reason: str, by: str) -> str needs { std.sys.Clock } {
 priv fn baseline(a: Args) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Process, std.tasks.Tasks } fails { Stop, std.sys.IoError, std.Malformed } {
     let reason = sign("Already there", a.need("--by")?)
     let place = a.locate_all(a.words[1..])?
-    let s = scan(a.rules(place)?, place)?
+    let s = scan(a.rules(place)?, place, true)?
     s.hits.retain({ h => !h.ignored })
     save_hits(s, reason)?
     0
@@ -1188,7 +1219,7 @@ priv fn ignore(a: Args) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, st
         fail Stop { why: "`$rule` is a matcher; only rules report anything to ignore" }
     }
     if line > 0 && !a.has("--project") {
-        let s = scan(p, place)?
+        let s = scan(p, place, true)?
         s.hits.retain({ h => h.rule == rule && h.line == line && (column == 0 || h.column == column) && !h.ignored })
         if s.hits.is_empty() {
             fail Stop { why: "$rule reports nothing at $path:$line" }
