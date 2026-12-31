@@ -45,11 +45,11 @@ public class Calls extends CompilerPluginRegistrar {
       }
       @Override public kotlin.Unit visitCall(IrCall call, Object data) {
         // A call starts at the name. Operators and properties are calls here as well.
-        var name = Pattern.compile("`?(\\w+)`?\\s*(<[^()]*>)?\\s*[({]").matcher(src);
+        var name = Pattern.compile("(`[^`]+`|\\w+)\\s*(<[^()]*>)?\\s*[({]", Pattern.UNICODE_CHARACTER_CLASS).matcher(src);
         var origin = call.getOrigin();
         if (call.getStartOffset() >= 0 && (origin == null || origin == IrStatementOrigin.Companion.getINVOKE())
             && name.region(call.getStartOffset(), src.length()).lookingAt()) {
-          System.out.println(new File(entry.getName()).getName() + "\t" + place(entry, call.getStartOffset()) + "\t" + name.group(1) + "\t" + target(call));
+          System.out.println(new File(entry.getName()).getName() + "\t" + place(entry, call.getStartOffset()) + "\t" + name.group(1).replace("`", "") + "\t" + target(call));
         }
         return visitElement(call, data);
       }
@@ -59,19 +59,21 @@ public class Calls extends CompilerPluginRegistrar {
   /** Where the function is declared, or `outside` when that's in a library. */
   static String target(IrCall call) {
     IrSimpleFunction f = call.getSymbol().getOwner();
-    // What a class has from the ones it extends is repeated in it.
-    while (f.isFakeOverride()) f = f.getOverriddenSymbols().get(0).getOwner();
+    // What a class has from the ones it extends, or from what's after `by`, is repeated in it.
+    while (f.isFakeOverride() || f.getOrigin() == IrDeclarationOrigin.Companion.getDELEGATED_MEMBER()) f = f.getOverriddenSymbols().get(0).getOwner();
     IrDeclarationParent p = f.getParent();
     while (p instanceof IrDeclaration d) p = d.getParent();
     if (!(p instanceof IrFile file) || f.getStartOffset() < 0) return "outside";
     var src = read(file.getFileEntry());
-    var name = Pattern.compile("\\bfun\\b[^\\n]*?\\b(" + Pattern.quote(f.getName().asString()) + ")\\s*\\(").matcher(src);
+    var name = Pattern.compile("\\bfun\\b[^\\n]*?(?<![\\w`])(`?" + Pattern.quote(f.getName().asString()) + "`?)\\s*\\(", Pattern.UNICODE_CHARACTER_CLASS).matcher(src);
     if (!name.find(f.getStartOffset()) || name.end() > f.getEndOffset()) return "outside";
     return new File(file.getFileEntry().getName()).getName() + " " + place(file.getFileEntry(), name.start(1));
   }
 
+  /** The line and column, which counts bytes like mop does. */
   static String place(IrFileEntry f, int offset) {
-    return (f.getLineNumber(offset) + 1) + ":" + (f.getColumnNumber(offset) + 1);
+    var before = read(f).substring(offset - f.getColumnNumber(offset), offset);
+    return (f.getLineNumber(offset) + 1) + ":" + (before.getBytes(java.nio.charset.StandardCharsets.UTF_8).length + 1);
   }
 
   static String read(IrFileEntry f) {

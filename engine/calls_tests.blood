@@ -532,3 +532,57 @@ test "what's found by comparing with the compilers stays right" {
         assert targets(lang, "edit", [code.clone()])? == "a2 a6"
     }
 }
+
+test "names don't have to be ASCII" {
+    assert targets(.Swift, "edit", ["struct Model {\n  func edit() {}\n}\nfunc use(café: Model, 日: Model?, 👍: Model) { café.edit(); 日?.edit(); 👍.edit(); /* é */edit() }"])? == "a2 a2 a2 -"
+    assert targets(.Kotlin, "edit", ["class Model {\n  fun edit() {}\n}\nfun use(café: Model, 日: Model?) { café.edit(); 日?.edit(); 日!!.edit(); /* é */edit() }"])? == "a2 a2 a2 -"
+    assert targets(.Swift, "é", ["struct Ü {\n  func é(_ ö: Int, ä: String) {}\n  func é(ß: Int) {}\n  func go() { é(1, ä: \"é\"); self.é(ß: 1) }\n}"])? == "a2 a3"
+    assert targets(.Kotlin, "é", ["package ä\nclass Ü {\n  fun é(ö: Int, ä: String) {}\n  fun é(ß: Int) {}\n  fun go() { é(1, ä = \"é\"); this.é(ß = 1) }\n}"])? == "a3 a4"
+    assert targets(.Kotlin, "é", ["import ü.ö as é\nfun go() { é() }", "package ü\nfun ö() {}"])? == "b2"
+}
+
+test "a Kotlin function that overrides another has its defaults" {
+    let base = "open class Base {\n  open fun edit(x: Int = 0) {}\n}\n"
+    assert targets(.Kotlin, "edit", ["${base}class Panel : Base() {\n  override fun edit(x: Int) {}\n  fun use() { edit() }\n}\nfun go(p: Panel, b: Base) { p.edit(); b.edit() }"])? == "a5 a5 a2"
+    // Through one that has none itself.
+    assert targets(.Kotlin, "edit", ["${base}open class Middle : Base() {\n  override fun edit(x: Int) {}\n}\nclass Panel : Middle() {\n  override fun edit(x: Int) {}\n  fun use() { edit() }\n}"])? == "a8"
+    // A library's could have some too, so nothing further out is certain.
+    assert targets(.Kotlin, "edit", ["class Panel : Library() {\n  override fun edit(x: Int) {}\n  fun use() { edit(); edit(1) }\n}\nfun edit() {}"])? == "- a2"
+    // One that doesn't override it has its own.
+    assert targets(.Kotlin, "edit", ["${base}class Panel : Base() {\n  fun edit(x: String) {}\n  fun use() { edit() }\n}"])? == "a2"
+    assert targets(.Kotlin, "edit", ["open class Base {\n  open fun edit(x: Int = 0) {}\n  open fun edit(x: String) {}\n}\nclass Panel : Base() {\n  override fun edit(x: String) {}\n  fun use() { edit(); edit(1); edit(\"\") }\n}"])? == "a2 a2 a6"
+    // Swift's don't.
+    assert targets(.Swift, "edit", ["class Base {\n  func edit(_ x: Int = 0) {}\n}\nclass Panel: Base {\n  override func edit(_ x: Int) {}\n  func use() { edit() }\n}"])? == "-"
+}
+
+test "a type alias counts however it's written" {
+    for lang in [Lang.Kotlin, Lang.Swift] {
+        let fun = if lang == .Kotlin { "fun" } else { "func" }
+        for alias in ["typealias Alias = Model", "typealias  Alias = Model", "typealias\tAlias = Model", "typealias\n  Alias = Model", "typealias /* a */ Alias = Model", "typealias // a\n  Alias = Model", "public typealias `Alias` = Model"] {
+            let use = if lang == .Kotlin { "fun Alias.use() { edit() }" } else { "extension Alias { func use() { edit() } }" }
+            let more = "$alias\n$use\n$fun edit() {}"
+            assert targets(lang, "edit", ["class Model {\n  $fun edit() {}\n}\n$more"])? == "-"
+        }
+        // It has to be one.
+        assert targets(lang, "edit", ["class Model {\n  $fun edit() {}\n}\n// typealias Model = B\n$fun go(a: Model) { a.edit() }"])? == "a2"
+    }
+}
+
+test "what a type extends decides what a name in it means" {
+    for lang in [Lang.Kotlin, Lang.Swift] {
+        let fun = if lang == .Kotlin { "fun" } else { "func" }
+        let open_ = if lang == .Kotlin { "open " } else { "" }
+        let of = if lang == .Kotlin { "()" } else { "" }
+        // `B` could be the one in `A`, or the one outside.
+        assert targets(lang, "edit", ["class B {\n  $fun edit() {}\n}\n${open_}class A {\n  class B {\n    $fun edit() {}\n  }\n}\nclass C: A$of {\n  $fun go(b: B) { b.edit() }\n}\n$fun go(b: B) { b.edit() }"])? == "- a2"
+        // What's in a type doesn't count for what it extends.
+        assert targets(lang, "edit", ["${open_}class B {\n  $fun edit() {}\n}\nclass C: B$of {\n  class B {\n    $fun edit() {}\n  }\n  $fun go() { edit() }\n}"])? == "a2"
+        // An alias somewhere else isn't the one in `A`.
+        assert targets(lang, "edit", ["class A {\n  class B {\n    $fun edit() {}\n  }\n}\n$fun go(b: A.B) { b.edit() }", "typealias B = Other"])? == "a3"
+    }
+    assert targets(.Kotlin, "edit", ["package a\nimport b.A\nimport b.A.B\nclass C : A {\n  fun go(b: B) { b.edit() }\n}", "package b\ninterface A {\n  class B {\n    fun edit() {}\n  }\n}"])? == "b4"
+}
+
+test "an `expect` function and its `actual` ones are left alone" {
+    assert targets(.Kotlin, "edit", ["package a\nexpect fun edit(x: Int = 0)\nfun go() { edit(); edit(1) }", "package a\nactual fun edit(x: Int) {}"])? == "- -"
+}

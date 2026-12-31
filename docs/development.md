@@ -27,7 +27,8 @@ After changing how `Call calls Helper` finds a function, compare that with the c
 
 - `languages/kotlin/compare/calls.sh` and `languages/swift/compare/calls.sh` need the same as the scripts above. They compile
   the small projects in `calls/` next to them, and look at every call. They fail when `mop` says that a call is to another
-  function than the compiler does. Calls that `mop` leaves unresolved are listed, but they're fine.
+  function than the compiler does. Leaving a call unresolved is fine. `calls/unresolved.txt` lists those, and the scripts show
+  what changed since. When that's fine too, copy the new list over it and commit it, so that a review shows the difference.
 - To add a case, change one of those folders or add another one. Each is compiled on its own, so it has to compile.
 - `mop facts PATH --calls` prints which function each call is to, for a closer look.
 

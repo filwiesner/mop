@@ -136,6 +136,8 @@ pub struct Reading {
     pub lang: Lang
     pub package: str = ""
     pub imports: Vec<Import> = []
+    /// Names of type aliases, and of Swift's associated types.
+    pub type_aliases: Vec<str> = []
     pub entities: Vec<Draft> = []
     /// Only for Swift. A name is listed once for each declaration that mentions it.
     pub mentions: Vec<Mention> = []
@@ -521,6 +523,7 @@ pub fn Reading.finish(move r: Reading) -> SourceFile {
         lang: r.lang
         package: r.package.clone()
         imports: r.imports.clone()
+        type_aliases: r.type_aliases.clone()
         aliases: [i.clone() for i in r.imports if !i.name.is_empty() && last_segment(i.path) != i.name]
         entities
         links

@@ -53,7 +53,7 @@ pub struct FileCalls {
     properties: Vec<(str, u64)> = []
     /// Functions around the place where the parser lost track. Some may be missing from `functions`.
     unread: Vec<str> = []
-    /// Names of type aliases.
+    /// Names of type aliases, and of Swift's associated types.
     aliases: Vec<str> = []
     imports: Vec<Import> = []
 }
@@ -64,6 +64,8 @@ pub struct TypeFacts {
     /// With the types around it: `Outer.Inner`.
     path: str
     parents: Vec<str> = []
+    /// Its type parameters, which Swift's extensions can use too.
+    parameters: Vec<str> = []
     is_extension: bool = false
     is_protocol: bool = false
     /// Other files can't see it.
@@ -82,6 +84,8 @@ pub struct Signature {
     /// A Swift protocol asks for it, so each type has its own.
     is_asked_for: bool = false
     is_override: bool = false
+    /// Kotlin's `expect`, which has an `actual` one for each platform.
+    is_expected: bool = false
     /// The type or extension it's declared in, or `NONE`.
     home: u64 = NONE
     /// What a Kotlin extension is on, as it's written.
@@ -137,7 +141,7 @@ pub struct Calls {
     /// Properties that have the name of a function, and what they're in.
     properties: Map<str, Vec<On>> = Map.new()
     unread: Set<str> = Set.new()
-    /// Type aliases. What they stand for isn't looked up.
+    /// The same for the whole project. What they stand for isn't looked up, and a type can have the name of one too.
     aliases: Set<str> = Set.new()
     /// Kotlin functions that take a lambda with another `this`.
     scopes: Set<str> = Set.new()
@@ -194,17 +198,22 @@ priv fn SourceFile.type_path(f: SourceFile, e: u64) -> str {
 
 /// What this file tells others.
 priv fn calls_in(f: SourceFile) -> FileCalls {
-    let out = FileCalls { imports: f.imports.clone(), aliases: f.aliased_types() }
+    let out = FileCalls { imports: f.imports.clone(), aliases: f.type_aliases.clone() }
     if f.error_at is .Some(_) {
         out.unread = declared_words(f.src, if f.lang == .Kotlin { "fun" } else { "func" })
+        out.aliases.append_move(declared_words(f.src, "typealias"))
     }
     for e in 0..f.entities.len() {
         let one = f.entities[e]
         let kind = one.kind()
         if HOME_MARKS.has(kind) {
             let parents: Vec<str> = []
+            let parameters: Vec<str> = []
             let i = e + 1
             while i < one.next() {
+                if f.entities[i].kind() == TYPE_PARAMETER && f.entities[i].inside() == e {
+                    parameters.push(f.entities[i].name.clone())
+                }
                 if f.entities[i].kind() == SUPERTYPE && f.entities[i].inside() == e {
                     parents.push(f.entities[i].name.clone())
                 }
@@ -214,6 +223,7 @@ priv fn calls_in(f: SourceFile) -> FileCalls {
                 entity: e
                 path: f.type_path(e)
                 parents
+                parameters
                 is_extension: kind == EXTENSION
                 is_protocol: kind == term("protocol")
                 is_hidden: f.is_unseen(e)
@@ -247,6 +257,7 @@ priv fn SourceFile.signature(f: SourceFile, e: u64) -> Signature {
         is_own: is_member && f.has_modifier(e, "private")
         is_local: one.is(LOCAL)
         is_override: f.has_modifier(e, "override")
+        is_expected: f.has_modifier(e, "expect")
         is_asked_for: is_member && f.entities[home].kind() == term("protocol")
         rest: if f.lang == .Swift && f.has_modifier(e, "async") { "async" } else { "" }
     }
@@ -316,21 +327,6 @@ priv fn is_name_byte(c: u8) -> bool {
     std.text.is_ascii_alnum(c) || c == '_' || c >= 128
 }
 
-/// The names of the type aliases in this file. One in a comment is harmless.
-priv fn SourceFile.aliased_types(f: SourceFile) -> Vec<str> {
-    let out: Vec<str> = []
-    let from: u64 = 0
-    loop {
-        let at = f.src.find_from("typealias ", from) catch { std.NotFound { .. } => return out }
-        from = at + 10
-        let to = from
-        while to < f.src.len() && is_name_byte(f.src.byte(to)) {
-            to += 1
-        }
-        out.push(f.src[from..to].clone())
-    }
-}
-
 /// The names between each `word` and the `(` after it.
 priv fn declared_words(src: str, word: str) -> Vec<str> {
     let out: Vec<str> = []
@@ -391,7 +387,8 @@ priv fn calls_together(mut files: Vec<Glance>) -> Calls {
         for t in files[i].calls[0].types {
             let me = if t.is_extension { out.type_named(files, i, t.path, []) } else { out.type_at(i, t.entity) }
             out.by_entity.insert((i, t.entity), me)
-            let scope = scope_of(t.path)
+            // What's in a type itself doesn't count for what it extends.
+            let scope = scope_of(t.path[..std.text.rfind(t.path, ".") ?? 0].clone())
             for parent in t.parents {
                 let known = out.type_named(files, i, parent, scope)
                 if me is .Type(k) && !out.types[k].parents.contains(known) {
@@ -463,7 +460,7 @@ priv fn scope_of(path: str) -> Vec<str> {
 /// The type that `written` means in file `i`, inside the types in `scope`. One that isn't in the project gets a number too,
 /// so that extensions of it can be told apart.
 priv fn Calls.type_named(mut k: Calls, files: Vec<Glance>, i: u64, written: str, scope: Vec<str>) -> On {
-    let found = k.find_type(files[i].lang, i, files[i].package, files[i].calls[0].imports, written, scope, { n => files[n].package.clone() })
+    let found = k.find_type(files[i].lang, i, files[i].package, files[i].calls[0].imports, written, scope, true, { n => files[n].package.clone() })
     if found != .Nothing {
         return found
     }
@@ -476,17 +473,66 @@ priv fn Calls.type_named(mut k: Calls, files: Vec<Glance>, i: u64, written: str,
     .Type(k.types.len() - 1)
 }
 
+/// What a type around the code, or one that it extends, has with this name. It's `Nothing` when that's the type itself, which
+/// `find_type` finds. `scope` are the paths of the types around it, from the inside out.
+priv fn Calls.inherited_type(k: Calls, lang: Lang, written: str, scope: Vec<str>) -> On {
+    let name = written[..written.find(".") ?? written.len()].clone()
+    let inner_ones = [t for t in k.by_name.lookup("${lang.name()} $name") ?? [] if k.types[t].facts.path != name]
+    for path in scope {
+        let found = [t for t in k.by_name.lookup("${lang.name()} ${last_segment(path)}") ?? [] if k.types[t].facts.path == path]
+        if found.any({ t => k.types[t].facts.parameters.contains(name) }) {
+            return .Unclear
+        }
+        let homes = found.len()
+        let at: u64 = 0
+        while at < found.len() && at < MOST_PARENTS {
+            let one = k.types[found[at]]
+            let inner = "${one.facts.path}.$name"
+            if one.file != NONE {
+                for t in inner_ones {
+                    if k.types[t].facts.path == inner {
+                        // What's in the type itself is closer than all else.
+                        return if at < homes { .Nothing } else if written == name { .Type(t) } else { .Unclear }
+                    }
+                }
+            }
+            for parent in one.parents {
+                match parent {
+                    .Unclear => {
+                        if !inner_ones.is_empty() {
+                            return .Unclear
+                        }
+                    }
+                    .Type(up) => {
+                        if !found.contains(up) {
+                            found.push(up)
+                        }
+                    }
+                    .Nothing => {}
+                }
+            }
+            at += 1
+        }
+    }
+    .Nothing
+}
+
 /// The same for a file that's being checked. `Nothing` when nothing in the project says anything about it.
 priv fn Program.type_in(p: Program, f: SourceFile, me: u64, written: str, scope: Vec<str>) -> On {
-    let found = p.calls.find_type(f.lang, me, f.package, f.imports, written, scope, { n => p.packages[n].clone() })
+    let found = p.calls.find_type(f.lang, me, f.package, f.imports, written, scope, false, { n => p.packages[n].clone() })
+    let inherited = p.calls.inherited_type(f.lang, written, scope)
+    if inherited != .Nothing && inherited != found {
+        return .Unclear
+    }
     if found != .Nothing {
         return found
     }
     if p.calls.by_name.lookup("${f.lang.name()}? ${last_segment(written)}") is .Some(same) { .Type(same[0]) } else { .Nothing }
 }
 
-/// The type in the project with this name, if there's one.
-priv fn Calls.find_type(k: Calls, lang: Lang, me: u64, package: str, imports: Vec<Import>, written: str, scope: Vec<str>, package_of: (u64) -> str) -> On {
+/// The type in the project with this name, if there's one. With `is_early`, it's not known yet what types extend. One in a
+/// type that's extended would go first, so then it's unclear when there could be one.
+priv fn Calls.find_type(k: Calls, lang: Lang, me: u64, package: str, imports: Vec<Import>, written: str, scope: Vec<str>, is_early: bool, package_of: (u64) -> str) -> On {
     let path = written.clone()
     let imported = ""
     for one in imports {
@@ -497,7 +543,15 @@ priv fn Calls.find_type(k: Calls, lang: Lang, me: u64, package: str, imports: Ve
             break
         }
     }
-    let same = k.by_name.lookup("${lang.name()} ${last_segment(path)}") ?? []
+    let key = "${lang.name()} ${last_segment(path)}"
+    let same = k.by_name.lookup(key) ?? []
+    if k.aliases.contains(key) {
+        // `A.B` isn't an alias `B` from somewhere else when there's a `B` in `A`.
+        let is_in_another = path.contains(".") && !k.aliases.contains("${lang.name()} ${path[..path.find(".") ?? 0]}")
+        if !is_in_another || !same.any({ t => k.types[t].facts.path == path }) {
+            return .Unclear
+        }
+    }
     let nearest = NONE
     let at_top: Vec<u64> = []
     let hidden = false
@@ -534,7 +588,7 @@ priv fn Calls.find_type(k: Calls, lang: Lang, me: u64, package: str, imports: Ve
             hidden = true
         }
     }
-    if at_top.len() == 1 { .Type(at_top[0]) } else if at_top.is_empty() && !hidden && !k.aliases.contains("${lang.name()} ${last_segment(path)}") { .Nothing } else { .Unclear }
+    if at_top.len() == 1 && !(hidden && nearest == NONE && is_early && !scope.is_empty()) { .Type(at_top[0]) } else if at_top.is_empty() && !hidden { .Nothing } else { .Unclear }
 }
 
 /// Which function call `c` is to.
@@ -570,7 +624,7 @@ pub fn Program.resolve(p: Program, f: SourceFile, c: u64, mut answers: Answers) 
     let same: view Vec<Signature> = if own.is_empty() { p.calls.functions.get_view(key) ?? return .Unknown } else { own }
     let .Some(me) = p.numbers.lookup(f.path) else { return .Unknown }
     // `Row()` creates a `Row` if there's a type with that name. `.edit()` is on something that isn't written.
-    if p.calls.unread.contains(key) || p.calls.by_name.contains(key) || (!is_alone && receiver == NONE) {
+    if p.calls.unread.contains(key) || p.calls.by_name.contains(key) || p.calls.aliases.contains(key) || (!is_alone && receiver == NONE) {
         return .Unknown
     }
     let given = f.given_to(c, same.any({ x => x.takes.any({ t => t.value != .Other }) }))
@@ -606,6 +660,14 @@ priv fn Search.choose(s: Search, among: Vec<u64>) -> Option<Resolution> {
         return .None
     }
     let all = [i for i in among if s.fits(s.same[i])]
+    let left = [i for i in among if !all.contains(i)]
+    for i in left {
+        if s.fits_with_inherited(s.same[i], false) {
+            all.push(i)
+        } else if s.fits_with_inherited(s.same[i], true) {
+            return .Some(.Unknown)
+        }
+    }
     let fitting = [i for i in all if !all.any({ k => s.hides(k, i, all) })]
     if fitting.len() > 1 && s.given.labels.is_empty() && s.given.lambdas == 0 {
         // Without arguments, one that takes none goes before one that doesn't need them.
@@ -618,7 +680,10 @@ priv fn Search.choose(s: Search, among: Vec<u64>) -> Option<Resolution> {
         .Some(.Ambiguous)
     } else if fitting.len() == 1 {
         let one = s.same[fitting[0]]
-        .Some(if one.is_odd { .Unknown } else { .To(Ref.new(one.file, one.entity)) })
+        // One that's replaced isn't there anymore, even if what replaces it doesn't fit.
+        let is_replaced = left.any({ i => !all.contains(i) && s.could_replace(i, fitting[0], among) })
+        let has_actual = one.is_expected && s.same.any({ x => !x.is_expected && x.on == one.on && x.takes.len() == one.takes.len() })
+        .Some(if one.is_odd || is_replaced || has_actual { .Unknown } else { .To(Ref.new(one.file, one.entity)) })
     } else if s.f.lang == .Kotlin {
         .None
     } else {
@@ -645,12 +710,91 @@ priv fn Search.hides(s: Search, a: u64, b: u64, all: Vec<u64>) -> bool {
     if one.rest != other.rest {
         return false
     }
-    for i in 0..one.takes.len() {
-        if one.takes[i].type != other.takes[i].type {
+    one.takes_same(other)
+}
+
+/// Whether function `a` could override `b`, and not another one in the type that `b` is in.
+priv fn Search.could_replace(s: Search, a: u64, b: u64, among: Vec<u64>) -> bool {
+    let one = s.same[a]
+    let other = s.same[b]
+    let (.Type(below), .Type(above)) = (one.on, other.on) else { return false }
+    if !one.is_override || below == above || !s.is_like(one, other) || !s.p.calls.is_or_extends(below, above) {
+        return false
+    }
+    one.takes_same(other) || !among.any({ i => s.same[i].on == other.on && one.takes_same(s.same[i]) })
+}
+
+/// Whether two functions have the same types, as they're written.
+priv fn Signature.takes_same(a: Signature, b: Signature) -> bool {
+    if a.takes.len() != b.takes.len() {
+        return false
+    }
+    for i in 0..a.takes.len() {
+        if a.takes[i].type != b.takes[i].type {
             return false
         }
     }
     true
+}
+
+/// Whether the call can be to a function, also when that takes some certainty about its defaults.
+priv fn Search.could_fit(s: Search, one: Signature) -> bool {
+    s.fits(one) || s.fits_with_inherited(one, true)
+}
+
+/// Whether the call fits a Kotlin function with the defaults of the one it overrides, which it can't write itself. With
+/// `is_maybe`, those that it could have count too: ones from a library, or of one that it may not override.
+priv fn Search.fits_with_inherited(s: Search, one: Signature, is_maybe: bool) -> bool {
+    if s.f.lang != .Kotlin || !one.is_override {
+        return false
+    }
+    let takes = [t.clone() for t in one.takes]
+    // Without knowing what it's in or what that extends, there can be a default for everything.
+    let is_known = false
+    if one.on is .Type(home) {
+        let types = s.p.calls.types
+        let above: Vec<u64> = [home]
+        let at: u64 = 0
+        let has_unknown = false
+        while at < above.len() && at < MOST_PARENTS {
+            for parent in types[above[at]].parents {
+                if parent is .Type(up) && types[up].file != NONE {
+                    if !above.contains(up) {
+                        above.push(up)
+                    }
+                } else {
+                    has_unknown = true
+                }
+            }
+            at += 1
+        }
+        let like: Vec<u64> = []
+        for i in 0..s.same.len() {
+            let x = s.same[i]
+            if x.on is .Type(t) && t != home && above.contains(t) && x.receiver.is_empty() && x.takes.len() == one.takes.len() {
+                like.push(i)
+            }
+        }
+        let same = [i for i in like if one.takes_same(s.same[i])]
+        let is_certain = !same.is_empty() || like.len() == 1
+        for n in if same.is_empty() { like } else { same } {
+            let x = s.same[n]
+            for i in 0..takes.len() {
+                if x.takes[i].has_default && (is_certain || is_maybe) {
+                    takes[i].has_default = true
+                }
+            }
+            // The first one of all has every default there is.
+            is_known = is_known || (is_certain && !x.is_override)
+        }
+        is_known = is_known || (is_certain && !has_unknown)
+    }
+    if is_maybe && !is_known {
+        for i in 0..takes.len() {
+            takes[i].has_default = true
+        }
+    }
+    s.given.fits_kotlin(takes)
 }
 
 /// Whether two functions take as much, with the same labels in Swift.
@@ -761,7 +905,7 @@ priv fn Search.on_type(s: Search, on: On, of_object: bool, of_type: bool) -> Opt
     let types = s.p.calls.types
     // An extension of one of several types with the same name could be of this one.
     let name = last_segment(types[start].facts.path)
-    if s.same.any({ x => x.on == .Unclear && (x.receiver.is_empty() || last_segment(x.receiver) == name) && s.fits(x) }) {
+    if s.same.any({ x => x.on == .Unclear && (x.receiver.is_empty() || last_segment(x.receiver) == name) && s.could_fit(x) }) {
         return .Some(.Unknown)
     }
     // Each is followed by what it extends.
@@ -797,7 +941,7 @@ priv fn Search.on_type(s: Search, on: On, of_object: bool, of_type: bool) -> Opt
     if s.choose(among) is .Some(found) {
         // `row.edit()` is to `fun Row?.edit()` when `row` can be `null`.
         let at = s.f.entities[s.c].at()
-        let is_safe = at > 1 && s.f.src[at - 2..at] == "?."
+        let is_safe = at > 1 && s.f.src.byte(at - 2) == '?' && s.f.src.byte(at - 1) == '.'
         return if !is_safe && s.same.any({ x => x.is_for_nothing && s.fits(x) }) { .Some(.Unknown) } else { .Some(found) }
     }
     if of_object && s.extending(all) is .Some(found) {

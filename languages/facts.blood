@@ -207,6 +207,8 @@ pub struct SourceFile {
     modifiers: Vec<Vec<str>>
     /// The imports that give something another name.
     aliases: Vec<Import>
+    /// Names of type aliases, and of Swift's associated types.
+    pub type_aliases: Vec<str>
     /// Only for Swift. A name is listed once for each declaration that mentions it.
     pub mentions: Vec<Mention>
     pub arms: Vec<Arm>
