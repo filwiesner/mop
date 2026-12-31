@@ -67,6 +67,7 @@ rule shop.no-run-blocking {
 - `when swift { }` is for Swift, and `when { }` for both. A rule can have one block for each language.
 - `#` starts a comment.
 - `needs mop "0.3"` lets an older `mop` skip the rule, instead of refusing all rules because of a word it doesn't know.
+  `when kotlin needs mop "0.3" { }` does that for one block, so an older one can use another. Examples work the same way.
 - `optional`, on a line of its own, keeps a rule off until a project has a `use` line for it.
 
 ## Conditions

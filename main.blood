@@ -183,7 +183,7 @@ priv fn run_command(a: Args) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdi
         let place = a.locate(".")?
         let config = project_config(place.root)?
         let p = a.rules(place)?
-        for d in p.all_authored() {
+        for d in p.originals {
             if d.is_private {
                 continue
             }
@@ -308,15 +308,30 @@ priv fn say_clashes(move p: Program, tested: Vec<Definition>) needs { std.sys.St
     }
 }
 
-/// Which of these weren't tested because this mop is too old for them.
-priv fn say_untested(p: Program, all: Vec<Definition>) needs { std.sys.Stdio } fails { std.sys.IoError } {
-    for d in all {
+/// Fails when the versions these definitions need are wrong, or when an older mop would refuse all of them. Says what
+/// can't be tested with this one. `config` is the project's, when they are its own rules.
+priv fn Args.check_versions(a: Args, p: Program, own: Vec<Definition>, path: str, config: Option<Config>, place: Place) needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Process } fails { Stop, std.sys.IoError, std.Malformed } {
+    let wrong = p.wrong_versions()
+    if !wrong.is_empty() {
+        fail Stop { why: std.text.join(wrong, "\n") }
+    }
+    for d in own {
         if p.newer.lookup(d.name) is .Some(version) {
             say("${d.place}: `${plain(d.name)}` wasn't tested, because it needs mop $version or newer and this is $VERSION\n")?
+        } else if d.versions.any({ v => !is_at_least(VERSION, v) }) {
+            say("${d.place}: not all of `${plain(d.name)}` was tested, because some is for a newer mop and this is $VERSION\n")?
         }
-        for o in d.others {
-            let why = if o.is_newer { "it needs mop ${o.needs_mop} or newer and this is $VERSION" } else { "mop $VERSION uses the newer one on line ${d.line}" }
-            say("${at_line(d.name, d.place, o.line)}: this `${plain(d.name)}` wasn't tested, because $why\n")?
+    }
+    for (version, next) in older_versions(own) {
+        try {
+            if config is .Some(c) {
+                let _ = put_together(place.root, c.sources, a.library(place, false)?.1, "", version)?
+            } else {
+                let _ = compile_for(path, [], version)?
+            }
+        } catch {
+            Stop { why, .. } => fail Stop { why: "a mop before $next would refuse these rules: $why" }
+            e => fail e
         }
     }
 }
@@ -342,7 +357,7 @@ priv fn test_rules(a: Args) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio
             let p = a.rules(place)?
             config.check_authors(place.root, p.authored())?
             let own = p.authored().filter({ d => !config.sources.contains(d.place) })
-            say_untested(p, p.all_authored().filter({ d => !config.sources.contains(d.place) }))?
+            a.check_versions(p, p.originals.filter({ d => !config.sources.contains(d.place) }), path, .Some(config), place)?
             check_example_order(own.clone())?
             say_clashes(p.clone(), own)?
             say("${p.authored().len()} definitions work\n")?
@@ -351,7 +366,7 @@ priv fn test_rules(a: Args) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio
     }
     let p = compile(path, [])?
     check_example_order(p.authored())?
-    say_untested(p, p.all_authored())?
+    a.check_versions(p, p.originals, path, .None, place)?
     say_clashes(p.clone(), p.authored())?
     say("${p.authored().len()} definitions work\n")?
     0
@@ -578,6 +593,11 @@ priv struct Fitting {
     unstated: Vec<str> = []
 }
 
+/// Whether the project's versions are new enough for a rule in files of one language.
+priv fn Config.fits(c: Config, d: Definition, lang: Lang) -> bool {
+    d.needs.all({ n => n.lang() != lang || (c.versions.lookup(n.target) is .Some(has) && is_at_least(has, n.version)) })
+}
+
 priv fn fitting(p: Program, lang: Lang, config: Config) -> Fitting {
     let out = Fitting {}
     for i in 0..p.definitions.len() {
@@ -589,18 +609,12 @@ priv fn fitting(p: Program, lang: Lang, config: Config) -> Fitting {
             out.skipped.push(d.name.clone())
             continue
         }
-        let fits = true
         for n in d.needs {
-            if n.lang() != lang {
-                continue
-            }
-            let has = config.versions.lookup(n.target) ?? ""
-            if has.is_empty() {
+            if n.lang() == lang && !config.versions.contains(n.target) {
                 out.unstated.push(n.target.clone())
             }
-            fits = fits && !has.is_empty() && is_at_least(has, n.version)
         }
-        if fits {
+        if config.fits(d, lang) {
             out.rules.push(i)
         } else {
             out.skipped.push(d.name.clone())
@@ -737,10 +751,12 @@ priv fn scan(move p: Program, place: Place) -> Scan needs { std.sys.Fs, std.task
     let files: Vec<SourceFile> = []
     let places: Vec<u64> = []
     let skipped: Set<str> = Set.new()
-    for d in p.all_authored() {
+    let langs = [l for l in [Lang.Kotlin, Lang.Swift] if wanted.any({ f => Lang.from_path(f) == .Some(l) })]
+    for d in p.originals {
         let .Some(version) = p.newer.lookup(d.name) else { continue }
         let _ = skipped.insert(d.name.clone())
-        if d.report is .Some(_) && config.runs(d) {
+        let could_run = langs.any({ l => config.fits(d, l) && (d.variants.is_empty() || d.variants.any({ v => v.lang is .None || v.lang == .Some(l) })) })
+        if d.report is .Some(_) && config.runs(d) && could_run {
             out.newer.push(d.name.clone())
             if !is_at_least(out.newest_needed, version) {
                 out.newest_needed = version
@@ -886,12 +902,12 @@ priv fn find(a: Args) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.
 /// The matchers a search can use. It still works when the project's can't be read.
 priv fn Args.matchers(a: Args, place: Place) -> Vec<Definition> needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Process } fails { Stop, std.sys.IoError, std.Malformed } {
     if a.has("--rules") {
-        return a.rules(place)?.all_authored()
+        return a.rules(place)?.originals.clone()
     }
     if !(std.sys.Fs.exists(std.path.join(place.root, CONFIG_FILE)) ?? false) {
         return []
     }
-    try { a.rules(place)?.all_authored() } catch {
+    try { a.rules(place)?.originals.clone() } catch {
         Stop { why, .. } => {
             warn("mop: searching without this project's matchers: $why")
             []
@@ -946,13 +962,18 @@ priv fn check(a: Args) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std
         for u in s.unstated {
             say("$CONFIG_FILE: some rules only run when this says which version of $u the project uses, as in `$u ${if u == "kotlin" { "2.3" } else if u == "swift" { "6.2" } else { "16" }}`\n")?
         }
-        if !s.newer.is_empty() {
-            let (rules, need) = if s.newer.len() == 1 { ("1 rule", "it needs") } else { ("${s.newer.len()} rules", "they need") }
-            say("$rules didn't run, because $need mop ${s.newest_needed} or newer and this is $VERSION; `mop list` shows which\n")?
-        }
+        s.say_newer()?
         say("$checked: ${s.hits.len() - ignored} findings, $ignored ignored, ${s.partial.len()} not fully checked\n")?
     }
     if failed { 1 } else { 0 }
+}
+
+/// Says how many rules this mop is too old for.
+priv fn Scan.say_newer(s: Scan) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    if !s.newer.is_empty() {
+        let (rules, need) = if s.newer.len() == 1 { ("1 rule", "it needs") } else { ("${s.newer.len()} rules", "they need") }
+        say("$rules didn't run, because $need mop ${s.newest_needed} or newer and this is $VERSION; `mop list` shows which\n")?
+    }
 }
 
 /// The project's config, which it might not have when `--rules` is used.
@@ -970,10 +991,11 @@ priv fn compare(a: Args) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, s
         (rules_at(".", version, [])?, compile(".", [])?)
     } else {
         let (now, shared) = a.library(here, false)?
-        (put_together(here.root, config.sources, shared, version)?, now)
+        (put_together(here.root, config.sources, shared, version, VERSION)?, now)
     }
     let before = scan(old, place)?.hits
-    let after = scan(new, place)?.hits
+    let now = scan(new, place)?
+    let after = now.hits
     let gone = missing_from(after, before)
     let added = missing_from(before, after)
     for h in gone {
@@ -982,6 +1004,7 @@ priv fn compare(a: Args) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, s
     for h in added {
         say("+ ${h.line_of_text()}\n")?
     }
+    now.say_newer()?
     say("${added.len()} new findings, ${gone.len()} gone, ${after.len() - added.len()} the same\n")?
     0
 }
@@ -1078,6 +1101,7 @@ priv fn baseline(a: Args) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, 
     let s = scan(a.rules(place)?, place)?
     s.hits.retain({ h => !h.ignored })
     save_hits(s, reason)?
+    s.say_newer()?
     0
 }
 

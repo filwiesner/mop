@@ -5,7 +5,8 @@ pub struct Program {
     /// What was linked, then mop's own words, then copies of matchers with their texts filled in.
     pub definitions: Vec<Definition>
     /// What was linked, as it was written.
-    priv originals: Vec<Definition>
+    /// These can be linked again with others.
+    pub originals: Vec<Definition>
     /// The definitions this mop is too old for, and the version each one needs. They aren't in `definitions`.
     pub newer: Map<str, str>
     priv by_name: Map<str, u64>
@@ -107,7 +108,9 @@ pub struct BadDefinition {
 pub fn Program.link(move definitions: Vec<Definition>) -> Program fails { BadDefinition } {
     let originals = definitions.clone()
     let newer = too_new(originals)
-    definitions.retain({ d => !newer.contains(d.name) })
+    if newer.len() > 0 {
+        definitions.retain({ d => !newer.contains(d.name) })
+    }
     definitions.append_move(own_words())
     fill_in(mut definitions)?
     let patterns: Vec<regex.Matcher> = []
@@ -179,11 +182,6 @@ pub fn Program.authored(p: Program) -> Vec<Definition> {
     [d.clone() for d in p.originals if !p.newer.contains(d.name)]
 }
 
-/// All definitions this was linked from, which can be linked again with others.
-pub fn Program.all_authored(p: Program) -> Vec<Definition> {
-    p.originals.clone()
-}
-
 /// The definitions that need a newer mop, or use one that does, and the version each of them needs.
 priv fn too_new(all: Vec<Definition>) -> Map<str, str> {
     let out: Map<str, str> = Map.new()
@@ -202,6 +200,53 @@ priv fn too_new(all: Vec<Definition>) -> Map<str, str> {
                     needed = version
                     out.insert(d.name.clone(), needed.clone())
                     grew = true
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Mistakes in the versions of mop that these definitions say they need: a block for 0.5 that uses a matcher for 0.6
+/// can't work with 0.5.
+pub fn Program.wrong_versions(p: Program) -> Vec<str> {
+    let oldest: Map<str, str> = Map.new()
+    for d in p.originals {
+        if !d.oldest_mop.is_empty() {
+            oldest.insert(d.name.clone(), d.oldest_mop.clone())
+        }
+    }
+    let grew = oldest.len() > 0
+    while grew {
+        grew = false
+        for d in p.originals {
+            for v in d.variants {
+                // Older ones use another block.
+                if !v.is_oldest {
+                    continue
+                }
+                for name in v.names() {
+                    let own = oldest.lookup(d.name) ?? ""
+                    let needed = oldest.lookup(name) ?? ""
+                    if !is_at_least(own, needed) {
+                        oldest.insert(d.name.clone(), needed)
+                        grew = true
+                    }
+                }
+            }
+        }
+    }
+    let out: Vec<str> = []
+    for d in p.originals {
+        for v in d.variants {
+            let stated = newest(d.stated_mop, v.needs_mop)
+            if stated.is_empty() {
+                continue
+            }
+            for name in v.names() {
+                let needed = oldest.lookup(name) ?? ""
+                if !is_at_least(stated, needed) {
+                    out.push("${d.place}: `${plain(d.name)}` says that mop $stated is enough, but it uses `${plain(name)}`, which needs $needed")
                 }
             }
         }
@@ -1219,6 +1264,14 @@ pub fn Definition.uses(d: Definition) -> Vec<str> {
     for v in d.variants {
         used_rules(v.conditions, mut out)
     }
+    out
+}
+
+/// The matchers a block uses, also those after `calls`, `used-in` and `used-outside`.
+priv fn Variant.names(v: Variant) -> Vec<str> {
+    let out: Vec<str> = []
+    used_rules(v.conditions, mut out)
+    followed_rules(v.conditions, mut out)
     out
 }
 

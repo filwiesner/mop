@@ -515,8 +515,7 @@ matcher team.outside-callbacks(Outer, Call) {
 ## Files and names
 
 - There are no imports. Every `.mop` file under a rules folder is read together, so any of them can use
-  any matcher by its name, unless it's private, and names have to be unique, except [for different versions of
-  `mop`](#rules-for-a-newer-mop). A project's rules can use the shared matchers too.
+  any matcher by its name, unless it's private, and names have to be unique. A project's rules can use the shared matchers too.
 - A matcher can have one `when` block per language, like expect/actual. `ui.element` in
   `rules/matchers/ui.mop` is a composable in Kotlin and a `View` struct in Swift, and rules that use it
   cover both.
@@ -548,38 +547,52 @@ matcher team.outside-callbacks(Outer, Call) {
 ### Rules for a newer mop
 
 When `mop` doesn't know a word in a rule, it refuses all rules in that repository. So when you use something new, say
-which version it came with. Matchers can say it too:
+which version it came with. That can be the whole rule or matcher:
 
 ```
 rule team.no-callbacks {
   filed 2026-12-24
-  needs mop "0.3"
+  needs mop "0.5"
   …
 }
 ```
 
-- An older `mop` skips that rule or matcher without reading the rest of it, and everything that uses it. The others work.
-- `check` says how many rules it left out, `mop list` which ones, and `mop test` which ones it couldn't test.
-- To keep a rule for older versions, leave it in the file and add the new one with the same name below it. `mop` uses the
-  one with the newest `needs mop` that it's new enough for, and doesn't read the others. So 0.4 uses the first of these,
-  and 0.5 the second:
+Or only a block in it, so that older versions still have something to use:
 
-  ```
-  rule team.no-callbacks {
-    filed 2026-12-24
+```
+rule team.no-callbacks {
+  filed 2026-12-24
+  reason "…"
+
+  when kotlin {
     …
   }
-
-  rule team.no-callbacks {
-    filed 2027-02-10
-    needs mop "0.5"
+  when kotlin needs mop "0.5" {
     …
   }
-  ```
+  warning at Fun "…"
 
-  This works for matchers too. Both have to be in the same file. `mop test` only tests the one it uses, and says so, so
-  run it with the older version for the other one.
-- `mop test` can't tell when `needs mop` is missing. If people may still have an older version, test with that one too.
+  kotlin {
+    bad """…"""
+  }
+  kotlin needs mop "0.5" {
+    bad """…"""
+  }
+}
+```
+
+- **`when` blocks:** for each language, `mop` uses the ones with the newest version that it's new enough for, instead of
+  the older ones. Here 0.4 uses the first and 0.5 only the second. A `when { }` without a language is separate from
+  `when kotlin { }`, and both are used for Kotlin.
+- **Examples:** a newer `mop` tests the older ones too. Put those that only the new block gets right into a block with its
+  version, because an older `mop` refuses all rules when an example fails. At least one `bad` example has to be for every
+  version that uses the rule.
+- **What an older `mop` can't use**, it skips without reading it, and also everything that uses it. The other rules work.
+  If a rule or matcher has blocks for a language, but all of them are too new, it's skipped for every language.
+- **What it says:** `check` tells how many rules it left out, `mop list` which ones, and `mop test` what it couldn't test.
+- **`mop test` also reads the rules the way older versions do**, and fails if one of those would refuse them. It uses what
+  the current `mop` knows, so it can't tell when `needs mop` is missing. If people may still have an older version, test
+  with that one too.
 - `mop` 0.2.1 and older don't know `needs mop` itself, and refuse all rules when one has it.
 
 ## Trying a change
