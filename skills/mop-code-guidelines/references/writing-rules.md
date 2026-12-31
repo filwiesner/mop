@@ -157,7 +157,8 @@ matcher shop.view-model(Type) {
 - Use it in a rule as `shop.view-model(Model)`. A matcher can also take more than one name.
 - A `private` one has no dot and only works in its file. Others work in every file, without importing them.
 - `Call calls shop.some-matcher` is true when it calls something in the project that the matcher finds, in any file. It
-  goes by name and imports, and follows calls however many functions down. `Call calls Helper` is exact, and goes one down.
+  goes by name and imports, and follows calls however many functions down. `Call calls Helper` is exact, and goes one down. With
+  `shop.some-matcher(Helper)` after it, it asks the same exactly.
 
 ## Not a rule
 

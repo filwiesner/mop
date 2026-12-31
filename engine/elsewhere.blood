@@ -3,316 +3,9 @@ namespace mop
 // Conditions about functions that calls lead to, which can be in other files. A file is checked on its own, and most
 // conditions only know that one. Here, a condition about something in another file is worked out in that file.
 
-/// Finds conditions that can be about a call to a function, and moves what's said about the function behind them:
-/// otherwise `Helper is function` would only find those in the file that's being checked. Says how many times in a row
-/// a definition can go from a call to a function, in which languages each does, and all of those.
-priv fn follow_functions(mut all: Vec<Definition>) -> (u64, Vec<Vec<Lang>>, Vec<Lang>) {
-    let numbers: Map<str, u64> = Map.new()
-    for i in 0..all.len() {
-        numbers.insert(all[i].name.clone(), i)
-    }
-    if !all.any({ d => d.variants.any({ v => any_invokes(v.conditions) }) }) {
-        return (0, [[] for _ in all], [])
-    }
-    let is_asked = false
-    for i in 0..all.len() {
-        for v in 0..all[i].variants.len() {
-            if !any_invokes(all[i].variants[v].conditions) {
-                continue
-            }
-            let conditions = std.mem.take(mut all[i].variants[v].conditions)
-            all[i].variants[v].conditions = with_functions(conditions, all, numbers, [])
-            is_asked = is_asked || any_calls_declared(all[i].variants[v].conditions)
-        }
-    }
-    if !is_asked {
-        return (0, [[] for _ in all], [])
-    }
-    for i in 0..all.len() {
-        for v in 0..all[i].variants.len() {
-            let conditions = std.mem.take(mut all[i].variants[v].conditions)
-            all[i].variants[v].conditions = functions_first(conditions, all, numbers)
-        }
-    }
-    let calling: Vec<Vec<Lang>> = []
-    let most: u64 = 0
-    let every: Vec<Lang> = []
-    for d in all {
-        let langs: Vec<Lang> = []
-        for v in d.variants {
-            // Matchers that use each other are refused later on.
-            let n = calls_among(v.conditions, all, numbers, 50)
-            if d.texts.is_empty() {
-                most = std.num.max(most, n)
-            }
-            for lang in [Lang.Kotlin, Lang.Swift] {
-                if n > 0 && (v.lang is .None || v.lang == .Some(lang)) {
-                    add_language(mut langs, lang)
-                    add_language(mut every, lang)
-                }
-            }
-        }
-        calling.push(langs)
-    }
-    (most, calling, every)
-}
-
-priv fn add_language(mut all: Vec<Lang>, lang: Lang) {
-    if !all.contains(lang) {
-        all.push(lang)
-    }
-}
-
-/// Whether this definition goes from calls to functions. An outline never does.
-pub fn Program.goes_to_functions(p: Program, k: u64) -> bool {
-    k < p.calling.len() && !p.calling[k].is_empty()
-}
-
-priv fn any_invokes(conditions: Vec<Condition>) -> bool {
-    conditions.any({ c =>
-        match c {
-            .Test(a) => a.verb is .Invokes | .CallsDeclared
-            .Use { .. } => false
-            .Not(inner) => any_invokes(inner)
-            .Any(inner) => any_invokes(inner)
-            .All(inner) => any_invokes(inner)
-            .AtLeast { inside, .. } => any_invokes(inside)
-        }
-    })
-}
-
-priv fn any_calls_declared(conditions: Vec<Condition>) -> bool {
-    conditions.any({ c =>
-        match c {
-            .Test(a) => a.verb == .CallsDeclared
-            .Use { .. } => false
-            .Not(inner) => any_calls_declared(inner)
-            .Any(inner) => any_calls_declared(inner)
-            .All(inner) => any_calls_declared(inner)
-            .AtLeast { inside, .. } => any_calls_declared(inside)
-        }
-    })
-}
-
-/// Whether this condition is only true when variable `v` isn't a function.
-priv fn Condition.rules_out_function(c: Condition, v: u64, all: Vec<Definition>, numbers: Map<str, u64>, depth: u64) -> bool {
-    if depth == 0 {
-        return false
-    }
-    match c {
-        .Test(a) => {
-            let (subject, object) = sides(a)
-            (a.subject == v && !subject.has(FUNCTION)) || (a.object == v && !object.has(FUNCTION))
-        }
-        .Use { matcher, args, .. } => {
-            let .Some(k) = numbers.lookup(matcher) else { return false }
-            for i in 0..args.len() {
-                if args[i] == v && all[k].variants.all({ x => x.conditions.any({ inner => inner.rules_out_function(i, all, numbers, depth - 1) }) }) {
-                    return true
-                }
-            }
-            false
-        }
-        .All(inner) => inner.any({ i => i.rules_out_function(v, all, numbers, depth - 1) })
-        .Any(inner) => inner.all({ i => i.rules_out_function(v, all, numbers, depth - 1) })
-        _ => false
-    }
-}
-
-/// `others` are variables that aren't functions, because of conditions around these.
-priv fn with_functions(conditions: Vec<Condition>, all: Vec<Definition>, numbers: Map<str, u64>, others: Vec<u64>) -> Vec<Condition> {
-    if !any_invokes(conditions) {
-        return conditions.clone()
-    }
-    let known = others.clone()
-    for v in variables_of(conditions) {
-        if !known.contains(v) && conditions.any({ c => c.rules_out_function(v, all, numbers, 50) }) {
-            known.push(v)
-        }
-    }
-    let out: Vec<Condition> = []
-    for c in conditions {
-        out.push(match c {
-            .Test(a) => {
-                let next = a.clone()
-                if a.verb == .Invokes && !known.contains(a.object) {
-                    next.verb = .CallsDeclared
-                }
-                .Test(next)
-            }
-            .Use { .. } => c.clone()
-            .Not(inner) => .Not(with_functions(inner, all, numbers, known))
-            .Any(inner) => .Any(with_functions(inner, all, numbers, known))
-            .All(inner) => .All(with_functions(inner, all, numbers, known))
-            .AtLeast { count, variable, inside, line } => .AtLeast { count, variable, inside: with_functions(inside, all, numbers, known), line }
-        })
-    }
-    out
-}
-
-/// The variables that this condition gives a function that's called.
-priv fn Condition.functions(c: Condition, all: Vec<Definition>, numbers: Map<str, u64>, depth: u64) -> Vec<u64> {
-    if depth == 0 {
-        return []
-    }
-    match c {
-        .Test(a) => if a.verb == .CallsDeclared { [a.object] } else { [] }
-        .Use { matcher, args, .. } => {
-            let .Some(k) = numbers.lookup(matcher) else { return [] }
-            let out: Vec<u64> = []
-            for i in 0..args.len() {
-                if all[k].variants.any({ v => v.conditions.any({ inner => inner.functions(all, numbers, depth - 1).contains(i) }) }) {
-                    out.push(args[i])
-                }
-            }
-            out
-        }
-        .All(inner) => {
-            let out: Vec<u64> = []
-            for i in inner {
-                out.append_move(i.functions(all, numbers, depth - 1))
-            }
-            out
-        }
-        .Any(inner) => {
-            let out: Vec<u64> = []
-            for i in inner {
-                out.append_move(i.functions(all, numbers, depth - 1))
-            }
-            out
-        }
-        _ => []
-    }
-}
-
-/// Whether this can give its variables a value, which `not` and `at-least` don't.
-priv fn Condition.can_find(c: Condition) -> bool {
-    !(c is .Not(_)) && !(c is .AtLeast { .. })
-}
-
-/// Adds everything that `conditions` connect to what's in `known`, apart from what's in `without`.
-priv fn connect(conditions: [Condition], mut known: Vec<u64>, without: Vec<u64>) {
-    let grew = true
-    while grew {
-        grew = false
-        for c in conditions {
-            let about = c.variables()
-            if !c.can_find() || !about.any({ v => known.contains(v) }) {
-                continue
-            }
-            for v in about {
-                if !known.contains(v) && !without.contains(v) {
-                    known.push(v)
-                    grew = true
-                }
-            }
-        }
-    }
-}
-
-/// The variables on the side of the calls in some conditions, and those on the side of the functions that they're to, which
-/// can be in another file. Both are empty without such a call.
-priv fn both_sides(conditions: Vec<Condition>, all: Vec<Definition>, numbers: Map<str, u64>) -> (Vec<u64>, Vec<u64>) {
-    let functions: Vec<u64> = []
-    for c in conditions {
-        functions.append_move(c.functions(all, numbers, 50))
-    }
-    if functions.is_empty() {
-        return ([], [])
-    }
-    // What the first call is connected to without its function.
-    let about_functions = [c.clone() for c in conditions if c.functions(all, numbers, 50).is_empty() && c.can_find() && c.variables().any({ v => functions.contains(v) })]
-    let start: Vec<u64> = []
-    let any_caller: Vec<u64> = []
-    for c in conditions {
-        if !c.functions(all, numbers, 50).is_empty() {
-            for v in c.variables() {
-                if !functions.contains(v) {
-                    any_caller.push(v)
-                    if !about_functions.any({ a => a.variables().contains(v) }) {
-                        start.push(v)
-                    }
-                }
-            }
-        }
-    }
-    if start.is_empty() && !any_caller.is_empty() {
-        start.push(any_caller[0])
-    }
-    connect([c.clone() for c in conditions if !c.variables().any({ v => functions.contains(v) })], mut start, [])
-    let later = functions.clone()
-    connect(conditions, mut later, start)
-    (start, later)
-}
-
-/// The same conditions in an order that goes from a call to its function, and from there to what that's connected to. What's
-/// named on its own is only looked for in the file that's being checked, so `Helper is function` has to come later. All
-/// of them have to be true, so the order doesn't change anything else.
-priv fn functions_first(conditions: Vec<Condition>, all: Vec<Definition>, numbers: Map<str, u64>) -> Vec<Condition> {
-    let left: Vec<Condition> = [match c {
-        .Not(inner) => .Not(functions_first(inner, all, numbers))
-        .Any(inner) => .Any(functions_first(inner, all, numbers))
-        .All(inner) => .All(functions_first(inner, all, numbers))
-        .AtLeast { count, variable, inside, line } => .AtLeast { count, variable, inside: functions_first(inside, all, numbers), line }
-        _ => c.clone()
-    } for c in conditions]
-    let (start, later) = both_sides(left, all, numbers)
-    if later.is_empty() {
-        return left
-    }
-    let out = [c.clone() for c in left if !c.variables().any({ v => later.contains(v) })]
-    left = [c.clone() for c in left if c.variables().any({ v => later.contains(v) })]
-    let known = start.clone()
-    for c in out {
-        known.append_move(c.variables())
-    }
-    while !left.is_empty() {
-        let at = 0
-        for i in 0..left.len() {
-            let about = left[i].variables()
-            let callers: Vec<u64> = if left[i] is .Test(a) && a.verb == .CallsDeclared { [a.subject] } else { about.clone() }
-            let is_next = if left[i].can_find() { callers.any({ v => known.contains(v) }) } else { about.all({ v => known.contains(v) || !left.any({ c => c.can_find() && c.variables().contains(v) }) }) }
-            if is_next {
-                at = i
-                break
-            }
-        }
-        known.append_move(left[at].variables())
-        out.push(left[at].clone())
-        left = [left[i].clone() for i in 0..left.len() if i != at]
-    }
-    out
-}
-
-/// How many calls to functions these conditions can follow, one after the other at most.
-priv fn calls_among(conditions: Vec<Condition>, all: Vec<Definition>, numbers: Map<str, u64>, depth: u64) -> u64 {
-    let n: u64 = 0
-    for c in conditions {
-        n += match c {
-            .Test(a) => if a.verb == .CallsDeclared { 1u64 } else { 0u64 }
-            .Use { matcher, .. } => {
-                let most: u64 = 0
-                if depth > 0 && numbers.lookup(matcher) is .Some(k) {
-                    for v in all[k].variants {
-                        most = std.num.max(most, calls_among(v.conditions, all, numbers, depth - 1))
-                    }
-                }
-                most
-            }
-            .Not(inner) => calls_among(inner, all, numbers, depth)
-            .Any(inner) => calls_among(inner, all, numbers, depth)
-            .All(inner) => calls_among(inner, all, numbers, depth)
-            .AtLeast { inside, .. } => calls_among(inside, all, numbers, depth)
-        }
-    }
-    n
-}
-
 /// Whether what a rule reports can be in another file than the one that's being checked.
 pub fn Program.reports_elsewhere(p: Program, rule: u64) -> bool {
-    let d = p.definitions[rule]
-    let .Some(r) = d.report else { return false }
-    p.asks_for_calls && p.goes_to_functions(rule) && d.variants.any({ v => both_sides(v.conditions, p.definitions, p.by_name).1.contains(r.at) })
+    p.asks_for_calls && p.reports_away.contains(rule)
 }
 
 /// Says which rules will run, so that nothing is worked out for those that don't.
@@ -323,9 +16,11 @@ pub fn Program.run_only(mut p: Program, rules: Vec<u64>) {
     let langs: Vec<Lang> = []
     for r in rules {
         for n in p.behind(p.definitions[r].name) {
-            if p.find(n) is .Some(k) && p.goes_to_functions(k) {
+            if p.find(n) is .Some(k) && k < p.calling.len() {
                 for lang in p.calling[k] {
-                    add_language(mut langs, lang)
+                    if !langs.contains(lang) {
+                        langs.push(lang)
+                    }
                 }
             }
         }
@@ -334,170 +29,195 @@ pub fn Program.run_only(mut p: Program, rules: Vec<u64>) {
     p.called_in = langs
 }
 
-/// The files with functions that calls in these files are to, apart from those that are here already.
-pub fn Program.files_called(p: Program, files: [SourceFile]) -> Vec<str> {
-    let seen: Set<u64> = Set.new()
+/// Keeps a file, because rules need others to check it or because a call in one of those leads to it.
+pub fn Program.hold(mut p: Program, move f: SourceFile) {
+    if p.numbers.lookup(f.path) is .Some(n) && !p.held.contains(n) {
+        p.held.insert(n, p.files.len())
+        p.files.push(move f)
+    }
+}
+
+/// The paths of the files with functions that something asked about, apart from those that are here already. They're only
+/// given once, so a file that can't be read isn't asked for again.
+pub fn Program.missing(mut p: Program, wanted: Vec<u64>) -> Vec<str> {
     let out: Vec<str> = []
-    for f in files {
-        let me = p.numbers.lookup(f.path) ?? NONE
-        let (from, to) = f.places(CALL)
-        for place in from..to {
-            let target = p.resolve(f, f.at_place(place))
-            if target != NONE && file_of(target) != me && !p.held.contains(file_of(target)) && seen.insert(file_of(target)) {
-                out.push(p.paths[file_of(target)].clone())
-            }
+    for n in wanted {
+        if !p.held.contains(n) && p.asked.insert(n) {
+            out.push(p.numbers.keys_view()[n].clone())
         }
     }
     out
 }
 
-/// Keeps a file that calls lead to.
-pub fn Program.hold(mut p: Program, move f: SourceFile) {
-    if p.numbers.lookup(f.path) is .Some(n) && !p.held.contains(n) {
-        p.held.insert(n, p.others.len())
-        p.others.push(move f)
+/// Keeps which functions the calls are to, for when their file is tried again.
+pub fn Program.remember(mut p: Program, move found: Map<u64, Resolution>) {
+    for c in found.keys_view() {
+        if found.lookup(c) is .Some(r) {
+            p.resolved.insert(c, r)
+        }
     }
 }
 
-/// The place in `others` of the file that something is in. Only what's in one of them ever gets a number like that.
-pub fn Program.place_of(p: Program, v: u64) -> u64 {
-    p.held.lookup(file_of(v)) ?? NONE
+/// The function that call `c` in file `f` is to. Each call is only worked out once.
+priv fn Program.resolved_in(p: Program, f: SourceFile, c: u64, mut answers: Answers) -> Resolution {
+    let .Some(me) = p.numbers.lookup(f.path) else { return .Unknown }
+    let key = Ref.new(me, c).number()
+    if answers.targets.lookup(key) is .Some(known) {
+        return known
+    }
+    if p.resolved.lookup(key) is .Some(known) {
+        return known
+    }
+    let found = p.resolve(f, c, mut answers)
+    answers.targets.insert(key, found)
+    found
 }
 
-/// The function that call `c` in file `f` is to, as a file being checked sees it: `home` is that file's number.
+/// The function that call `c` in file `f` is to, as a match in the file that's being checked has it: `home` is that file's
+/// number. `NONE` when that isn't clear, or when its file isn't here. Then that's asked for.
 priv fn Program.target_of(p: Program, f: SourceFile, c: u64, home: u64, mut answers: Answers) -> u64 {
-    let target = answers.targets.lookup(c) ?? UNSURE
-    if target == UNSURE {
-        target = p.resolve(f, c)
-        answers.targets.insert(c, target)
+    let .To(target) = p.resolved_in(f, c, mut answers) else { return NONE }
+    if target.file() == home {
+        return target.entity()
     }
-    if target == NONE {
+    let place = p.place_of(target.file())
+    if place == NONE {
+        // One that was asked for and still isn't here can't be read.
+        if !p.asked.contains(target.file()) && !answers.wanted.contains(target.file()) {
+            answers.wanted.push(target.file())
+        }
         return NONE
     }
-    if file_of(target) == home {
-        return target % ELSEWHERE
-    }
-    let place = p.place_of(target)
     // It can have changed since the first time it was read.
-    if place == NONE || target % ELSEWHERE >= p.others[place].entities.len() || p.others[place].entities[target % ELSEWHERE].kind() != FUNCTION {
-        return NONE
-    }
-    target
+    let all = p.files[place].entities
+    if target.entity() < all.len() && all[target.entity()].kind() == FUNCTION { target.number() } else { NONE }
 }
 
-/// What's known about one of `others`. Counts on from what has been tried so far.
+/// What's known about one of `files`. Counts on from what has been tried so far.
 priv fn Answers.enter(mut a: Answers, place: u64) -> Answers {
     let inner = a.elsewhere.remove(place) ?? Answers.new()
-    inner.steps = a.steps
-    inner.reads = a.reads
-    inner.gave_up = a.gave_up
+    a.pass_on(mut inner)
     inner
 }
 
 priv fn Answers.leave(mut a: Answers, place: u64, move inner: Answers) {
-    a.steps = inner.steps
-    a.reads = inner.reads
-    a.gave_up = inner.gave_up
+    inner.pass_on(mut a)
     a.elsewhere.insert(place, inner)
 }
 
+/// Gives what's about the whole question to the answers about another file.
+pub fn Answers.pass_on(mut a: Answers, mut to: Answers) {
+    to.steps = a.steps
+    to.reads = a.reads
+    to.gave_up = a.gave_up
+    to.wanted = std.mem.take(mut a.wanted)
+    to.targets = std.mem.replace(mut a.targets, Map.new())
+}
+
+/// Whether a call can be to a function with the name that a rule asks for, if it does.
+pub fn Program.could_be_named(p: Program, a: Atom, f: SourceFile, c: u64) -> bool {
+    if a.text.is_empty() {
+        return true
+    }
+    let called = f.entities[c].name.clone()
+    // `block.invoke()` is to `block`.
+    called.ends_with(".invoke") || p.text_matches(a, f.declared_name(called))
+}
+
 /// The function or variable that a call is to, when the call can be in another file.
-priv fn Program.called_by(p: Program, f: SourceFile, c: u64, mut answers: Answers) -> u64 {
+priv fn Program.called_by(p: Program, a: Atom, f: SourceFile, c: u64, mut answers: Answers) -> u64 {
     let home = p.numbers.lookup(f.path) ?? NONE
-    if !is_elsewhere(c) {
-        if f.entities[c].kind() != CALL {
-            return NONE
-        }
+    let (g, call) = p.at(f, c)
+    if g.entities[call].kind() != CALL || !p.could_be_named(a, g, call) {
+        return NONE
+    }
+    let .Some(away) = elsewhere(c) else {
         let target = p.target_of(f, c, home, mut answers)
         return if target == NONE { f.variable_invoked(c) } else { target }
     }
-    let place = p.place_of(c)
-    if p.others[place].entities[c % ELSEWHERE].kind() != CALL {
-        return NONE
-    }
+    let place = p.place_of(away.file())
     let inner = answers.enter(place)
-    let target = p.target_of(p.others[place], c % ELSEWHERE, home, mut inner)
+    let target = p.target_of(g, call, home, mut inner)
     answers.leave(place, move inner)
-    if target == NONE {
-        target = p.others[place].variable_invoked(c % ELSEWHERE)
-        if target != NONE {
-            target = number_in(file_of(c), target)
-        }
+    if target != NONE {
+        return target
     }
-    target
+    let variable = g.variable_invoked(call)
+    if variable == NONE { NONE } else { Ref.new(away.file(), variable).number() }
 }
 
 /// Whether a condition is true when it's about a call to a function, or something in another file.
 pub fn Program.is_true_elsewhere(p: Program, a: Atom, f: SourceFile, s: u64, o: u64, mut answers: Answers) -> bool {
     if a.verb == .CallsDeclared {
-        return answers.may_read(1) && p.called_by(f, s, mut answers) == o
+        return answers.may_read(1) && p.called_by(a, f, s, mut answers) == o
     }
-    let is_same = (a.subject == NONE || is_elsewhere(s)) && (a.object == NONE || is_elsewhere(o)) && (a.subject == NONE || a.object == NONE || file_of(s) == file_of(o))
+    let (subject, object) = (elsewhere(s), elsewhere(o))
+    let file = if subject is .Some(r) { r.file() } else if object is .Some(r) { r.file() } else { NONE }
+    let is_same = (a.subject == NONE || (subject is .Some(r) && r.file() == file)) && (a.object == NONE || (object is .Some(r) && r.file() == file))
     if a.subject != NONE && is_same {
-        let place = p.place_of(s)
+        let place = p.place_of(file)
         let inner = answers.enter(place)
-        let m: Vec<u64> = [s % ELSEWHERE, if o == NONE { NONE } else { o % ELSEWHERE }]
         let local = a.clone()
         local.subject = 0
         local.object = if a.object == NONE { NONE } else { 1 }
-        let is_so = p.is_true(local, p.others[place], m, mut inner)
+        let is_so = p.is_true(local, p.files[place], [p.at(f, s).1, p.at(f, o).1], mut inner)
         answers.leave(place, move inner)
         return is_so
     }
     // Between two files, only names and uses mean something.
+    let (g, one) = p.at(f, s)
+    let (h, other) = p.at(f, o)
     match a.verb {
         .Named => {
-            let name = p.name_at(f, o)
-            !name.is_empty() && name == (if s == NONE { file_name(f.path) } else { p.name_at(f, s) })
+            let name = h.short_name(other)
+            !name.is_empty() && name == (if one == NONE { file_name(f.path) } else { g.short_name(one) })
         }
         .Written => {
-            let text = if is_elsewhere(o) { p.others[p.place_of(o)].written(o % ELSEWHERE) } else { f.written(o) }
-            !text.is_empty() && text == (if is_elsewhere(s) { p.others[p.place_of(s)].written(s % ELSEWHERE) } else { f.written(s) })
+            let text = h.written(other)
+            !text.is_empty() && text == g.written(one)
         }
         .Uses => p.uses_elsewhere(f, s, o, mut answers)
         _ => false
     }
 }
 
-priv fn Program.name_at(p: Program, f: SourceFile, v: u64) -> str {
-    if is_elsewhere(v) { p.others[p.place_of(v)].short_name(v % ELSEWHERE) } else { f.short_name(v) }
-}
-
 /// Whether code in one file uses a function or property that's in another. Code is `s`, or all of `f` when that's `NONE`.
 priv fn Program.uses_elsewhere(p: Program, f: SourceFile, s: u64, o: u64, mut answers: Answers) -> bool {
-    let home = p.numbers.lookup(f.path) ?? NONE
-    let code = if s != NONE && is_elsewhere(s) { file_of(s) } else { home }
-    let from = if s == NONE { 0u64 } else { s % ELSEWHERE }
-    let place = if code == home { NONE } else { p.place_of(s) }
-    let to = if s == NONE { f.entities.len() } else if place == NONE { f.entities[from].next() } else { p.others[place].entities[from].next() }
+    let (g, code) = p.at(f, s)
+    let (from, to): (u64, u64) = if code == NONE { (0, g.entities.len()) } else { (code, g.entities[code].next()) }
     if !answers.may_read(to - from) {
         return false
     }
-    if is_elsewhere(o) {
-        p.uses_from(if place == NONE { f } else { p.others[place] }, from, to, p.others[p.place_of(o)], file_of(o), o % ELSEWHERE, code)
+    let (h, d) = p.at(f, o)
+    let declared = Ref.new(p.numbers.lookup(h.path) ?? return false, d)
+    if elsewhere(s) is .Some(r) {
+        let place = p.place_of(r.file())
+        let inner = answers.enter(place)
+        let is_used = p.uses_from(g, from, to, h, declared, mut inner)
+        answers.leave(place, move inner)
+        is_used
     } else {
-        p.uses_from(if place == NONE { f } else { p.others[place] }, from, to, f, home, o, code)
+        p.uses_from(g, from, to, h, declared, mut answers)
     }
 }
 
-/// Whether something from `from` to `to` in file `f` uses `d`, which is in file `other`. `code` and `home` are their
-/// numbers.
-priv fn Program.uses_from(p: Program, f: SourceFile, from: u64, to: u64, other: SourceFile, home: u64, d: u64, code: u64) -> bool {
-    let declared = other.entities[d]
+/// Whether something from `from` to `to` in file `f` uses `d`, which is in file `other`.
+priv fn Program.uses_from(p: Program, f: SourceFile, from: u64, to: u64, other: SourceFile, d: Ref, mut answers: Answers) -> bool {
+    let declared = other.entities[d.entity()]
     if declared.kind() == FUNCTION {
         for i in from..to {
-            if f.entities[i].kind() == CALL && p.resolve(f, i) == number_in(home, d) {
+            if f.entities[i].kind() == CALL && f.declared_name(f.entities[i].name) == declared.name && p.resolved_in(f, i, mut answers) == .To(d) {
                 return true
             }
         }
         return false
     }
     // Nobody else sees what's local or private.
-    if !declared.is(PROPERTY) || declared.is(LOCAL) || other.is_private(d) {
+    if !declared.is(PROPERTY) || declared.is(LOCAL) || other.is_unseen(d.entity()) {
         return false
     }
-    let around = declared.parent()
-    let on = if around == NONE { NONE } else { p.calls.by_entity.lookup((home, around)) ?? UNSURE }
+    let me = p.numbers.lookup(f.path) ?? return false
+    let on = p.calls.type_at(d.file(), declared.parent())
     for i in from..to {
         let kind = f.entities[i].kind()
         if kind != CALL && kind != REFERENCE {
@@ -513,34 +233,30 @@ priv fn Program.uses_from(p: Program, f: SourceFile, from: u64, to: u64, other: 
         if f.has_part(i, RECEIVER) && names.len() == 1 {
             continue
         }
-        if on == NONE {
-            return f.lang == .Swift || f.package == other.package || f.names(declared.name, "${other.package}.${declared.name}")
+        let wanted: u64 = match on {
+            .Nothing => return f.lang == .Swift || f.package == other.package || f.names(declared.name, "${other.package}.${declared.name}")
+            .Unclear => return false
+            .Type(t) => t
         }
-        for h in f.owners(i) {
-            if HOME_MARKS.has(f.entities[h].kind()) {
-                if on != UNSURE && p.is_or_extends(p.calls.by_entity.lookup((code, h)) ?? UNSURE, on) {
-                    return true
-                }
-                break
-            }
+        let home = f.home_of(i)
+        if home != NONE && p.calls.type_at(me, home) is .Type(t) && p.calls.is_or_extends(t, wanted) {
+            return true
         }
     }
     false
 }
 
 /// Whether type `t` is type `wanted`, or extends it.
-priv fn Program.is_or_extends(p: Program, t: u64, wanted: u64) -> bool {
+priv fn Calls.is_or_extends(k: Calls, t: u64, wanted: u64) -> bool {
     let all: Vec<u64> = [t]
     let i: u64 = 0
     while i < all.len() && i < MOST_PARENTS {
         if all[i] == wanted {
             return true
         }
-        if all[i] < p.calls.types.len() {
-            for parent in p.calls.types[all[i]].parents {
-                if !all.contains(parent) {
-                    all.push(parent)
-                }
+        for parent in k.types[all[i]].parents {
+            if parent is .Type(up) && !all.contains(up) {
+                all.push(up)
             }
         }
         i += 1
@@ -559,7 +275,7 @@ pub fn Program.step_elsewhere(p: Program, a: Atom, f: SourceFile, m: Vec<u64>, m
                 return
             }
             let c = if m[a.subject] == NONE { f.at_place(place) } else { m[a.subject] }
-            let target = p.called_by(f, c, mut answers)
+            let target = p.called_by(a, f, c, mut answers)
             if target != NONE && (m[a.object] == NONE || m[a.object] == target) {
                 let next = m.clone()
                 next[a.subject] = c
@@ -569,24 +285,25 @@ pub fn Program.step_elsewhere(p: Program, a: Atom, f: SourceFile, m: Vec<u64>, m
         }
         return
     }
-    // One of the two has been found. The other one is in the same file.
-    let is_subject = a.subject != NONE && m[a.subject] != NONE
-    let known = if is_subject { m[a.subject] } else { m[a.object] }
     if a.subject == NONE {
         return
     }
-    let place = p.place_of(known)
+    // One of the two has been found. The other one is in the same file.
+    let is_subject = m[a.subject] != NONE
+    let known = if is_subject { m[a.subject] } else { m[a.object] }
+    let .Some(r) = elsewhere(known) else { return }
+    let place = p.place_of(r.file())
     let inner = answers.enter(place)
     let local = a.clone()
     local.subject = 0
     local.object = 1
     let found: Vec<Vec<u64>> = []
-    p.step_atom(local, p.others[place], if is_subject { [known % ELSEWHERE, NONE] } else { [NONE, known % ELSEWHERE] }, mut found, mut inner)
+    p.step_atom(local, p.files[place], if is_subject { [r.entity(), NONE] } else { [NONE, r.entity()] }, mut found, mut inner)
     answers.leave(place, move inner)
     for x in found {
         let next = m.clone()
-        next[a.subject] = number_in(file_of(known), x[0])
-        next[a.object] = number_in(file_of(known), x[1])
+        next[a.subject] = Ref.new(r.file(), x[0]).number()
+        next[a.object] = Ref.new(r.file(), x[1]).number()
         out.push(move next)
     }
     if !(a.verb is .Uses | .Named | .Written) {

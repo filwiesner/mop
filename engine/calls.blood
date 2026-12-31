@@ -3,30 +3,52 @@ namespace mop
 // Which function a call is to, as in `Call calls Helper`. Rules say that code is fine or wrong because of this, so
 // there's no answer whenever more than one function could be meant. It only costs something when a rule asks.
 
-/// Things in other files have numbers from here on: which file it is, and the number of the thing in it.
-const ELSEWHERE: u64 = 4294967296
-
-/// Something that isn't clear, such as a type when several have its name.
-const UNSURE: u64 = NONE - 1
-
 /// How many types to go up, in case they extend each other in a circle.
 const MOST_PARENTS: u64 = 100
 
 /// Kinds that mean the same as `this`, inside of a type.
 const HOME_MARKS: Marks = TYPE_MARKS.with(EXTENSION)
 
-/// Functions that give a lambda another `this`.
-const SCOPE_FUNCTIONS: str = " with apply run buildString buildList buildSet buildMap "
-
 /// Types that a text, number or truth value can be told apart by.
 const TEXTS: str = " String Character Char Substring CharSequence "
 const NUMBERS: str = " Int Int8 Int16 Int32 Int64 UInt UInt8 UInt16 UInt32 UInt64 Long Short Byte ULong UShort UByte Float Double CGFloat Decimal "
 const TRUTHS: str = " Bool Boolean "
 
+/// Which function a call is to. The compiler would say the same whenever it's `To`.
+@derive(Copy, Eq)
+pub enum Resolution {
+    To(Ref)
+    /// More than one function in the project fits.
+    Ambiguous
+    /// There's too little to go by, or nothing in the project fits.
+    Unknown
+}
+
+/// The type that a function or call is on.
+@derive(Copy, Eq)
+pub enum On {
+    /// It's on nothing, or on something that nothing in the project is about.
+    Nothing
+    /// Several types have the name, for example.
+    Unclear
+    /// Its number in `Calls.types`.
+    Type(u64)
+}
+
+/// What a text, number or truth value can be told apart by.
+@derive(Copy, Eq)
+pub enum Value {
+    Text
+    Number
+    Truth
+    Other
+}
+
 /// What a file tells others about its functions and types.
-priv struct FileCalls {
+pub struct FileCalls {
     types: Vec<TypeFacts> = []
-    functions: Vec<Signature> = []
+    /// With their names.
+    functions: Vec<(str, Signature)> = []
     /// Properties that aren't local, and the type they're in, or `NONE`. They can hold a function.
     properties: Vec<(str, u64)> = []
     /// Functions around the place where the parser lost track. Some may be missing from `functions`.
@@ -35,31 +57,31 @@ priv struct FileCalls {
 }
 
 /// A type or a Swift extension.
-priv struct TypeFacts {
+pub struct TypeFacts {
     entity: u64
     /// With the types around it: `Outer.Inner`.
     path: str
     parents: Vec<str> = []
     is_extension: bool = false
-    is_private: bool = false
+    /// Other files can't see it.
+    is_hidden: bool = false
     is_object: bool = false
     /// The entity of the class a companion is in, or `NONE`.
     companion_of: u64 = NONE
 }
 
-priv struct Signature {
+pub struct Signature {
     file: u64 = NONE
     entity: u64
-    name: str
     takes: Vec<Taken> = []
     /// The type or extension it's declared in, or `NONE`.
     home: u64 = NONE
     /// What a Kotlin extension is on, as it's written.
     receiver: str = ""
-    /// The number of the type it's called on, `NONE` when it's on nothing, or `UNSURE`.
-    on: u64 = NONE
+    on: On = .Nothing
     is_static: bool = false
-    is_private: bool = false
+    /// Other files can't see it.
+    is_hidden: bool = false
     is_local: bool = false
     /// Can't be placed: a member of an anonymous object, or an extension that's a member too.
     is_odd: bool = false
@@ -68,57 +90,77 @@ priv struct Signature {
 }
 
 /// A parameter, as a call sees it.
-priv struct Taken {
+pub struct Taken {
     label: str
-    type: str
+    value: Value
     has_default: bool
     is_repeated: bool
 }
 
+/// What a call gives.
+pub struct Arguments {
+    labels: Vec<str> = []
+    /// Only when a function with the name can be told apart by them.
+    values: Vec<Value> = []
+    lambdas: u64 = 0
+}
+
 /// A type in the project, or the name of one that isn't.
-priv struct KnownType {
+pub struct KnownType {
     file: u64 = NONE
     facts: TypeFacts
-    parents: Vec<u64> = []
-    companion: u64 = NONE
+    parents: Vec<On> = []
+    companion: Option<u64> = .None
 }
 
 /// All functions and types of a project.
-priv struct Calls {
+pub struct Calls {
     /// By "kotlin name" or "swift name".
     functions: Map<str, Vec<Signature>> = Map.new()
     types: Vec<KnownType> = []
     by_name: Map<str, Vec<u64>> = Map.new()
-    by_entity: Map<(u64, u64), u64> = Map.new()
-    /// The same for properties, with the number of the type they're in, or `NONE`.
-    properties: Map<str, Vec<u64>> = Map.new()
+    by_entity: Map<(u64, u64), On> = Map.new()
+    /// Properties that have the name of a function, and what they're in.
+    properties: Map<str, Vec<On>> = Map.new()
     unread: Set<str> = Set.new()
+    /// Kotlin functions that take a lambda with another `this`.
     scopes: Set<str> = Set.new()
 }
 
-/// What came of looking in one place.
-@derive(Copy)
-priv enum Sought {
-    Nothing
-    /// More than one fits, or one that can't be used, so looking further would find the wrong one.
-    Unclear
-    One(u64)
-}
-
-pub fn is_elsewhere(v: u64) -> bool {
-    v >= ELSEWHERE && v != NONE
-}
-
-priv fn number_in(file: u64, e: u64) -> u64 {
-    (file + 1) * ELSEWHERE + e
-}
-
-priv fn file_of(v: u64) -> u64 {
-    v / ELSEWHERE - 1
+/// The type or extension `e` in a file, which can be `NONE`.
+pub fn Calls.type_at(k: Calls, file: u64, e: u64) -> On {
+    if e == NONE { .Nothing } else { k.by_entity.lookup((file, e)) ?? .Unclear }
 }
 
 pub fn SourceFile.is_private(f: SourceFile, e: u64) -> bool {
     f.has_modifier(e, "private") || f.has_modifier(e, "fileprivate")
+}
+
+/// Whether other files can't see `e`, because of its own modifier or one around it. Swift's `private extension` makes
+/// everything in it private that doesn't say something else.
+pub fn SourceFile.is_unseen(f: SourceFile, e: u64) -> bool {
+    let at = e
+    while at != NONE {
+        if f.is_private(at) {
+            return true
+        }
+        let home = f.entities[at].parent()
+        if home != NONE && f.entities[home].kind() == EXTENSION && ["internal", "package", "public", "open"].any({ m => f.has_modifier(at, m) }) {
+            // What an extension is on has its own say, but that can be in another file.
+            home = f.entities[home].parent()
+        }
+        at = home
+    }
+    false
+}
+
+/// The closest type or extension around `e`, or `NONE`.
+pub fn SourceFile.home_of(f: SourceFile, e: u64) -> u64 {
+    let at = f.entities[e].parent()
+    while at != NONE && !HOME_MARKS.has(f.entities[at].kind()) {
+        at = f.entities[at].parent()
+    }
+    at
 }
 
 /// The path of the type or extension `e`: `Outer.Inner`.
@@ -157,12 +199,12 @@ priv fn calls_in(f: SourceFile) -> FileCalls {
                 path: f.type_path(e)
                 parents
                 is_extension: kind == EXTENSION
-                is_private: f.is_private(e)
+                is_hidden: f.is_unseen(e)
                 is_object: kind == OBJECT
                 companion_of: if f.has_modifier(e, "companion") { one.parent() } else { NONE }
             })
         } else if kind == FUNCTION {
-            out.functions.push(f.signature(e))
+            out.functions.push((one.name.clone(), f.signature(e)))
         } else if one.is(PROPERTY) && !one.is(LOCAL) {
             out.properties.push((one.name.clone(), one.parent()))
         }
@@ -181,10 +223,9 @@ priv fn SourceFile.signature(f: SourceFile, e: u64) -> Signature {
     let is_member = home != NONE && HOME_MARKS.has(f.entities[home].kind())
     let out = Signature {
         entity: e
-        name: one.name.clone()
         home: if is_member { home } else { NONE }
         is_static: f.lang == .Swift && (f.has_modifier(e, "static") || f.has_modifier(e, "class"))
-        is_private: f.is_private(e)
+        is_hidden: f.is_unseen(e)
         is_local: one.is(LOCAL)
     }
     let any_type: Vec<str> = []
@@ -210,7 +251,7 @@ priv fn SourceFile.taken(f: SourceFile, param: u64, mut gives_scope: bool) -> Ta
     gives_scope = gives_scope || (type != NONE && f.has_part(type, RECEIVER))
     Taken {
         label: if f.lang == .Swift { f.label_of(param) } else { f.entities[param].name.clone() }
-        type: if type == NONE { "" } else { f.entities[type].name.clone() }
+        value: if type == NONE { .Other } else { value_of(f.entities[type].name) }
         has_default: f.has_part(param, DEFAULT)
         is_repeated: f.has_modifier(param, "vararg") || f.has_modifier(param, "...")
     }
@@ -275,7 +316,7 @@ priv fn calls_together(mut files: Vec<Glance>) -> Calls {
             let same = out.by_name.remove(key) ?? []
             same.push(out.types.len())
             out.by_name.insert(key, same)
-            out.by_entity.insert((i, t.entity), out.types.len())
+            out.by_entity.insert((i, t.entity), .Type(out.types.len()))
             out.types.push(KnownType { file: i, facts: t.clone() })
         }
         for n in files[i].calls[0].unread {
@@ -284,8 +325,8 @@ priv fn calls_together(mut files: Vec<Glance>) -> Calls {
     }
     for k in 0..out.types.len() {
         let around = out.types[k].facts.companion_of
-        if around != NONE && out.by_entity.lookup((out.types[k].file, around)) is .Some(class_) {
-            out.types[class_].companion = k
+        if around != NONE && out.type_at(out.types[k].file, around) is .Type(class_) {
+            out.types[class_].companion = .Some(k)
         }
     }
     // What extends what, now that all types are known. Extensions can add to that.
@@ -294,13 +335,13 @@ priv fn calls_together(mut files: Vec<Glance>) -> Calls {
             continue
         }
         for t in files[i].calls[0].types {
-            let me = if t.is_extension { out.type_named(files, i, t.path, []) } else { out.by_entity.lookup((i, t.entity)) ?? NONE }
+            let me = if t.is_extension { out.type_named(files, i, t.path, []) } else { out.type_at(i, t.entity) }
             out.by_entity.insert((i, t.entity), me)
             let scope = scope_of(t.path)
             for parent in t.parents {
                 let known = out.type_named(files, i, parent, scope)
-                if me != UNSURE && me != NONE && !out.types[me].parents.contains(known) {
-                    out.types[me].parents.push(known)
+                if me is .Type(k) && !out.types[k].parents.contains(known) {
+                    out.types[k].parents.push(known)
                 }
             }
         }
@@ -311,14 +352,14 @@ priv fn calls_together(mut files: Vec<Glance>) -> Calls {
         }
         let lang = files[i].lang.name()
         let known = std.mem.take(mut files[i].calls[0].functions)
-        for s in move known {
+        for (name, s) in move known {
             s.file = i
             if !s.receiver.is_empty() {
                 s.on = out.type_named(files, i, s.receiver, [])
-            } else if s.home != NONE {
-                s.on = out.by_entity.lookup((i, s.home)) ?? UNSURE
+            } else {
+                s.on = out.type_at(i, s.home)
             }
-            let key = "$lang ${s.name}"
+            let key = "$lang $name"
             if s.gives_scope {
                 let _ = out.scopes.insert(key.clone())
             }
@@ -335,7 +376,7 @@ priv fn calls_together(mut files: Vec<Glance>) -> Calls {
             let key = "${files[i].lang.name()} $name"
             if out.functions.contains(key) {
                 let same = out.properties.remove(key) ?? []
-                same.push(if home == NONE { NONE } else { out.by_entity.lookup((i, home)) ?? UNSURE })
+                same.push(out.type_at(i, home))
                 out.properties.insert(key, same)
             }
         }
@@ -354,33 +395,33 @@ priv fn scope_of(path: str) -> Vec<str> {
     out
 }
 
-/// The number of the type that `written` means in file `i`, inside the types in `scope`. One that isn't in the project
-/// gets a number too, so that extensions of it can be told apart.
-priv fn Calls.type_named(mut k: Calls, files: Vec<Glance>, i: u64, written: str, scope: Vec<str>) -> u64 {
+/// The type that `written` means in file `i`, inside the types in `scope`. One that isn't in the project gets a number too,
+/// so that extensions of it can be told apart.
+priv fn Calls.type_named(mut k: Calls, files: Vec<Glance>, i: u64, written: str, scope: Vec<str>) -> On {
     let found = k.find_type(files[i].lang, i, files[i].package, files[i].calls[0].imports, written, scope, { n => files[n].package.clone() })
-    if found != NONE {
+    if found != .Nothing {
         return found
     }
     let key = "${files[i].lang.name()}? ${last_segment(written)}"
     if k.by_name.lookup(key) is .Some(same) {
-        return same[0]
+        return .Type(same[0])
     }
     k.types.push(KnownType { facts: TypeFacts { entity: NONE, path: last_segment(written) } })
     k.by_name.insert(key, [k.types.len() - 1])
-    k.types.len() - 1
+    .Type(k.types.len() - 1)
 }
 
-/// The same for a file that's being checked. `NONE` when nothing in the project says anything about it.
-priv fn Program.type_in(p: Program, f: SourceFile, me: u64, written: str, scope: Vec<str>) -> u64 {
+/// The same for a file that's being checked. `Nothing` when nothing in the project says anything about it.
+priv fn Program.type_in(p: Program, f: SourceFile, me: u64, written: str, scope: Vec<str>) -> On {
     let found = p.calls.find_type(f.lang, me, f.package, f.imports, written, scope, { n => p.packages[n].clone() })
-    if found != NONE {
+    if found != .Nothing {
         return found
     }
-    (p.calls.by_name.lookup("${f.lang.name()}? ${last_segment(written)}") ?? [NONE])[0]
+    if p.calls.by_name.lookup("${f.lang.name()}? ${last_segment(written)}") is .Some(same) { .Type(same[0]) } else { .Nothing }
 }
 
-/// The type in the project with this name, `UNSURE` when there are several, or `NONE`.
-priv fn Calls.find_type(k: Calls, lang: Lang, me: u64, package: str, imports: Vec<Import>, written: str, scope: Vec<str>, package_of: (u64) -> str) -> u64 {
+/// The type in the project with this name, if there's one.
+priv fn Calls.find_type(k: Calls, lang: Lang, me: u64, package: str, imports: Vec<Import>, written: str, scope: Vec<str>, package_of: (u64) -> str) -> On {
     let path = written.clone()
     let imported = ""
     for one in imports {
@@ -397,7 +438,7 @@ priv fn Calls.find_type(k: Calls, lang: Lang, me: u64, package: str, imports: Ve
     let hidden = false
     for t in same {
         let one = k.types[t]
-        if one.facts.is_private && one.file != me {
+        if one.facts.is_hidden && one.file != me {
             continue
         }
         let full = one.facts.path.clone()
@@ -428,39 +469,35 @@ priv fn Calls.find_type(k: Calls, lang: Lang, me: u64, package: str, imports: Ve
             hidden = true
         }
     }
-    if at_top.len() == 1 { at_top[0] } else if at_top.is_empty() && !hidden { NONE } else { UNSURE }
+    if at_top.len() == 1 { .Type(at_top[0]) } else if at_top.is_empty() && !hidden { .Nothing } else { .Unclear }
 }
 
-/// Which function call `c` is to, as a number that says which file it's in, or `NONE` when that isn't clear.
-pub fn Program.resolve(p: Program, f: SourceFile, c: u64) -> u64 {
+/// Which function call `c` is to.
+pub fn Program.resolve(p: Program, f: SourceFile, c: u64, mut answers: Answers) -> Resolution {
     if f.entities[c].kind() != CALL || f.error_at is .Some(_) {
-        return NONE
+        return .Unknown
     }
     let called = f.entities[c].name.clone()
     let receiver = f.part_of(c, RECEIVER)
     let is_alone = receiver == NONE && !called.contains(".")
     let name = if is_alone { f.declared_name(called) } else { last_segment(called) }
     let key = "${f.lang.name()} $name"
-    let .Some(same) = p.calls.functions.get_view(key) else { return NONE }
-    let .Some(me) = p.numbers.lookup(f.path) else { return NONE }
-    // `Row()` creates a `Row` if there's a type with that name.
-    if p.calls.unread.contains(key) || p.calls.by_name.contains(key) {
-        return NONE
+    let .Some(same) = p.calls.functions.get_view(key) else { return .Unknown }
+    let .Some(me) = p.numbers.lookup(f.path) else { return .Unknown }
+    // `Row()` creates a `Row` if there's a type with that name. `.edit()` is on something that isn't written.
+    if p.calls.unread.contains(key) || p.calls.by_name.contains(key) || (!is_alone && receiver == NONE) {
+        return .Unknown
     }
-    let s = Search { p, f, c, me, key, same }
-    let found = if is_alone {
-        s.from_inside(called)
-    } else if receiver == NONE {
-        // `.edit()`
-        Sought.Nothing
-    } else {
-        s.on_receiver(receiver)
-    }
-    if found is .One(e) { e } else { NONE }
+    let given = f.given_to(c, same.any({ x => x.takes.any({ t => t.value != .Other }) }))
+    let has_unnamed = answers.unnamed ?? (f.lang == .Kotlin && f.has_unnamed_receiver(0, f.src.len()))
+    answers.unnamed = .Some(has_unnamed)
+    let s = Search { p, f, c, me, key, same, given, has_unnamed, nesting: answers.nesting_of(f) }
+    (if is_alone { s.from_inside(called) } else { s.on_receiver(receiver) }) ?? .Unknown
 }
 
-/// The function that one call is to, while it's looked for.
-priv struct Search {
+/// The function that one call is to, while it's looked for. Looking in one place says nothing when nothing there has the
+/// name, so that the next one counts.
+pub struct Search {
     p: view Program
     f: view SourceFile
     c: u64
@@ -468,57 +505,49 @@ priv struct Search {
     key: str
     /// Every function with the name.
     same: view Vec<Signature>
+    given: Arguments
+    /// Whether the file has a Kotlin `fun B.() { }` without a name.
+    has_unnamed: bool
+    nesting: view Vec<u64>
 }
 
 /// What fits the call among some functions with its name.
-priv fn Search.choose(s: Search, among: Vec<u64>) -> Sought {
-    let fitting = [i for i in among if s.f.fits(s.c, s.same[i])]
-    if fitting.len() > 1 && !s.f.has_part(s.c, ARGUMENT) && !s.f.has_part(s.c, LAMBDA) {
+priv fn Search.choose(s: Search, among: Vec<u64>) -> Option<Resolution> {
+    if among.is_empty() {
+        return .None
+    }
+    let fitting = [i for i in among if s.fits(s.same[i])]
+    if fitting.len() > 1 && s.given.labels.is_empty() && s.given.lambdas == 0 {
         // Without arguments, one that takes none goes before one that doesn't need them.
         let exact = [i for i in fitting if s.same[i].takes.is_empty()]
         if !exact.is_empty() {
             fitting = exact
         }
     }
-    if fitting.len() == 1 && !s.same[fitting[0]].is_odd {
-        .One(number_in(s.same[fitting[0]].file, s.same[fitting[0]].entity))
-    } else if fitting.is_empty() && (among.is_empty() || s.f.lang == .Kotlin) {
-        Sought.Nothing
+    if fitting.len() > 1 {
+        .Some(.Ambiguous)
+    } else if fitting.len() == 1 {
+        let one = s.same[fitting[0]]
+        .Some(if one.is_odd { .Unknown } else { .To(Ref.new(one.file, one.entity)) })
+    } else if s.f.lang == .Kotlin {
+        .None
     } else {
         // Swift doesn't look further once something has the name.
-        .Unclear
+        .Some(.Unknown)
     }
 }
 
 /// `edit()`, which is the closest one around it.
-priv fn Search.from_inside(s: Search, called: str) -> Sought {
+priv fn Search.from_inside(s: Search, called: str) -> Option<Resolution> {
     let f = s.f
     if f.has_nearer(called, s.c) || f.is_bound_in_code(called, s.c, 0) {
-        return .Unclear
+        return .Some(.Unknown)
     }
-    // Local functions, from the inside out.
-    let blocks: Map<u64, Vec<u64>> = Map.new()
-    for i in 0..s.same.len() {
-        if s.same[i].is_local && s.same[i].file == s.me {
-            let block = f.block_of(s.same[i].entity)
-            if block != NONE && block < s.c && s.c < f.entities[block].next() {
-                let others = blocks.lookup(block) ?? []
-                others.push(i)
-                blocks.insert(block, others)
-            }
-        }
+    if s.locally() is .Some(found) {
+        return .Some(found)
     }
-    let order = blocks.keys_view().to_vec()
-    order.sort()
-    order.reverse()
-    for block in order {
-        let found = s.choose(blocks.lookup(block) ?? [])
-        if !(found is .Nothing) {
-            return found
-        }
-    }
-    if s.has_other_this() {
-        return .Unclear
+    if s.has_other_this() || f.may_be_cast("this", s.c) {
+        return .Some(.Unknown)
     }
     let is_static = false
     // Whether the types further out have an object here, and not only what's static.
@@ -527,21 +556,16 @@ priv fn Search.from_inside(s: Search, called: str) -> Sought {
     while at != NONE {
         let one = f.entities[at]
         let extended = if one.kind() == FUNCTION { f.part_of(at, RECEIVER) } else { NONE }
-        if extended != NONE {
-            let on = s.p.type_in(f, s.me, f.entities[extended].name, f.scope_at(at))
-            let found = s.on_type(on, true, false)
-            if !(found is .Nothing) {
-                return found
-            }
+        if extended != NONE && s.on_type(s.p.type_in(f, s.me, f.entities[extended].name, f.scope_at(at)), true, false) is .Some(found) {
+            return .Some(found)
         }
         if f.has_modifier(at, "static") || (one.kind() == FUNCTION && f.has_modifier(at, "class")) {
             is_static = true
         }
         if HOME_MARKS.has(one.kind()) {
-            let on = s.p.calls.by_entity.lookup((s.me, at)) ?? UNSURE
-            let found = s.on_type(on, (has_object && !is_static) || one.kind() == OBJECT, is_static || !has_object || f.lang == .Kotlin)
-            if !(found is .Nothing) {
-                return found
+            let of_object = (has_object && !is_static) || one.kind() == OBJECT
+            if s.on_type(s.p.calls.type_at(s.me, at), of_object, is_static || !has_object || f.lang == .Kotlin) is .Some(found) {
+                return .Some(found)
             }
             // Only an `inner` or local class belongs to an object of what's around it.
             has_object = has_object && (f.has_modifier(at, "inner") || one.is(LOCAL))
@@ -552,125 +576,109 @@ priv fn Search.from_inside(s: Search, called: str) -> Sought {
     s.at_top(called)
 }
 
-/// Whether the call is in an anonymous object, or in a lambda with another `this`, and could be to something of that.
-priv fn Search.has_other_this(s: Search) -> bool {
-    let f = s.f
-    if f.lang != .Kotlin {
-        return false
-    }
-    let homes: Vec<u64> = []
-    for o in f.owners(s.c) {
-        if HOME_MARKS.has(f.entities[o].kind()) {
-            homes.push(s.p.calls.by_entity.lookup((s.me, o)) ?? UNSURE)
+/// Local functions, from the inside out. In Kotlin they're only there from their declaration on.
+priv fn Search.locally(s: Search) -> Option<Resolution> {
+    let blocks: Map<u64, Vec<u64>> = Map.new()
+    for i in 0..s.same.len() {
+        let one = s.same[i]
+        if !one.is_local || one.file != s.me || (s.f.lang == .Kotlin && one.entity > s.c) {
+            continue
+        }
+        let block = s.f.block_of(one.entity)
+        if block != NONE && block < s.c && s.c < s.f.entities[block].next() {
+            let others = blocks.lookup(block) ?? []
+            others.push(i)
+            blocks.insert(block, others)
         }
     }
-    // Everything it could be to is in a type around it, or at the top level.
-    if s.same.all({ x => (x.is_private && x.file != s.me) || (!x.is_odd && (x.on == NONE || homes.contains(x.on))) }) {
-        return false
-    }
-    let at = f.entities[s.c].parent()
-    while at != NONE {
-        let one = f.entities[at]
-        let around = one.parent()
-        if one.kind() == FUNCTION && !one.is(LOCAL) && around != NONE && !HOME_MARKS.has(f.entities[around].kind()) {
-            return true
+    let order = blocks.keys_view().to_vec()
+    order.sort()
+    order.reverse()
+    for block in order {
+        let among = blocks.lookup(block) ?? []
+        if among.any({ i => !s.same[i].receiver.is_empty() }) {
+            return .Some(.Unknown)
         }
-        if one.kind() == CALL && f.is_in_lambda_of(s.c, at) {
-            let name = last_segment(one.name)
-            if SCOPE_FUNCTIONS.contains(" $name ") || s.p.calls.scopes.contains("kotlin $name") {
-                return true
-            }
-        }
-        at = around
-    }
-    false
-}
-
-/// Whether `e` is in a lambda that's given to `call`.
-priv fn SourceFile.is_in_lambda_of(f: SourceFile, e: u64, call: u64) -> bool {
-    for i in call + 1..e {
-        let one = f.entities[i]
-        if one.kind() == LAMBDA && one.next() > e && (one.parent() == call || one.inside() == call) {
-            return true
+        if s.choose(among) is .Some(found) {
+            return .Some(found)
         }
     }
-    false
+    .None
 }
 
 /// Functions of a type, then of what it extends, then Kotlin's extensions of all those.
-priv fn Search.on_type(s: Search, on: u64, of_object: bool, of_type: bool) -> Sought {
-    if on == NONE {
-        return .Nothing
-    }
-    if on == UNSURE {
-        return .Unclear
+priv fn Search.on_type(s: Search, on: On, of_object: bool, of_type: bool) -> Option<Resolution> {
+    let start: u64 = match on {
+        .Nothing => return .None
+        .Unclear => return .Some(.Unknown)
+        .Type(t) => t
     }
     let types = s.p.calls.types
     // An extension of one of several types with the same name could be of this one.
-    let name = last_segment(types[on].facts.path)
-    if s.same.any({ x => x.on == UNSURE && (x.receiver.is_empty() || last_segment(x.receiver) == name) && s.f.fits(s.c, x) }) {
-        return .Unclear
+    let name = last_segment(types[start].facts.path)
+    if s.same.any({ x => x.on == .Unclear && (x.receiver.is_empty() || last_segment(x.receiver) == name) && s.fits(x) }) {
+        return .Some(.Unknown)
     }
-    let level: Vec<u64> = [on]
+    let level: Vec<u64> = [start]
     let all: Vec<u64> = []
     while !level.is_empty() && all.len() < MOST_PARENTS {
         let among: Vec<u64> = []
         let next: Vec<u64> = []
         for t in level {
             all.push(t)
+            // Swift hides what's in a private protocol, also when something that others see follows it.
+            let is_hidden = s.f.lang == .Swift && types[t].facts.is_hidden && types[t].file != s.me
             for i in 0..s.same.len() {
                 let one = s.same[i]
-                if one.is_local || (one.is_private && one.file != s.me) || !one.receiver.is_empty() || one.is_odd {
-                    continue
-                }
-                if one.on == t && (if one.is_static { of_type } else { of_object }) {
+                if one.on == .Type(t) && !is_hidden && !one.is_local && (!one.is_hidden || one.file == s.me) && one.receiver.is_empty() && !one.is_odd && (if one.is_static { of_type } else { of_object }) {
                     among.push(i)
                 }
             }
-            if s.p.calls.properties.lookup(s.key) is .Some(homes) && (homes.contains(t) || homes.contains(UNSURE)) {
-                return .Unclear
+            if s.p.calls.properties.get_view(s.key) is .Some(homes) && (homes.contains(.Type(t)) || homes.contains(.Unclear)) {
+                return .Some(.Unknown)
             }
             for parent in types[t].parents {
-                if parent == UNSURE {
-                    return .Unclear
-                }
-                if parent != NONE && !all.contains(parent) && !next.contains(parent) {
-                    next.push(parent)
+                match parent {
+                    .Unclear => return .Some(.Unknown)
+                    .Type(up) => {
+                        if !all.contains(up) && !next.contains(up) {
+                            next.push(up)
+                        }
+                    }
+                    .Nothing => {}
                 }
             }
         }
-        let found = s.choose(among)
-        if !(found is .Nothing) {
-            return found
+        if s.choose(among) is .Some(found) {
+            return .Some(found)
         }
-        if of_type && types[level[0]].companion != NONE {
-            let found_there = s.on_type(types[level[0]].companion, true, false)
-            if !(found_there is .Nothing) {
-                return found_there
-            }
+        if of_type && types[level[0]].companion is .Some(companion) && s.on_type(.Type(companion), true, false) is .Some(found) {
+            return .Some(found)
         }
         level = next
     }
-    if !of_object {
-        return .Nothing
+    if of_object { s.extending(all) } else { .None }
+}
+
+/// Kotlin's extensions of any of these types.
+priv fn Search.extending(s: Search, all: Vec<u64>) -> Option<Resolution> {
+    if s.f.lang != .Kotlin {
+        return .None
     }
+    let types = s.p.calls.types
     // What a type from a library extends isn't known.
     let is_known = all.all({ t => types[t].file != NONE })
     let among: Vec<u64> = []
     for i in 0..s.same.len() {
         let one = s.same[i]
-        if one.receiver.is_empty() || one.is_local {
+        if one.receiver.is_empty() || one.is_local || !s.sees(one) {
             continue
         }
         let is_any = one.is_odd || one.receiver == "Any"
-        if all.contains(one.on) && !is_any {
-            if s.sees(one) {
-                among.push(i)
-            }
-        } else if is_any || (!is_known && one.on != UNSURE && types[one.on].file == NONE) {
-            if s.sees(one) && s.f.fits(s.c, one) {
-                return .Unclear
-            }
+        if !is_any && one.on is .Type(t) && all.contains(t) {
+            among.push(i)
+        } else if (is_any || (!is_known && one.on is .Type(t) && types[t].file == NONE)) && s.fits(one) {
+            return .Some(.Unknown)
         }
     }
     s.choose(among)
@@ -681,49 +689,49 @@ priv fn Search.sees(s: Search, one: Signature) -> bool {
     if one.file == s.me {
         return true
     }
-    if one.is_private {
+    if one.is_hidden {
         return false
     }
     let package = s.p.packages[one.file].clone()
-    s.f.lang == .Swift || package == s.f.package || s.f.names(last_segment(s.f.entities[s.c].name), "$package.${one.name}")
+    s.f.lang == .Swift || package == s.f.package || s.f.names(last_segment(s.f.entities[s.c].name), "$package.${s.name()}")
+}
+
+/// The name of the function, which an import can have changed in this file.
+pub fn Search.name(s: Search) -> str {
+    s.key[s.f.lang.name().len() + 1..].clone()
 }
 
 /// Functions that aren't in anything.
-priv fn Search.at_top(s: Search, called: str) -> Sought {
-    if s.p.calls.properties.lookup(s.key) is .Some(homes) && homes.contains(NONE) {
-        return .Unclear
+priv fn Search.at_top(s: Search, called: str) -> Option<Resolution> {
+    if s.p.calls.properties.get_view(s.key) is .Some(homes) && homes.contains(.Nothing) {
+        return .Some(.Unknown)
     }
-    let all = [i for i in 0..s.same.len() if s.same[i].on == NONE && !s.same[i].is_local && !s.same[i].is_odd && s.sees(s.same[i])]
+    let all = [i for i in 0..s.same.len() if s.same[i].on == .Nothing && !s.same[i].is_local && !s.same[i].is_odd && s.sees(s.same[i])]
     if s.f.lang == .Swift {
         return s.choose(all)
     }
     for one in s.f.imports {
         if one.name == called {
             // Even when that's from a library, it goes before what's in the package.
-            let found = s.choose([i for i in all if "${s.p.packages[s.same[i].file]}.${s.same[i].name}" == one.path])
-            return if found is .Nothing { .Unclear } else { found }
+            return .Some(s.choose([i for i in all if "${s.p.packages[s.same[i].file]}.${s.name()}" == one.path]) ?? .Unknown)
         }
     }
-    let found = s.choose([i for i in all if s.p.packages[s.same[i].file] == s.f.package])
-    if found is .Nothing { s.choose([i for i in all if s.p.packages[s.same[i].file] != s.f.package]) } else { found }
+    if s.choose([i for i in all if s.p.packages[s.same[i].file] == s.f.package]) is .Some(found) {
+        return .Some(found)
+    }
+    s.choose([i for i in all if s.p.packages[s.same[i].file] != s.f.package])
 }
 
 /// `model.edit()`, which depends on what `model` is.
-priv fn Search.on_receiver(s: Search, receiver: u64) -> Sought {
+priv fn Search.on_receiver(s: Search, receiver: u64) -> Option<Resolution> {
     let f = s.f
     let one = f.entities[receiver]
     let code = f.src[one.from.to_u64()..std.num.max(one.from, one.end).to_u64()].trim()
-    if one.name == "super" || code.contains("@") {
-        return .Unclear
-    }
     let values = f.values_of(receiver)
-    if values.len() != 1 {
-        return .Unclear
-    }
-    s.on_value(values[0], 3)
+    if one.name == "super" || code.contains("@") || values.len() != 1 { .None } else { s.on_value(values[0], 3) }
 }
 
-priv fn Search.on_value(s: Search, value: u64, hops: u64) -> Sought {
+priv fn Search.on_value(s: Search, value: u64, hops: u64) -> Option<Resolution> {
     let f = s.f
     let kind = f.entities[value].kind()
     let name = f.entities[value].name.clone()
@@ -731,18 +739,16 @@ priv fn Search.on_value(s: Search, value: u64, hops: u64) -> Sought {
     if kind == OPERATION && hops > 0 && (name == "!!" || name == "!") && f.entities[value].is(FORCED) {
         let operand = f.part_of(value, OPERAND)
         let inner = if operand == NONE { [] } else { f.values_of(operand) }
-        return if inner.len() == 1 { s.on_value(inner[0], hops - 1) } else { .Unclear }
+        return if inner.len() == 1 { s.on_value(inner[0], hops - 1) } else { .None }
     }
     if kind == OPERATION {
-        let cast = f.type_of_operation(value)
-        return if cast.is_empty() { .Unclear } else { s.on_written(cast, value, scope, false) }
+        return s.on_written(f.type_of_operation(value), value, scope, false)
     }
     if kind == CALL {
-        let made = f.type_of_call(value, value, 3)
-        return if made.is_empty() { .Unclear } else { s.on_written(made, value, scope, true) }
+        return s.on_written(f.type_of_call(value, value, 3), value, scope, true)
     }
     if kind != REFERENCE {
-        return .Unclear
+        return .None
     }
     if name is "self" | "this" | "Self" {
         return s.on_this(name == "Self")
@@ -752,48 +758,52 @@ priv fn Search.on_value(s: Search, value: u64, hops: u64) -> Sought {
     let first = short[..short.find(".") ?? short.len()].clone()
     if first.is_empty() {
         // `list.first().name.edit()`
-        return .Unclear
+        return .None
     }
     let d = if short.contains(".") { NONE } else if is_member { f.member_at(short, s.c) } else { f.declaration_of(value) }
     if !is_member && f.is_bound_in_code(first, s.c, if d != NONE && d < s.c && f.entities[d].is(LOCAL) { f.entities[d].next() } else { 0 }) {
-        return .Unclear
+        return .None
+    }
+    if f.may_be_cast(short, s.c) {
+        return .None
     }
     if d != NONE {
-        let type = f.type_of(d, 3)
-        let is_written = f.part_of(d, TYPE) != NONE
-        return if type.is_empty() { .Unclear } else { s.on_written(type, d, f.scope_at(d), !is_written) }
+        let around = f.entities[d].parent()
+        // What's local goes before what a lambda's `this` has, and that goes before all else.
+        if (around == NONE || HOME_MARKS.has(f.entities[around].kind())) && s.has_other_this() {
+            return .None
+        }
+        return s.on_written(f.type_of(d, 3), d, f.scope_at(d), f.part_of(d, TYPE) == NONE)
     }
     if is_member || !names_of(short).all({ n => starts_large(n) }) || f.is_type_parameter(short, s.c) {
         // Declared somewhere else, or a package.
-        return .Unclear
+        return .None
     }
     // `Editor.edit()` is on the type itself.
     let on = s.p.type_in(f, s.me, short, scope)
-    if on == NONE || on == UNSURE {
-        return .Unclear
-    }
-    let is_object = s.p.calls.types[on].facts.is_object
-    if f.lang == .Kotlin && !is_object && s.p.calls.types[on].companion == NONE {
-        return .Unclear
+    let .Type(t) = on else { return .None }
+    let is_object = s.p.calls.types[t].facts.is_object
+    if f.lang == .Kotlin && !is_object && s.p.calls.types[t].companion is .None {
+        return .None
     }
     s.on_type(on, is_object, !is_object)
 }
 
 /// On something of the type that's written like this at `at`. `is_made` when it's the name of a call.
-priv fn Search.on_written(s: Search, type: str, at: u64, scope: Vec<str>, is_made: bool) -> Sought {
+priv fn Search.on_written(s: Search, type: str, at: u64, scope: Vec<str>, is_made: bool) -> Option<Resolution> {
     // `T` can be anything, and a function can have the name of a type.
-    if s.f.is_type_parameter(type, at) || (is_made && s.p.calls.functions.contains("${s.f.lang.name()} ${last_segment(type)}")) {
-        return .Unclear
+    if type.is_empty() || s.f.is_type_parameter(type, at) || (is_made && s.p.calls.functions.contains("${s.f.lang.name()} ${last_segment(type)}")) {
+        return .None
     }
     s.on_type(s.p.type_in(s.f, s.me, type, scope), true, false)
 }
 
 /// On `self` or `this`, or on `Self`.
-priv fn Search.on_this(s: Search, is_type: bool) -> Sought {
-    if s.has_other_this() {
-        return .Unclear
-    }
+priv fn Search.on_this(s: Search, is_type: bool) -> Option<Resolution> {
     let f = s.f
+    if s.has_other_this() || f.may_be_cast("this", s.c) {
+        return .None
+    }
     let is_static = is_type
     let at = f.entities[s.c].parent()
     while at != NONE {
@@ -805,21 +815,17 @@ priv fn Search.on_this(s: Search, is_type: bool) -> Sought {
             is_static = true
         }
         if HOME_MARKS.has(f.entities[at].kind()) {
-            return s.on_type(s.p.calls.by_entity.lookup((s.me, at)) ?? UNSURE, !is_static, is_static)
+            return s.on_type(s.p.calls.type_at(s.me, at), !is_static, is_static)
         }
         at = f.entities[at].parent()
     }
-    .Unclear
+    .None
 }
 
 /// The paths of the types around `e`, from the inside out.
 priv fn SourceFile.scope_at(f: SourceFile, e: u64) -> Vec<str> {
-    for o in f.owners(e) {
-        if HOME_MARKS.has(f.entities[o].kind()) {
-            return scope_of(f.type_path(o))
-        }
-    }
-    []
+    let home = if HOME_MARKS.has(f.entities[e].kind()) { e } else { f.home_of(e) }
+    if home == NONE { [] } else { scope_of(f.type_path(home)) }
 }
 
 /// The property with this name in the type around `e`, or `NONE`.
@@ -892,6 +898,42 @@ pub fn SourceFile.is_bound_in_code(f: SourceFile, name: str, e: u64, after: u64)
     }
 }
 
+/// Whether Kotlin code before `e` checks what type `name` has, as in `if (name is Row)` or `when (name)`. After that it can
+/// have that type.
+pub fn SourceFile.may_be_cast(f: SourceFile, name: str, e: u64) -> bool {
+    if f.lang != .Kotlin {
+        return false
+    }
+    let from: u64 = 0
+    for o in f.owners(e) {
+        if !HOME_MARKS.has(f.entities[o].kind()) {
+            from = f.entities[o].at()
+        }
+    }
+    let to = f.entities[e].at()
+    loop {
+        let at = f.src.find_from(name, from) catch { std.NotFound { .. } => return false }
+        if at >= to {
+            return false
+        }
+        from = at + name.len()
+        if (at > 0 && is_name_byte(f.src.byte(at - 1))) || is_name_byte(f.src.byte(from)) {
+            continue
+        }
+        let after: view str = f.src[from..to]
+        for word in [" is ", " !is ", " as "] {
+            // Not `// this is about`.
+            if after.starts_with(word) && after.len() > word.len() && std.text.is_ascii_upper(after.byte(word.len())) {
+                return true
+            }
+        }
+        let before: view str = f.src[..at]
+        if after.starts_with(")") && (before.ends_with("when (") || before.ends_with("when(")) {
+            return true
+        }
+    }
+}
+
 /// Whether the name between these bytes is new there.
 priv fn SourceFile.is_binding(f: SourceFile, at: u64, end: u64) -> bool {
     let start = at
@@ -915,25 +957,63 @@ priv fn SourceFile.is_binding(f: SourceFile, at: u64, end: u64) -> bool {
     if f.lang == .Kotlin { to + 1 < f.src.len() && f.src.byte(to) == '-' && f.src.byte(to + 1) == '>' } else { names_in(f.src[end..to]).contains("in") }
 }
 
-/// Whether call `c` can be to a function that takes this.
-pub fn SourceFile.fits(f: SourceFile, c: u64, s: Signature) -> bool {
-    let given: Vec<u64> = []
-    let lambdas: u64 = 0
+/// What call `c` gives. Its values are only looked at when `is_asked`.
+pub fn SourceFile.given_to(f: SourceFile, c: u64, is_asked: bool) -> Arguments {
+    let out = Arguments {}
     for i in c + 1..f.entities[c].next() {
-        if f.entities[i].inside() == c && f.entities[i].kind() == ARGUMENT {
-            given.push(i)
-        } else if f.entities[i].inside() == c && f.entities[i].kind() == LAMBDA {
-            lambdas += 1
+        let one = f.entities[i]
+        if one.inside() != c {
+            continue
+        }
+        if one.kind() == ARGUMENT {
+            out.labels.push(one.name.clone())
+            out.values.push(if is_asked { f.value_given(i) } else { .Other })
+        } else if one.kind() == LAMBDA {
+            out.lambdas += 1
         }
     }
-    if f.lang == .Kotlin { f.fits_kotlin(given, lambdas, s.takes) } else { f.fits_swift(given, lambdas, s.takes) }
+    out
 }
 
-priv fn SourceFile.fits_kotlin(f: SourceFile, given: Vec<u64>, lambdas: u64, takes: Vec<Taken>) -> bool {
+/// What argument `a` is, as far as that's clear.
+priv fn SourceFile.value_given(f: SourceFile, a: u64) -> Value {
+    let one = f.entities[a]
+    if one.is(STRING) {
+        return .Text
+    }
+    if one.is(NUMBER) {
+        return .Number
+    }
+    if one.is(BOOLEAN) {
+        return .Truth
+    }
+    let values = f.values_of(a)
+    if values.len() != 1 || f.entities[values[0]].kind() != REFERENCE {
+        return .Other
+    }
+    let d = f.declaration_of(values[0])
+    if d == NONE || f.is_bound_in_code(f.entities[d].name, a, if d < a && f.entities[d].is(LOCAL) { f.entities[d].next() } else { 0 }) { .Other } else { value_of(f.type_of(d, 3)) }
+}
+
+priv fn value_of(type: str) -> Value {
+    if is_listed(TEXTS, type) { .Text } else if is_listed(NUMBERS, type) { .Number } else if is_listed(TRUTHS, type) { .Truth } else { .Other }
+}
+
+/// Whether a parameter can be given this. Only texts, numbers and truth values are told apart.
+priv fn Taken.allows(t: Taken, v: Value) -> bool {
+    t.value == .Other || v == .Other || t.value == v
+}
+
+/// Whether the call can be to a function that takes this.
+priv fn Search.fits(s: Search, one: Signature) -> bool {
+    if s.f.lang == .Kotlin { s.given.fits_kotlin(one.takes) } else { s.given.fits_swift(one.takes) }
+}
+
+pub fn Arguments.fits_kotlin(g: Arguments, takes: Vec<Taken>) -> bool {
     let is_given = [false for _ in takes]
     let at: u64 = 0
-    for a in given {
-        let label = f.entities[a].name.clone()
+    for a in 0..g.labels.len() {
+        let label = g.labels[a]
         let to = at
         if !label.is_empty() {
             to = 0
@@ -941,16 +1021,16 @@ priv fn SourceFile.fits_kotlin(f: SourceFile, given: Vec<u64>, lambdas: u64, tak
                 to += 1
             }
         }
-        if to >= takes.len() || !f.could_be(a, takes[to].type) {
+        if to >= takes.len() || !takes[to].allows(g.values[a]) {
             return false
         }
         is_given[to] = true
         at = if takes[to].is_repeated && label.is_empty() { to } else { to + 1 }
     }
-    if lambdas > 0 {
-        // It's for the last one.
+    if g.lambdas > 0 {
+        // It's for the last one. A name such as `Action` can stand for a function type.
         let last = takes.len()
-        if lambdas > 1 || last == 0 || is_given[last - 1] || !takes_lambda(takes[last - 1].type) {
+        if g.lambdas > 1 || last == 0 || is_given[last - 1] || takes[last - 1].value != .Other {
             return false
         }
         is_given[last - 1] = true
@@ -963,17 +1043,17 @@ priv fn SourceFile.fits_kotlin(f: SourceFile, given: Vec<u64>, lambdas: u64, tak
     true
 }
 
-priv fn SourceFile.fits_swift(f: SourceFile, given: Vec<u64>, lambdas: u64, takes: Vec<Taken>) -> bool {
+priv fn Arguments.fits_swift(g: Arguments, takes: Vec<Taken>) -> bool {
     let at: u64 = 0
-    let left = lambdas
+    let left = g.lambdas
     for i in 0..takes.len() {
         let t = takes[i]
-        if at < given.len() && f.entities[given[at]].name == t.label {
-            if !f.could_be(given[at], t.type) {
+        if at < g.labels.len() && g.labels[at] == t.label {
+            if !t.allows(g.values[at]) {
                 return false
             }
             at += 1
-            while t.is_repeated && at < given.len() && f.entities[given[at]].name.is_empty() {
+            while t.is_repeated && at < g.labels.len() && g.labels[at].is_empty() {
                 at += 1
             }
             continue
@@ -981,47 +1061,15 @@ priv fn SourceFile.fits_swift(f: SourceFile, given: Vec<u64>, lambdas: u64, take
         // The ones further on that need a lambda get theirs first.
         let needed: u64 = 0
         for k in i + 1..takes.len() {
-            if !takes[k].has_default && takes_lambda(takes[k].type) {
+            if !takes[k].has_default && takes[k].value == .Other {
                 needed += 1
             }
         }
-        if at == given.len() && takes_lambda(t.type) && left > (if t.has_default { needed } else { 0 }) {
+        if at == g.labels.len() && t.value == .Other && left > (if t.has_default { needed } else { 0 }) {
             left -= 1
         } else if !t.has_default && !t.is_repeated {
             return false
         }
     }
-    at == given.len() && left == 0
-}
-
-/// Whether a lambda can be given for this type. A name such as `Action` can stand for a function type.
-priv fn takes_lambda(type: str) -> bool {
-    !is_listed(TEXTS, type) && !is_listed(NUMBERS, type) && !is_listed(TRUTHS, type)
-}
-
-/// Whether argument `a` can be of this type. Only texts, numbers and truth values are told apart.
-priv fn SourceFile.could_be(f: SourceFile, a: u64, type: str) -> bool {
-    let is_text = is_listed(TEXTS, type)
-    let is_number = is_listed(NUMBERS, type)
-    let is_truth = is_listed(TRUTHS, type)
-    if !is_text && !is_number && !is_truth {
-        return true
-    }
-    let one = f.entities[a]
-    if one.is(STRING) {
-        return is_text
-    }
-    if one.is(NUMBER) {
-        return is_number
-    }
-    if one.is(BOOLEAN) {
-        return is_truth
-    }
-    let values = f.values_of(a)
-    if values.len() != 1 || f.entities[values[0]].kind() != REFERENCE {
-        return true
-    }
-    let d = f.declaration_of(values[0])
-    let known = if d == NONE || f.is_bound_in_code(f.entities[d].name, a, if d < a && f.entities[d].is(LOCAL) { f.entities[d].next() } else { 0 }) { "" } else { f.type_of(d, 3) }
-    if is_listed(TEXTS, known) { is_text } else if is_listed(NUMBERS, known) { is_number } else if is_listed(TRUTHS, known) { is_truth } else { true }
+    at == g.labels.len() && left == 0
 }

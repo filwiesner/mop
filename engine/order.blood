@@ -1,0 +1,419 @@
+namespace mop
+
+// Which conditions can be about functions in other files, and the order to try them in. All of it is worked out once,
+// before anything is checked.
+
+/// Definitions while that's worked out. Matchers come after the ones they use, so each is looked at once.
+priv struct Order {
+    all: Vec<Definition>
+    /// By name. Copies are added to it.
+    numbers: Map<str, u64>
+    /// The conditions of each variant as they were written, for more copies.
+    written: Vec<Vec<Vec<Condition>>>
+    /// For each parameter, whether it's never a function.
+    never_functions: Vec<Vec<bool>>
+    /// The same, whether it can get something that a call leads to.
+    away: Vec<Vec<bool>>
+}
+
+/// The definitions, each after the ones it uses.
+priv fn uses_first(all: Vec<Definition>, numbers: Map<str, u64>) -> Vec<u64> fails { BadDefinition } {
+    let users: Vec<Vec<u64>> = [[] for _ in all]
+    let left: Vec<u64> = []
+    let out: Vec<u64> = []
+    for i in 0..all.len() {
+        let used = [k for n in all[i].uses() if numbers.lookup(n) is .Some(k)]
+        for k in used {
+            users[k].push(i)
+        }
+        left.push(used.len())
+        if used.is_empty() {
+            out.push(i)
+        }
+    }
+    let at: u64 = 0
+    while at < out.len() {
+        for i in users[out[at]].clone() {
+            left[i] -= 1
+            if left[i] == 0 {
+                out.push(i)
+            }
+        }
+        at += 1
+    }
+    if out.len() < all.len() {
+        // Some use each other, and others only use those.
+        for i in 0..all.len() {
+            if left[i] > 0 && reaches(i, i, users) {
+                fail BadDefinition { name: all[i].name.clone(), problem: Problem { line: all[i].line, why: "this matcher uses itself" } }
+            }
+        }
+    }
+    out
+}
+
+/// Whether something that uses `from`, directly or not, is `to`.
+priv fn reaches(from: u64, to: u64, users: Vec<Vec<u64>>) -> bool {
+    let seen: Set<u64> = Set.new()
+    let left = users[from].clone()
+    let at: u64 = 0
+    while at < left.len() {
+        if left[at] == to {
+            return true
+        }
+        if seen.insert(left[at]) {
+            left.append_move(users[left[at]].clone())
+        }
+        at += 1
+    }
+    false
+}
+
+/// What the definitions do with calls to functions.
+priv struct Following {
+    /// For each definition, the languages in which it goes from calls to functions itself. Empty when none does.
+    langs: Vec<Vec<Lang>> = []
+    /// The rules that can report something in another file than the one that's being checked.
+    away: Set<u64> = Set.new()
+}
+
+/// Finds conditions that can be about a call to a function, and moves what's said about the function behind them:
+/// otherwise `Helper is function` would only find those in the file that's being checked.
+priv fn follow_functions(mut all: Vec<Definition>) -> Following fails { BadDefinition } {
+    let numbers: Map<str, u64> = Map.new()
+    for i in 0..all.len() {
+        numbers.insert(all[i].name.clone(), i)
+    }
+    let order = uses_first(all, numbers)?
+    if !all.any({ d => d.variants.any({ v => any_test(v.conditions, .Invokes) }) }) {
+        return Following {}
+    }
+    let out = Following {}
+    let l = Order { all: std.mem.take(mut all), numbers, written: [], never_functions: [], away: [] }
+    // Most rules call nothing like that, so only the matchers of those that do matter here.
+    let is_asked_about = [d.variants.any({ v => any_test(v.conditions, .Invokes) }) for d in l.all]
+    for i in 0..order.len() {
+        let user = order[order.len() - 1 - i]
+        if is_asked_about[user] {
+            for n in l.all[user].uses() {
+                if l.numbers.lookup(n) is .Some(k) {
+                    is_asked_about[k] = true
+                }
+            }
+        }
+    }
+    l.never_functions = [[] for _ in l.all]
+    for k in order {
+        if !is_asked_about[k] {
+            continue
+        }
+        l.never_functions[k] = [l.all[k].variants.all({ v => v.conditions.any({ c => l.rules_out_function(c, i) }) }) for i in 0..l.all[k].params]
+    }
+    for k in 0..l.all.len() {
+        for v in 0..l.all[k].variants.len() {
+            if any_test(l.all[k].variants[v].conditions, .Invokes) {
+                l.all[k].variants[v].conditions = l.with_functions(l.all[k].variants[v].conditions, [])
+            }
+        }
+    }
+    if l.all.any({ d => d.texts.is_empty() && d.variants.any({ v => any_test(v.conditions, .CallsDeclared) }) }) {
+        l.away = [[] for _ in l.all]
+        for k in order {
+            let found: Vec<u64> = []
+            for v in l.all[k].variants {
+                let (_, later) = l.sides(v.conditions, [], [])
+                found.append_move(later)
+            }
+            l.away[k] = [found.contains(i) for i in 0..l.all[k].params]
+            if l.all[k].report is .Some(r) && found.contains(r.at) {
+                let _ = out.away.insert(k)
+            }
+        }
+        l.written = [[v.conditions.clone() for v in d.variants] for d in l.all]
+        for k in 0..l.all.len() {
+            for v in 0..l.all[k].variants.len() {
+                let conditions = l.written[k][v].clone()
+                l.all[k].variants[v].conditions = l.arranged(conditions, [], [])
+            }
+        }
+    }
+    all = l.all
+    let is_asked = false
+    for d in all {
+        let langs: Vec<Lang> = []
+        for v in d.variants {
+            if d.texts.is_empty() && any_test(v.conditions, .CallsDeclared) {
+                is_asked = true
+                for lang in [Lang.Kotlin, Lang.Swift] {
+                    if (v.lang is .None || v.lang == .Some(lang)) && !langs.contains(lang) {
+                        langs.push(lang)
+                    }
+                }
+            }
+        }
+        out.langs.push(langs)
+    }
+    if is_asked { out } else { Following {} }
+}
+
+/// Whether there's a condition with this verb, not counting those of matchers that are used.
+priv fn any_test(conditions: Vec<Condition>, verb: Verb) -> bool {
+    conditions.any({ c =>
+        match c {
+            .Test(a) => a.verb == verb
+            .Use { .. } => false
+            .Not(inner) => any_test(inner, verb)
+            .Any(inner) => any_test(inner, verb)
+            .All(inner) => any_test(inner, verb)
+            .AtLeast { inside, .. } => any_test(inside, verb)
+        }
+    })
+}
+
+/// Whether this condition is only true when variable `v` isn't a function.
+priv fn Order.rules_out_function(l: Order, c: Condition, v: u64) -> bool {
+    match c {
+        .Test(a) => {
+            let (subject, object) = sides(a)
+            (a.subject == v && !subject.has(FUNCTION)) || (a.object == v && !object.has(FUNCTION))
+        }
+        .Use { matcher, args, .. } => {
+            let .Some(k) = l.numbers.lookup(matcher) else { return false }
+            for i in 0..args.len() {
+                if args[i] == v && i < l.never_functions[k].len() && l.never_functions[k][i] {
+                    return true
+                }
+            }
+            false
+        }
+        .All(inner) => inner.any({ i => l.rules_out_function(i, v) })
+        .Any(inner) => inner.all({ i => l.rules_out_function(i, v) })
+        _ => false
+    }
+}
+
+/// `others` are variables that aren't functions, because of conditions around these.
+priv fn Order.with_functions(l: Order, conditions: Vec<Condition>, others: Vec<u64>) -> Vec<Condition> {
+    let known = others.clone()
+    for v in variables_of(conditions) {
+        if !known.contains(v) && conditions.any({ c => l.rules_out_function(c, v) }) {
+            known.push(v)
+        }
+    }
+    let out: Vec<Condition> = []
+    for c in conditions {
+        out.push(match c {
+            .Test(a) => {
+                let next = a.clone()
+                if a.verb == .Invokes && !known.contains(a.object) {
+                    next.verb = .CallsDeclared
+                }
+                .Test(next)
+            }
+            .Use { .. } => c.clone()
+            .Not(inner) => .Not(l.with_functions(inner, known))
+            .Any(inner) => .Any(l.with_functions(inner, known))
+            .All(inner) => .All(l.with_functions(inner, known))
+            .AtLeast { count, variable, inside, line } => .AtLeast { count, variable, inside: l.with_functions(inside, known), line }
+        })
+    }
+    out
+}
+
+/// The variables that this condition can give something that a call leads to.
+priv fn Order.away_in(l: Order, c: Condition) -> Vec<u64> {
+    match c {
+        .Test(a) => if a.verb == .CallsDeclared { [a.object] } else { [] }
+        .Use { matcher, args, .. } => {
+            let .Some(k) = l.numbers.lookup(matcher) else { return [] }
+            [args[i] for i in 0..args.len() if i < l.away[k].len() && l.away[k][i]]
+        }
+        .All(inner) => l.sides(inner, [], []).1
+        .Any(inner) => {
+            let out: Vec<u64> = []
+            for i in inner {
+                out.append_move(l.away_in(i))
+            }
+            out
+        }
+        _ => []
+    }
+}
+
+/// Whether this can give its variables a value, which `not` and `at-least` don't.
+priv fn Condition.can_find(c: Condition) -> bool {
+    !(c is .Not(_)) && !(c is .AtLeast { .. })
+}
+
+/// Adds everything that `conditions` connect to what's in `known`, apart from what's in `without`.
+priv fn connect(conditions: [Condition], mut known: Vec<u64>, without: Vec<u64>) {
+    let grew = true
+    while grew {
+        grew = false
+        for c in conditions {
+            let about = c.variables()
+            if !c.can_find() || !about.any({ v => known.contains(v) }) {
+                continue
+            }
+            for v in about {
+                if !known.contains(v) && !without.contains(v) {
+                    known.push(v)
+                    grew = true
+                }
+            }
+        }
+    }
+}
+
+/// The variables on the side of the calls in some conditions, and those on the side of the functions that they're to, which
+/// can be in another file. Both are empty when nothing can be. Before these conditions, what's in `known` has a value
+/// already, and what's in `away` can be in another file.
+priv fn Order.sides(l: Order, conditions: Vec<Condition>, known: Vec<u64>, away: Vec<u64>) -> (Vec<u64>, Vec<u64>) {
+    let given = [l.away_in(c) for c in conditions]
+    let functions = [v for v in variables_of(conditions) if away.contains(v)]
+    for g in given {
+        functions.append_move(g.clone())
+    }
+    if functions.is_empty() {
+        return ([], [])
+    }
+    // What the first call is connected to without its function.
+    let about_functions = [conditions[i].clone() for i in 0..conditions.len() if given[i].is_empty() && conditions[i].can_find() && conditions[i].variables().any({ v => functions.contains(v) })]
+    let start = [v for v in known if !away.contains(v)]
+    let any_caller: Vec<u64> = []
+    for i in 0..conditions.len() {
+        if given[i].is_empty() {
+            continue
+        }
+        for v in conditions[i].variables() {
+            if !functions.contains(v) {
+                any_caller.push(v)
+                if !about_functions.any({ a => a.variables().contains(v) }) {
+                    start.push(v)
+                }
+            }
+        }
+    }
+    if start.is_empty() && !any_caller.is_empty() {
+        start.push(any_caller[0])
+    }
+    connect([c.clone() for c in conditions if !c.variables().any({ v => functions.contains(v) })], mut start, [])
+    let later = functions
+    connect(conditions, mut later, start)
+    (start, later)
+}
+
+/// The same conditions in an order that goes from what's found already and from calls to their functions, and from there to
+/// what that's connected to. What's named on its own is only looked for in the file that's being checked, so `Helper is
+/// function` has to come later. All of them have to be true, so the order doesn't change anything else.
+priv fn Order.arranged(mut l: Order, conditions: Vec<Condition>, known: Vec<u64>, away: Vec<u64>) -> Vec<Condition> {
+    let (start, later) = l.sides(conditions, known, away)
+    let order: Vec<Condition> = []
+    if later.is_empty() {
+        order = conditions.clone()
+    } else {
+        order = [c.clone() for c in conditions if !c.variables().any({ v => later.contains(v) })]
+        let left = [c.clone() for c in conditions if c.variables().any({ v => later.contains(v) })]
+        let found = start
+        found.append_move(known.clone())
+        found.append_move(variables_of(order))
+        while !left.is_empty() {
+            let at = 0
+            for i in 0..left.len() {
+                if l.is_next(left[i], left, found) {
+                    at = i
+                    break
+                }
+            }
+            found.append_move(left[at].variables())
+            order.push(left[at].clone())
+            left = [left[i].clone() for i in 0..left.len() if i != at]
+        }
+    }
+    let all_away = away.clone()
+    all_away.append_move(later)
+    let found = known.clone()
+    let out: Vec<Condition> = []
+    for c in order {
+        out.push(if c is .Test(a) && a.verb == .CallsDeclared { .Test(a.only_named(order)) } else { l.arranged_inside(c, found, all_away) })
+        if c.can_find() {
+            found.append_move(c.variables())
+        }
+    }
+    out
+}
+
+/// A call to a function whose name one of these conditions says, so that other calls don't have to be worked out.
+priv fn Atom.only_named(a: Atom, conditions: Vec<Condition>) -> Atom {
+    let next = a.clone()
+    for c in conditions {
+        if c is .Test(n) && n.verb == .Named && n.subject == a.object && n.object == NONE {
+            next.text = n.text.clone()
+            next.is_regex = n.is_regex
+            break
+        }
+    }
+    next
+}
+
+/// Whether a condition can be tried next, because it goes on from what's found.
+priv fn Order.is_next(l: Order, c: Condition, left: Vec<Condition>, found: Vec<u64>) -> bool {
+    let about = c.variables()
+    if !c.can_find() {
+        return about.all({ v => found.contains(v) || !left.any({ o => o.can_find() && o.variables().contains(v) }) })
+    }
+    // It goes from calls to functions, and not the other way.
+    let given = l.away_in(c)
+    let callers = [v for v in about if !given.contains(v)]
+    (if callers.is_empty() { about } else { callers }).any({ v => found.contains(v) })
+}
+
+priv fn Order.arranged_inside(mut l: Order, c: Condition, known: Vec<u64>, away: Vec<u64>) -> Condition {
+    match c {
+        .Test(_) => c.clone()
+        .Not(inner) => .Not(l.arranged(inner, known, away))
+        .All(inner) => .All(l.arranged(inner, known, away))
+        .Any(inner) => {
+            let out: Vec<Condition> = []
+            for i in inner {
+                out.append_move(l.arranged([i.clone()], known, away))
+            }
+            .Any(out)
+        }
+        .AtLeast { count, variable, inside, line } => .AtLeast { count, variable, inside: l.arranged(inside, known, away), line }
+        .Use { matcher, args, texts, gives_text, line } => {
+            let has = [i for i in 0..args.len() if known.contains(args[i])]
+            let far = [i for i in has if away.contains(args[i])]
+            let name = if far.is_empty() { matcher.clone() } else { l.copy_for(matcher, has, far) }
+            .Use { matcher: name, args: args.clone(), texts: texts.clone(), gives_text: gives_text.clone(), line }
+        }
+    }
+}
+
+/// A copy of a matcher for when its parameters in `has` have a value already, and those in `far` can be in another file. It
+/// goes on from there, so that what else it names is looked for in that file.
+priv fn Order.copy_for(mut l: Order, matcher: str, has: Vec<u64>, far: Vec<u64>) -> str {
+    let .Some(k) = l.numbers.lookup(matcher) else { return matcher.clone() }
+    let name = matcher.clone()
+    for i in has {
+        name.push(if far.contains(i) { " far $i" } else { " has $i" })
+    }
+    if l.numbers.contains(name) {
+        return name
+    }
+    // Its own uses can add more copies, but matchers can't go around in a circle.
+    let copy = l.all[k].clone()
+    copy.name = name.clone()
+    copy.is_copy = true
+    copy.examples = []
+    for v in 0..copy.variants.len() {
+        let conditions = l.written[k][v].clone()
+        copy.variants[v].conditions = l.arranged(conditions, has, far)
+    }
+    l.numbers.insert(name.clone(), l.all.len())
+    l.written.push([])
+    l.away.push(l.away[k].clone())
+    l.never_functions.push(l.never_functions[k].clone())
+    l.all.push(move copy)
+    name
+}

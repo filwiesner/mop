@@ -55,7 +55,7 @@ pub const CALLABLE: u64 = term("callable")
 pub const LAST: u64 = term("last")
 pub const PASSED: u64 = term("passed")
 pub const LOCAL: u64 = term("local")
-const LAMBDA: u64 = term("lambda")
+pub const LAMBDA: u64 = term("lambda")
 pub const BODY: u64 = term("body")
 const ACCESSOR: u64 = term("accessor")
 const CONDITION: u64 = term("condition")
@@ -66,6 +66,8 @@ pub const SUPERTYPE: u64 = term("supertype")
 pub const OBJECT: u64 = term("object")
 pub const FORCED: u64 = term("forced")
 pub const OPERAND: u64 = term("operand")
+pub const VALUE: u64 = term("value")
+pub const RETURN: u64 = term("return")
 const TEXT_MARKS: Marks = marks(" comment doc tag ")
 
 /// A set of terms.
@@ -466,12 +468,19 @@ pub fn SourceFile.variable_invoked(f: SourceFile, c: u64) -> u64 {
 /// The parameter or property with this name that's declared closest to call `c`, or `NONE`.
 priv fn SourceFile.closest_variable(f: SourceFile, name: str, c: u64) -> u64 {
     let closest = NONE
-    for i in 0..c {
-        let e = f.entities[i]
-        // A property isn't visible in its own initializer.
-        if e.name == name && (e.kind() == PARAMETER || (e.kind() == PROPERTY && (if e.is(LOCAL) { f.is_known_at(i, c) } else { e.next() <= c })))
-            && (e.parent() == NONE || c < f.entities[e.parent()].next()) {
-            closest = i
+    for kind in [PARAMETER, PROPERTY] {
+        let (from, to) = f.places(kind)
+        for place in from..to {
+            let i = f.at_place(place)
+            if i >= c {
+                break
+            }
+            let e = f.entities[i]
+            // A property isn't visible in its own initializer.
+            if e.name == name && (closest == NONE || i > closest) && (kind == PARAMETER || (if e.is(LOCAL) { f.is_known_at(i, c) } else { e.next() <= c }))
+                && (e.parent() == NONE || c < f.entities[e.parent()].next()) {
+                closest = i
+            }
         }
     }
     closest
@@ -699,15 +708,32 @@ priv fn SourceFile.name_path(f: SourceFile, e: u64) -> str {
 
 /// One-based line and column of a byte offset.
 pub fn position(src: str, at: u64) -> (u64, u64) {
-    let line: u64 = 1
-    let start: u64 = 0
-    for i in 0..at {
+    let c = Cursor {}
+    c.go_to(src, at)
+}
+
+/// A place in a file whose line is known, so that finding the next one doesn't start from the top.
+@derive(Copy)
+pub struct Cursor {
+    at: u64 = 0
+    line: u64 = 1
+    /// Where that line starts.
+    start: u64 = 0
+}
+
+/// One-based line and column of a byte offset.
+pub fn Cursor.go_to(mut c: Cursor, src: str, at: u64) -> (u64, u64) {
+    if at < c.at {
+        c = Cursor {}
+    }
+    for i in c.at..at {
         if src.byte(i) == '\n' {
-            line += 1
-            start = i + 1
+            c.line += 1
+            c.start = i + 1
         }
     }
-    (line, at - start + 1)
+    c.at = at
+    (c.line, at - c.start + 1)
 }
 
 /// The line of code at byte `at`, without the space around it.

@@ -11,12 +11,11 @@ priv fn targets(lang: Lang, name: str, codes: Vec<str>) -> str fails { Problem, 
     for f in files {
         for c in 0..f.entities.len() {
             if f.entities[c].kind() == CALL && last_segment(f.entities[c].name) == name {
-                let target = p.resolve(f, c)
-                if target == NONE {
-                    out.push("-")
+                if p.resolve(f, c, mut Answers.new()) is .To(target) {
+                    let g = files[target.file()]
+                    out.push("${g.path[..1]}${position(g.src, g.entities[target.entity()].at()).0}")
                 } else {
-                    let g = files[file_of(target)]
-                    out.push("${g.path[..1]}${position(g.src, g.entities[target % ELSEWHERE].at()).0}")
+                    out.push("-")
                 }
             }
         }
@@ -122,6 +121,14 @@ test "something else with the name hides a function" {
     }
 }
 
+test "a smart cast can change what a call is to" {
+    let types = "open class Base\nclass Row : Base() {\n  fun edit() {}\n}\nfun Base.edit() {}\n"
+    for (code, line) in [("a.edit()", "a5"), ("if (a is Row) a.edit()", "-"), ("if (a !is Row) return; a.edit()", "-"), ("a as Row; a.edit()", "-"), ("when (a) { is Row -> a.edit() }", "-"), ("if (b is Row) a.edit()", "a5"), ("(a as Row).edit()", "a3")] {
+        assert targets(.Kotlin, "edit", ["${types}fun go(a: Base, b: Base) { $code }"])? == line
+    }
+    assert targets(.Kotlin, "edit", ["${types}fun Base.go() { if (this is Row) edit() }\nfun Base.two() { edit() }"])? == "- a5"
+}
+
 test "a lambda with another `this` isn't guessed about" {
     let types = "class A {\n  fun edit() {}\n}\nclass B {\n  fun edit() {}\n"
     for (code, line) in [("Button(onClick = { edit() })", "a5"), ("with(a) { edit() }", "-"), ("a.apply { edit() }", "-"), ("a.let { edit() }", "a5"), ("build { edit() }", "-"), ("val x = object : C { override fun on() { edit() } }", "-"), ("a.apply { this.edit() }", "-"), ("a.apply { this@B.edit() }", "-")] {
@@ -129,10 +136,11 @@ test "a lambda with another `this` isn't guessed about" {
     }
 }
 
-test "a private function in another file isn't what a lambda's `this` has" {
-    let mine = "class A {\n  fun edit() {}\n  fun go() { with(b) { edit() } }\n}"
-    assert targets(.Kotlin, "edit", [mine.clone(), "class B {\n  private fun edit() {}\n}"])? == "a2"
-    assert targets(.Kotlin, "edit", [mine, "class B {\n  fun edit() {}\n}"])? == "-"
+test "what a library's lambda has as `this` can only have extensions in the project" {
+    let mine = "class A {\n  fun edit() {}\n  fun go() { scope.launch { edit() } }\n}"
+    for (other, line) in [("class B {\n  fun edit() {}\n}", "a2"), ("fun CoroutineScope.edit() {}", "-"), ("private fun CoroutineScope.edit() {}", "a2")] {
+        assert targets(.Kotlin, "edit", [mine.clone(), other.clone()])? == line
+    }
 }
 
 test "Kotlin's packages and imports decide between functions" {
@@ -157,7 +165,7 @@ priv fn found_among(conditions: str, more: str, files: Vec<SourceFile>) -> str f
     let out: Vec<str> = []
     for f in files {
         for found in p.run(p.find("x") ?? NONE, f) {
-            let g = if found.other == NONE { f.clone() } else { p.others[found.other].clone() }
+            let g = if found.other == NONE { f.clone() } else { p.files[found.other].clone() }
             out.push("${g.path[..1]}:${last_segment(g.entities[found.entity].name)}")
         }
     }
@@ -251,7 +259,7 @@ test "a rule for one language doesn't look at functions of the other" {
     let swift = p.glance(read_code(.Swift, "a.swift", "func a() { a() }", false), [], mut Answers.new())
     assert kotlin.calls.is_empty() && swift.calls.len() == 1
     p.learn([read_code(.Kotlin, "a.kt", "fun a() { a() }", false), read_code(.Swift, "a.swift", "func a() { a() }", false)])
-    assert p.others.is_empty()
+    assert p.resolved.is_empty()
 }
 
 test "nothing is worked out for rules that don't run" {
@@ -269,4 +277,161 @@ test "mop knows which rules report something in another file" {
         let p = Program.link(parse_definitions("rule x {\nfiled 2026-12-31\nreason \"r\"\nwhen {\n$conditions\n}\ninfo at $at \"m\"\nswift { bad \"x\" }\n}")?)?
         assert p.reports_elsewhere(0) == is_elsewhere
     }
+}
+
+test "a matcher finds the same in whatever order its lines are, also in another file" {
+    let files: Vec<SourceFile> = [
+        read_code(.Swift, "a.swift", "func outer() { helper() }\nfunc other() { idle() }", false)
+        read_code(.Swift, "b.swift", "func helper() { inner(); inner() }\nfunc inner() {}\nfunc idle() {}", false)
+    ]
+    let use_ = "Found calls Helper\ndemo.one(Helper)"
+    for body in ["Inner named \"inner\"\nFun contains call Inner", "Fun contains call Inner\nInner named \"inner\""] {
+        assert found_among(use_, "matcher demo.one(Fun) {\nreason \"r\"\nwhen {\n$body\n}\n}", files)? == "a:helper"
+        // Through another matcher, and in a `not`.
+        let two = "matcher demo.two(Fun) {\nreason \"r\"\nwhen {\n$body\n}\n}\nmatcher demo.one(Fun) {\nreason \"r\"\nwhen { demo.two(Fun) }\n}"
+        assert found_among(use_, two, files)? == "a:helper"
+        assert found_among("Found calls Helper\nnot demo.one(Helper)", two, files)? == "a:idle b:inner b:inner"
+        assert found_among("Found calls Helper\nnot {\n${body.replace("Fun", "Helper")}\n}", "", files)? == "a:idle b:inner b:inner"
+        assert found_among("Found calls Helper\nany {\nHelper named \"x\"\nall {\n${body.replace("Fun", "Helper")}\n}\n}", "", files)? == "a:helper"
+        assert found_among("Found calls Helper\nat-least 2 Inner {\n${body.replace("Fun", "Helper")}\n}", "", files)? == "a:helper"
+    }
+    // What a matcher finds can be in another file too.
+    let goes = "matcher demo.goes(Call, Inner) {\nreason \"r\"\nwhen {\nCall calls Fun\nFun contains call Inner\n}\n}"
+    for order in ["demo.goes(Found, Inner)\nInner named \"inner\"", "Inner named \"inner\"\ndemo.goes(Found, Inner)"] {
+        assert found_among(order, goes, files)? == "a:helper"
+    }
+}
+
+test "a matcher can compare something in another file with what's in the file that's checked" {
+    let files: Vec<SourceFile> = [
+        read_code(.Swift, "a.swift", "struct Editor {\n  @FocusState var isOn: Bool\n  func go() { edit(); idle() }\n}", false)
+        read_code(.Swift, "b.swift", "extension Editor {\n  func edit() { isOn = true }\n  func idle() {}\n}", false)
+    ]
+    for body in ["Step uses Focus\nFocus is property\nFocus annotated \"FocusState\"", "Focus annotated \"FocusState\"\nFocus is property\nStep uses Focus"] {
+        assert found_among("Found calls Helper\ndemo.focuses(Helper)", "matcher demo.focuses(Step) {\nreason \"r\"\nwhen {\n$body\n}\n}", files)? == "a:edit"
+    }
+}
+
+test "a Swift extension passes on that it's private" {
+    let panel = "struct Panel {\n  func go() { edit() }\n}"
+    let global = "func edit() {}"
+    assert targets(.Swift, "edit", [panel.clone(), "private extension Panel {\n  func edit() {}\n}\n$global"])? == "b4"
+    assert targets(.Swift, "edit", [panel.clone(), "fileprivate extension Panel {\n  func edit() {}\n}\n$global"])? == "b4"
+    // Unless the function says otherwise.
+    assert targets(.Swift, "edit", [panel.clone(), "private extension Panel {\n  internal func edit() {}\n}\n$global"])? == "b2"
+    // In the same file it can be seen.
+    assert targets(.Swift, "edit", ["$panel\nprivate extension Panel {\n  func edit() {}\n}\n$global"])? == "a5"
+    // What's in a private protocol or type is private too.
+    assert targets(.Swift, "edit", [panel.clone(), "private protocol Editing {}\nextension Editing {\n  func edit() {}\n}\nextension Panel: Editing {}\n$global"])? == "b6"
+    assert targets(.Swift, "edit", ["func go(a: Outer.Inner) { a.edit() }", "struct Outer {}\nprivate extension Outer { struct Inner {\n  func edit() {}\n} }"])? == "-"
+}
+
+test "a local function counts from where it's declared in Kotlin, and in all of its block in Swift" {
+    assert targets(.Kotlin, "edit", ["fun edit() = 1\nfun go() {\n  edit()\n  fun edit() = 2\n  edit()\n}"])? == "a1 a4"
+    assert targets(.Kotlin, "edit", ["fun go() {\n  edit()\n  fun edit() { edit() }\n}"])? == "- a3"
+    assert targets(.Swift, "edit", ["func edit() {}\nfunc go() {\n  edit()\n  func edit() {}\n}"])? == "a4"
+    // One on something else isn't called like that.
+    assert targets(.Kotlin, "edit", ["fun edit() = 1\nfun go() {\n  fun B.edit() = 2\n  edit()\n}\nclass B"])? == "-"
+}
+
+test "any Kotlin lambda can have another `this`, not only one that's given to a call" {
+    let other = "class B {\n  val model = B()\n  fun edit() = 2\n}\nclass Model {\n  fun edit() {}\n}"
+    for (code, line) in [
+        ("val block: B.() -> Unit = { edit() }", "-"),
+        ("var block: (B.() -> Unit)? = { edit() }", "-"),
+        ("val block: Block = { edit() }", "-"),
+        ("val block: () -> Unit = { edit() }", "a2"),
+        ("val block = { edit() }", "a2"),
+        ("fun make(): B.() -> Unit = { edit() }", "-"),
+        ("fun make(): B.() -> Unit { return { edit() } }", "-"),
+        ("fun make() = { edit() }", "a2"),
+        ("fun go(block: B.() -> Unit = { edit() }) {}", "-"),
+        ("fun go() { block = { edit() } }", "-"),
+        ("fun go() { val block: B.() -> Unit = if (a) { { edit() } } else { { edit() } } }", "- -"),
+        ("fun go() { val block = fun B.() { edit() } }", "-"),
+        ("fun go() { val block = fun() { edit() } }", "a2"),
+        ("fun go() { library { edit() } }", "-"),
+        ("fun go() { all.forEach { edit() } }", "a2"),
+        ("fun go() { Button(onClick = { edit() }) }", "a2"),
+        ("fun go() { with(view) { model.edit() } }", "-"),
+        ("fun go() { with(view) { this.model.edit() } }", "-"),
+        ("fun go() { val model = Model(); with(view) { model.edit() } }", "b6"),
+        ("fun go() { fun edit() = 3; with(view) { edit() } }", "a4")
+    ] {
+        assert targets(.Kotlin, "edit", ["class A {\n  fun edit() = 1\n  val model = Model()\n  $code\n}", other.clone()])? == line
+    }
+    // A type from a library can have a function with that name.
+    assert targets(.Kotlin, "append", ["class A {\n  fun append(a: String) {}\n  fun go() { buildString { append(\"\") } }\n}"])? == "-"
+    // One of the project that only has the same name says nothing.
+    assert targets(.Kotlin, "edit", ["class A {\n  fun edit() {}\n  fun go() { json().apply { edit() }; dsl { edit() } }\n}\nclass C {\n  fun apply(a: () -> Unit) {}\n  fun dsl(a: () -> Unit) {}\n}"])? == "- -"
+    // A function of the project says what its lambda has.
+    assert targets(.Kotlin, "edit", ["class A {\n  fun edit() {}\n  fun go() { plain { edit() }; other { edit() } }\n}\nfun plain(block: () -> Unit) {}\nfun other(block: B.() -> Unit) {}"])? == "a2 -"
+}
+
+test "naming the function finds the same" {
+    let files: Vec<SourceFile> = [
+        read_code(.Kotlin, "a.kt", "import x.edit as change\nfun go(block: () -> Unit) { change(); other(); block(); block.invoke() }", false)
+        read_code(.Kotlin, "b.kt", "package x\nfun edit() {}\nfun other() {}", false)
+    ]
+    for (name, found) in [("\"edit\"", "a:change"), ("/^ed/", "a:change"), ("\"change\"", ""), ("\"block\"", "a:block a:invoke")] {
+        assert found_among("Found calls Helper\nHelper named $name", "", files)? == found
+        assert found_among("Helper named $name\nFound calls Helper", "", files)? == found
+    }
+}
+
+test "a file that can't be read again is only asked for once" {
+    let p = Program.link(parse_definitions("matcher t(Call) {\nreason \"r\"\nwhen {\nCall calls Helper\nHelper contains call Log\n}\n}")?)?
+    let files: Vec<SourceFile> = [read_code(.Swift, "a.swift", "func go() { edit() }", false), read_code(.Swift, "b.swift", "func edit() { log() }", false)]
+    let _ = p.start_learning([p.glance(f, [], mut Answers.new()) for f in files])
+    let first = Answers.new()
+    let _ = p.finds_in([0], files[0], mut first)
+    assert first.wanted == [1]
+    assert p.missing(first.wanted) == ["b.swift"]
+    // It's gone, so nothing holds it.
+    let second = Answers.new()
+    let _ = p.finds_in([0], files[0], mut second)
+    assert second.wanted.is_empty()
+}
+
+test "what a call is to can be ambiguous or unknown" {
+    for (code, found) in [("func edit(a: Stop) {}\nfunc edit(a: Route) {}\nfunc go() { edit(a: b) }", Resolution.Ambiguous), ("func edit() {}\nfunc go() { b.edit() }", Resolution.Unknown), ("func go() { edit() }", Resolution.Unknown), ("func edit() {}\nfunc go() { edit() }", Resolution.To(Ref.new(0, 0)))] {
+        let p = Program.link(parse_definitions("matcher t(Call) {\nreason \"r\"\nwhen { Call calls Helper }\n}")?)?
+        let f = read_code(.Swift, "a.swift", code.clone(), false)
+        p.learn([f.clone()])
+        let calls = [c for c in 0..f.entities.len() if f.entities[c].kind() == CALL]
+        assert p.resolve(f, calls[0], mut Answers.new()) == found
+    }
+}
+
+test "a number says which file something is in" {
+    let r = Ref.new(7215, 12345)
+    assert r.file() == 7215 && r.entity() == 12345
+    assert elsewhere(r.number()) == .Some(r)
+    // What's in the file that's being checked has the number of the entity, and nothing has one of its own.
+    assert elsewhere(12345) is .None && elsewhere(NONE) is .None
+    assert elsewhere(Ref.new(0, 0).number()) == .Some(Ref.new(0, 0))
+}
+
+priv fn matcher_with(name: str, conditions: str) -> str {
+    "matcher t.$name(Fun) {\nreason \"r\"\nwhen {\n$conditions\n}\n}\n"
+}
+
+test "matchers that use each other are refused before anything goes through them" {
+    let calls = "Fun contains call Call\nCall calls Next\n"
+    // `a` only uses them, so it isn't the one to change.
+    let text = "${matcher_with("a", "t.b(Fun)")}${matcher_with("b", "${calls}t.c(Next)")}${matcher_with("c", "${calls}t.b(Next)")}"
+    let why = try { let _ = Program.link(parse_definitions(text)?)?; "" } catch {
+        BadDefinition { name, problem } => "$name: ${problem.why}"
+        Problem { why, .. } => why
+    }
+    assert why == "t.b: this matcher uses itself"
+}
+
+test "matchers that use others twice don't take twice as long each time" {
+    let text = matcher_with("m0", "Fun contains call Call\nCall calls Next\nNext named \"x\"")
+    for i in 1..60 {
+        text.push(matcher_with("m$i", "t.m${i - 1}(Fun)\nFun contains call Call\nCall calls Next\nt.m${i - 1}(Next)"))
+    }
+    let p = Program.link(parse_definitions(text)?)?
+    assert p.asks_for_calls && p.definitions.len() < 400
 }

@@ -31,6 +31,8 @@ pub enum Verb {
     Invokes
     /// The same when what it calls could also be a function, in any file.
     CallsDeclared
+    /// Whether something is a call that could be to a function like that, as far as its own file can tell.
+    CouldCall
     Inferred
     Lines
     LineLength

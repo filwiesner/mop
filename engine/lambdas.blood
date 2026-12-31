@@ -1,0 +1,150 @@
+namespace mop
+
+// Whether `this` is still the same in Kotlin's lambdas. In `with(model) { edit() }`, `edit` is looked for in `model` first,
+// and what a library's function does with its lambda isn't in the project. So only what's listed here is trusted.
+
+/// Library functions whose lambda has another `this`, also when the project has one with the same name.
+const CHANGES_THIS: str = " with apply buildString buildList buildSet buildMap "
+
+/// Library functions whose lambda has the `this` that's around it. `setOnClickListener` and the like are too.
+const KEEPS_THIS: str = " let also takeIf takeUnless repeat use lazy synchronized withLock require requireNotNull check checkNotNull error getOrPut getOrElse ifEmpty ifBlank forEach forEachIndexed onEach map mapNotNull mapIndexed mapValues mapKeys mapLatest flatMap flatMapLatest filter filterNot filterNotNull firstOrNull first last lastOrNull find any all none count sortedBy sortedByDescending groupBy associate associateBy associateWith partition fold reduce joinToString collect collectLatest snapshotFlow onSuccess onFailure suspendCoroutine suspendCancellableCoroutine Runnable Thread thread Observer observe subscribe post postDelayed runOnUiThread runOnIdle runInTransaction registerForActivityResult doOnAttach doOnLayout doOnPreDraw doOnEnd doOnComplete withEndAction setAction thenAnswer assertThrows assertFailsWith remember rememberSaveable derivedStateOf SideEffect setContent CompositionLocalProvider Surface Scaffold MaterialTheme IconButton FloatingActionButton AlertDialog "
+
+/// Those whose lambda has something from the library as `this`, that has nothing apart from `LIBRARY_NAMES`.
+const LIBRARY_THIS: str = " launch async withContext withTimeout withTimeoutOrNull coroutineScope supervisorScope repeatOnLifecycle launchWhenResumed runBlocking runTest LaunchedEffect flow Column Row Box Card Button TextButton OutlinedButton LazyColumn LazyRow "
+
+/// What the project's functions can't be told apart from in those.
+const LIBRARY_NAMES: str = " toString hashCode equals launch async cancel ensureActive produce actor plus newCoroutineContext emit emitAll advanceUntilIdle advanceTimeBy runCurrent weight align alignBy alignByBaseline matchParentSize item items itemsIndexed stickyHeader "
+
+/// Whether the call is in an anonymous object, or in a lambda with another `this`, and could be to something of that.
+pub fn Search.has_other_this(s: Search) -> bool {
+    let f = s.f
+    if f.lang != .Kotlin {
+        return false
+    }
+    let at = s.nesting[s.c]
+    while at != NONE && !HOME_MARKS.has(f.entities[at].kind()) {
+        let one = f.entities[at]
+        if one.kind() == LAMBDA && !s.keeps_this(at) {
+            return true
+        }
+        if one.kind() == FUNCTION && !one.is(LOCAL) {
+            let around = one.parent()
+            if around != NONE && !HOME_MARKS.has(f.entities[around].kind()) && !s.is_all_around() {
+                // It's a member of an anonymous object.
+                return true
+            }
+        }
+        at = s.nesting[at]
+    }
+    s.has_unnamed && f.has_unnamed_receiver(if at == NONE { 0 } else { f.entities[at].at() }, f.entities[s.c].at())
+}
+
+/// Whether everything with the name is in a type around the call, or in nothing.
+pub fn Search.is_all_around(s: Search) -> bool {
+    let homes: Vec<On> = [.Nothing]
+    for o in s.f.owners(s.c) {
+        if HOME_MARKS.has(s.f.entities[o].kind()) {
+            homes.push(s.p.calls.type_at(s.me, o))
+        }
+    }
+    s.same.all({ x => (x.is_hidden && x.file != s.me) || (!x.is_odd && homes.contains(x.on)) })
+}
+
+/// Whether `this` in lambda `l` is the one around it.
+pub fn Search.keeps_this(s: Search, l: u64) -> bool {
+    let f = s.f
+    let user = f.entities[l].inside()
+    if user == NONE {
+        return false
+    }
+    let kind = f.entities[user].kind()
+    if kind == ARGUMENT && s.nesting[l] == user {
+        return s.is_given_plainly(f.entities[user].inside(), f.entities[user].name)
+    }
+    if kind == CALL && s.nesting[l] == user {
+        return s.is_given_plainly(user, "")
+    }
+    if kind == PROPERTY || kind == PARAMETER {
+        return f.is_plain_type(f.part_of(user, TYPE))
+    }
+    if kind == FUNCTION {
+        // `fun make(): B.() -> Unit = { }`, or a `return` in it. Anything else can be given to something with a type.
+        let before = l - 1
+        let is_result = f.entities[before].at() == f.entities[l].at() && (f.entities[before].kind() == BODY || (f.entities[before].kind() == VALUE && f.entities[f.entities[before].inside()].kind() == RETURN))
+        return is_result && f.is_plain_type(f.part_of(user, RESULT))
+    }
+    false
+}
+
+/// Whether a lambda for this type keeps `this`. That's so without a type, and unknown when the type has a name.
+priv fn SourceFile.is_plain_type(f: SourceFile, type: u64) -> bool {
+    type == NONE || (f.entities[type].name == "function" && !f.has_part(type, RECEIVER)) || f.written(type).is_empty()
+}
+
+/// Whether a lambda keeps `this` when it's given to call `at`, for the parameter called `label` if that's written.
+pub fn Search.is_given_plainly(s: Search, at: u64, label: str) -> bool {
+    let f = s.f
+    let name = f.declared_name(f.entities[at].name)
+    let key = "kotlin $name"
+    if name is "run" | "runCatching" {
+        // On nothing, it's on `this`.
+        return !f.has_part(at, RECEIVER)
+    }
+    if s.p.calls.scopes.contains(key) || is_listed(CHANGES_THIS, name) {
+        return false
+    }
+    if is_listed(KEEPS_THIS, name) || s.can_be_to_project(at, key) {
+        return true
+    }
+    // Such as `onClick`, but not `onDraw`, which draws on its `this`.
+    if label.len() > 2 && label.starts_with("on") && std.text.is_ascii_upper(label.byte(2)) && !label.starts_with("onDraw") {
+        return true
+    }
+    if (name.starts_with("setOn") || name.starts_with("On")) && name.ends_with("Listener") {
+        return true
+    }
+    is_listed(LIBRARY_THIS, name) && !is_listed(LIBRARY_NAMES, s.name()) && !s.extends_library()
+}
+
+/// Whether call `at` can be to one of the project's functions with this name. One that only has the same name says nothing
+/// about the lambda.
+priv fn Search.can_be_to_project(s: Search, at: u64, key: str) -> bool {
+    let f = s.f
+    let .Some(same) = s.p.calls.functions.get_view(key) else { return false }
+    let given = f.given_to(at, false)
+    let is_on_something = f.has_part(at, RECEIVER)
+    let homes = [s.p.calls.type_at(s.me, o) for o in f.owners(at) if HOME_MARKS.has(f.entities[o].kind())]
+    same.any({ x =>
+        let package = s.p.packages[x.file].clone()
+        let is_there = if x.home != NONE || x.is_local {
+            is_on_something || x.is_local || homes.contains(x.on)
+        } else {
+            package == f.package || f.names(last_segment(f.entities[at].name), "$package.${key[7..]}")
+        }
+        is_there && (!x.is_hidden || x.file == s.me) && given.fits_kotlin(x.takes)
+    })
+}
+
+/// Whether one with the name is an extension of a type from a library, or of anything.
+priv fn Search.extends_library(s: Search) -> bool {
+    s.same.any({ x => !x.receiver.is_empty() && (!x.is_hidden || x.file == s.me) && !(x.on is .Type(t) && !x.is_odd && s.p.calls.types[t].file != NONE) })
+}
+
+/// Whether there's a `fun B.() { }` without a name between these bytes.
+pub fn SourceFile.has_unnamed_receiver(f: SourceFile, from: u64, to: u64) -> bool {
+    let at = from
+    loop {
+        at = f.src.find_from(".(", at) catch { std.NotFound { .. } => return false }
+        if at >= to {
+            return false
+        }
+        let start = at
+        while start > from && (is_name_byte(f.src.byte(start - 1)) || (f.src.byte(start - 1) is '.' | '<' | '>' | ',' | '?')) {
+            start -= 1
+        }
+        if f.src[from..start].trim().ends_with("fun") {
+            return true
+        }
+        at += 2
+    }
+}
