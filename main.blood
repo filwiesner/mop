@@ -20,7 +20,7 @@ const USAGE: str = """
                                       accept what a rule reports on that line. FILE alone
                                       covers the file, and --project the whole project
       mop baseline PATH --by WHO      accept everything that is reported now
-      mop update                      get the newest rules now, instead of within the hour
+      mop update                      get the newest rules now, instead of within a day
       mop install-hook                check changed code before each commit, in every worktree
 
     For writing rules:
@@ -45,8 +45,9 @@ const USAGE: str = """
       rules git@github.com:team/rules.git
       rules .mop/rules
 
-    New rules in a repository arrive within an hour. `rules ADDRESS at COMMIT` stays at one commit instead, and
-    `mop update` says when there are newer ones.
+    New rules in a repository arrive within a day, or as often as a line such as `update-hours 6` says.
+    With `update-hours 0`, they only arrive with `mop update`.
+    `rules ADDRESS at COMMIT` stays at one commit instead, and `mop update` says when there are newer ones.
 
     It can say which versions the project uses, for rules that need them: `kotlin 2.3`, `ios 16`, `swift 6`.
     `use NAME` turns on an optional rule, or several by the first part of their names. `mop list` shows which are
@@ -262,9 +263,10 @@ priv fn Args.rules(a: Args, place: Place) -> Program needs { std.sys.Fs, std.sys
 priv fn Args.library(a: Args, place: Place, force: bool) -> (Program, Vec<Library>) needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process } fails { Stop, std.sys.IoError, std.Malformed } {
     let given = a.options.lookup("--rules") ?? ""
     if given.is_empty() {
-        return load_sources(place.root, configuration(place.root)?.sources, cache_folder()?, force)?
+        let config = configuration(place.root)?
+        return load_sources(place.root, config.sources, cache_folder()?, if force { 0 } else { config.update_ns ?? DAY_NS })?
     }
-    load_sources(".", [given], cache_folder()?, force)?
+    load_sources(".", [given], cache_folder()?, if force { 0 } else { DAY_NS })?
 }
 
 /// Never in the project, which could come with rules that look like downloaded ones.

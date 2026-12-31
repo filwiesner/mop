@@ -33,6 +33,24 @@ test "a config turns rules on and changes how serious they are" {
     }
 }
 
+test "a config says how often to look for newer rules" {
+    assert parse_config("rules a\n")?.update_ns is .None
+    for (hours, ns) in [("0", NEVER), ("1", HOUR_NS), ("6", 6 * HOUR_NS), ("24", DAY_NS), ("8760", 365 * DAY_NS)] {
+        assert parse_config("rules a\nupdate-hours $hours\n")?.update_ns == .Some(ns)
+    }
+    for wrong in ["", "-1", "1.5", "8761", "6 hours", "6h", "6\nupdate-hours 6"] {
+        assert (try parse_config("rules a\nupdate-hours $wrong\n")).is_err()
+    }
+}
+
+test "a look that failed is tried again within an hour" {
+    assert !is_old(DAY_NS - 1, DAY_NS, false) && is_old(DAY_NS, DAY_NS, false)
+    assert !is_old(HOUR_NS - 1, DAY_NS, true) && is_old(HOUR_NS, DAY_NS, true)
+    // Such as after the clock was set back.
+    assert is_old(-1, DAY_NS, false)
+    assert is_old(0, 0, false) && is_old(0, 0, true)
+}
+
 test "several rules can be turned on for one run" {
     let text = definition("m", "is").replace("filed", "optional\nfiled")
     let p = Program.link(parse_definitions("$text${text.replace("team.x", "team.y")}${text.replace("team.x", "other.z")}")?)?
@@ -93,28 +111,56 @@ test "rules come from Git, and ones that don't work are never used" {
         // A Windows path starts with a drive instead of a slash.
         let url = if repo.starts_with("/") { "file://$repo" } else { "file:///$repo" }
         let _ = git(["init", "-q", repo.clone()], 10, false)?
-        let none: Option<Library> = try fetch_rules(url, cache, false)
+        let none: Option<Library> = try fetch_rules(url, cache, DAY_NS)
         assert none is .None
 
         commit(repo, definition("one", "is"))?
-        let first = fetch_rules(url, cache, false)?
+        let first = fetch_rules(url, cache, DAY_NS)?
         assert first.problem == "" && first.program.definitions[0].text.contains("one")
 
-        // An hour hasn't passed, so a new commit isn't looked for unless asked.
+        // A day hasn't passed, so a new commit isn't looked for unless asked.
         commit(repo, definition("two", "is"))?
-        assert fetch_rules(url, cache, false)?.commit == first.commit
-        let second = fetch_rules(url, cache, true)?
+        assert fetch_rules(url, cache, DAY_NS)?.commit == first.commit
+        let second = fetch_rules(url, cache, 0)?
         assert second.program.definitions[0].text.contains("two")
 
         commit(repo, definition("three", "is-surely"))?
-        let kept = fetch_rules(url, cache, true)?
+        let kept = fetch_rules(url, cache, 0)?
         assert kept.commit == second.commit
         assert kept.problem.contains("a.mop:6: unknown verb")
-        assert !fetch_rules(url, cache, false)?.problem.is_empty()
+        assert !fetch_rules(url, cache, DAY_NS)?.problem.is_empty()
 
         commit(repo, definition("four", "is"))?
-        let fixed = fetch_rules(url, cache, true)?
+        let fixed = fetch_rules(url, cache, 0)?
         assert fixed.problem == "" && fixed.program.definitions[0].text.contains("four")
+    }
+}
+
+test "rules that are never looked for only change when asked" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("mop-never")?
+        defer dir.close() catch { _ => {} }
+        let repo = std.path.join(portable(dir.path()), "rules")
+        let cache = std.path.join(portable(dir.path()), "cache")
+        let url = if repo.starts_with("/") { "file://$repo" } else { "file:///$repo" }
+        let _ = git(["init", "-q", repo.clone()], 10, false)?
+        commit(repo, definition("one", "is"))?
+        // Without a copy, there would be nothing to check with.
+        let first = fetch_rules(url, cache, NEVER)?
+        assert first.problem == "" && first.program.definitions[0].text.contains("one")
+
+        // Not even when another version of mop did the last look.
+        commit(repo, definition("two", "is"))?
+        std.sys.Fs.remove_tree(looked_file(std.path.join(cache, cache_name(url))))?
+        let same = fetch_rules(url, cache, NEVER)?
+        assert same.commit == first.commit && same.problem == ""
+        assert fetch_rules(url, cache, 0)?.program.definitions[0].text.contains("two")
+
+        // Or after a look that failed.
+        commit(repo, definition("three", "is-surely"))?
+        assert !fetch_rules(url, cache, 0)?.problem.is_empty()
+        commit(repo, definition("four", "is"))?
+        assert fetch_rules(url, cache, NEVER)?.program.definitions[0].text.contains("two")
     }
 }
 
@@ -132,11 +178,11 @@ test "pinned rules stay the same until the line changes" {
 
         let pinned = "$url at $first"
         assert pin_of(pinned) == (url.clone(), first.clone())
-        for force in [false, true] {
-            let l = fetch_rules(pinned, cache, force)?
+        for max_age in [DAY_NS, 0] {
+            let l = fetch_rules(pinned, cache, max_age)?
             assert l.commit == first && l.problem == "" && l.program.definitions[0].text.contains("one")
         }
-        assert fetch_rules(url, cache, false)?.program.definitions[0].text.contains("two")
+        assert fetch_rules(url, cache, DAY_NS)?.program.definitions[0].text.contains("two")
 
         // One that isn't on the default branch, such as from someone's fork.
         let _ = git(["-C", repo.clone(), "checkout", "-q", "-b", "other"], 10, false)?
@@ -144,7 +190,7 @@ test "pinned rules stay the same until the line changes" {
         let elsewhere = newest_commit(url, portable(dir.path()), false)?
         let _ = git(["-C", repo.clone(), "checkout", "-q", "-"], 10, false)?
         let why = try {
-            let _ = fetch_rules("$url at $elsewhere", cache, false)?
+            let _ = fetch_rules("$url at $elsewhere", cache, DAY_NS)?
             "nothing"
         } catch {
             Stop { why, .. } => why
@@ -154,7 +200,7 @@ test "pinned rules stay the same until the line changes" {
 
         // Without the repository, the copy is enough.
         std.sys.Fs.remove_tree(repo)?
-        assert fetch_rules(pinned, cache, true)?.commit == first
+        assert fetch_rules(pinned, cache, 0)?.commit == first
     }
 }
 
@@ -196,25 +242,25 @@ test "shared rules that don't fit a project's own are left for later" {
         let own = definition("own", "is").replace("Fun is function", "team.fn(Fun)")
         std.sys.write_text(std.path.join(std.path.join(root, "own"), "own.mop"), own)?
         let sources: Vec<str> = [url.clone(), "own"]
-        let (_, first) = load_sources(root, sources, cache, false)?
+        let (_, first) = load_sources(root, sources, cache, DAY_NS)?
         assert first[0].problem == ""
 
         // The shared rules take the project's name.
         commit(repo, "$function${definition("shared", "is")}")?
-        let (program, clash) = load_sources(root, sources, cache, true)?
+        let (program, clash) = load_sources(root, sources, cache, 0)?
         assert clash[0].commit == first[0].commit && program.authored().len() == 2
         assert clash[0].problem.contains("own.mop:1: `team.x` is already defined in $url")
         // Another project isn't held back by that.
-        assert load_sources(root, [url.clone()], cache, false)?.1[0].problem == ""
+        assert load_sources(root, [url.clone()], cache, DAY_NS)?.1[0].problem == ""
 
         // They drop a matcher that the project uses.
         commit(repo, function.replace("team.fn", "team.function"))?
-        let (_, gone) = load_sources(root, sources, cache, true)?
+        let (_, gone) = load_sources(root, sources, cache, 0)?
         assert gone[0].commit == first[0].commit && gone[0].problem.contains("there is no matcher called `team.fn`")
 
         // A mistake in the project's own rules is still an error.
         std.sys.write_text(std.path.join(std.path.join(root, "own"), "own.mop"), own.replace("team.fn(Fun)", "team.nothing(Fun)"))?
-        let none: Option<(Program, Vec<Library>)> = try load_sources(root, sources, cache, false)
+        let none: Option<(Program, Vec<Library>)> = try load_sources(root, sources, cache, DAY_NS)
         assert none is .None
     }
 }

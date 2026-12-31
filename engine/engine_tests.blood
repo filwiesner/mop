@@ -172,14 +172,31 @@ test "a body for one language only runs on that language" {
     assert p.solve_definition(p.definitions[0], f, [NONE], mut Answers.new()).len() == 1
 }
 
-test "a regex sees the parts of a name that it asks for" {
+test "simple name patterns need only one matcher each" {
+    let p = Program.link(parse_definitions("""
+        matcher simple(Call) {
+            reason "r"
+            when {
+                Call calls /^[A-Z]\\w*/
+                Call named /[a-zA-Z0-9]/
+            }
+        }
+        """)?)?
+    let builtins = Program.link([])?
+    assert p.patterns.len() == builtins.patterns.len() + 2
+}
+
+test "a regex has to reach the last part of a name" {
     let swift = "@FocusState var a = 1\n@SwiftUI.FocusState var b = 1\n@FocusState<Int>.Binding var c: D.E\n@FocusStates var d = F.G()"
-    for (condition, names) in [("annotated /^FocusState$$/", "a b"), ("annotated /^FocusState/", "a b d"), ("annotated /^Binding$$/", "c"), ("annotated /^FocusState\\.Binding$$/", "c"), ("annotated /^FocusState(\\.Binding)?$$/", "a b c"),
-        ("annotated /^State\\.Binding$$/", ""), ("annotated /^SwiftUI\\.FocusState$$/", "b"), ("typed /^D/", ""), ("typed /^D\\.E$$/", "c"), ("typed /^F\\.G$$/", "d")] {
+    for (condition, names) in [("annotated /^FocusState$$/", "a b"), ("annotated /^FocusState/", "a b d"), ("annotated /^Binding$$/", "c"), ("annotated /^FocusState(\\.Binding)?$$/", "a b c"), ("annotated /^(FocusState|FocusState\\.Binding)/", "a b c d"),
+        ("annotated /^FocusState\\./", "c"), ("annotated /State\\.B/", "c"), ("annotated /^State\\.Binding$$/", ""), ("annotated /^SwiftUI\\.FocusState$$/", "b"), ("typed /^D/", ""), ("typed /^D\\.E$$/", "c"), ("typed /^F\\.G$$/", "d")] {
         assert found_in_swift("Found is property\nFound $condition", swift)? == names
     }
+    for dot in ["\\.", "[.]", ".", "\\x2E", "[^a-z]", "\\W", "[!-0]", "[]!-0]", "[[:punct:]]", "\\D", "\\S"] {
+        assert found_in_swift("Found is property\nFound annotated /^FocusState${dot}Binding$$/", swift)? == "c"
+    }
     let kotlin = "fun a() { Log.d(1) }\nfun b() { app.Log.e(1) }\nfun c() { Log.x.y(1) }\nfun d() { hideButton.tap() }"
-    for (pattern, names) in [("^Log\\.[de]$$", "a b"), ("^Log", ""), ("^hide", ""), ("^tap$$", "d")] {
+    for (pattern, names) in [("^Log[.][de]$$", "a b"), ("^Log", ""), ("^Log.*", "a b c"), ("^hide", ""), ("^tap$$", "d")] {
         assert reported("Found is function\nFound contains call Any\nAny calls /$pattern/", kotlin)? == names
     }
 }

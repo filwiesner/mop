@@ -175,6 +175,41 @@ pub fn Program.authored(p: Program) -> Vec<Definition> {
     p.originals.clone()
 }
 
+/// The number of a regex, which is only compiled the first time.
+priv fn compile_once(text: str, line: u64, mut patterns: Vec<regex.Matcher>, mut compiled: Map<str, u64>) -> u64 fails { Problem } {
+    if compiled.lookup(text) is .Some(known) {
+        return known
+    }
+    patterns.push(compile_pattern(text, line)?)
+    compiled.insert(text.clone(), patterns.len() - 1)
+    patterns.len() - 1
+}
+
+/// Whether a regex could match a dot. Only simple ones are ruled out, such as `^[A-Z]\w*$`. The rest is up to the regex
+/// engine.
+priv fn may_match_dot(text: str) -> bool {
+    let t: [u8] = text
+    for i in 0..t.len() {
+        let before = if i > 0 { t[i - 1] } else { 0 }
+        let after = if i + 1 < t.len() { t[i + 1] } else { 0 }
+        let is_safe = match t[i] {
+            '.' => false
+            '\\' => after is 'w' | 'd' | 's'
+            // Not `[^a]`, `[[:punct:]]` or `[]!-0]`.
+            '[' => std.text.is_ascii_alnum(after)
+            // Flags can change how the rest is read.
+            '(' => after != '?'
+            // Letters and digits come after the dot, so a range that starts with one doesn't have it.
+            '-' => std.text.is_ascii_alnum(before)
+            _ => true
+        }
+        if !is_safe {
+            return true
+        }
+    }
+    false
+}
+
 /// Compiles the regexes in some conditions, each only once, and numbers the conditions.
 priv fn compile_all(mut conditions: Vec<Condition>, mut patterns: Vec<regex.Matcher>, mut compiled: Map<str, u64>, mut numbered: u64) fails { Problem } {
     for i in 0..conditions.len() {
@@ -184,12 +219,14 @@ priv fn compile_all(mut conditions: Vec<Condition>, mut patterns: Vec<regex.Matc
                 next.number = numbered
                 numbered += 1
                 if next.is_regex {
-                    if !compiled.contains(next.text) {
-                        patterns.push(compile_pattern(next.text, next.line)?)
-                        compiled.insert(next.text.clone(), patterns.len() - 1)
+                    next.pattern = compile_once(next.text, next.line, mut patterns, mut compiled)?
+                    if (next.verb is .Named | .Calls | .Inferred) && may_match_dot(next.text) {
+                        // After the match, there's no dot up to the end.
+                        next.reaching = compile_once("(?:${next.text})[^.]*$$", next.line, mut patterns, mut compiled) catch {
+                            // With `(?x)`, a comment at the end hides the `)`. The regex itself is fine.
+                            Problem { .. } => NONE
+                        }
                     }
-                    next.pattern = compiled.lookup(next.text) ?? NONE
-                    next.has_dot = next.text.contains("\\.")
                 }
                 .Test(next)
             }
@@ -1787,8 +1824,8 @@ priv fn Program.file_holds(p: Program, a: Atom, f: SourceFile) -> bool {
     }
 }
 
-/// Whether a type or function written in the code is the one the condition names. A regex sees the last part of the
-/// name. With a `\.`, it also sees that with the parts before it: `C`, `B.C` and `A.B.C`.
+/// Whether a type or function written in the code is the one the condition names. What a regex
+/// matches can start at any part of the name, but has to reach the last one: in `A.B`, `^B` and `^A.B` do, but not `^A`.
 priv fn Program.is_named(p: Program, a: Atom, f: SourceFile, written: str) -> bool {
     if a.pattern == NONE {
         return f.names(written, a.text)
@@ -1799,13 +1836,13 @@ priv fn Program.is_named(p: Program, a: Atom, f: SourceFile, written: str) -> bo
     if p.patterns[a.pattern].is_match_bytes_at(last_segment(written), 0) {
         return true
     }
-    if !a.has_dot {
+    if a.reaching == NONE {
         return false
     }
     let from: u64 = 0
     loop {
         let dot = written[from..].find(".") ?? return false
-        if p.patterns[a.pattern].is_match_bytes_at(written[from..], 0) {
+        if p.patterns[a.reaching].is_match_bytes_at(written[from..], 0) {
             return true
         }
         from += dot + 1

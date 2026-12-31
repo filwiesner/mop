@@ -5,10 +5,10 @@ Only the latest release gets fixes.
 
 ## What rules can do
 
-Rules come from the repositories in a project's `.mop/config`, and `mop` looks for new ones at most once an hour. They
-only describe code. A rule can't run a program, write a file or use the network, and `mop` never runs anything from
-the repository it's in. Rules that nest too deeply or multiply too much are refused, or left out for a file when
-they'd take too long. The same goes for code that nests too deeply and for files over 50 MB.
+Rules come from the repositories in a project's `.mop/config`, and `mop` looks for new ones once a day, or as often as
+that file says. They only describe code. A rule can't run a program, write a file or use the network, and `mop` never
+runs anything from the repository it's in. Rules that nest too deeply or multiply too much are refused, or left out for
+a file when they'd take too long. The same goes for code that nests too deeply and for files over 50 MB.
 
 Two things are left for you to decide:
 
