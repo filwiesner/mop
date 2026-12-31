@@ -18,19 +18,11 @@ rule swiftui.button-for-taps {
       Tap modifies Whole
       swiftui.has-control(Whole)
     }
-    # The tap moves the focus, maybe through a function, or only closes something
+    # The tap uses the focus property directly, or only closes something
     not {
       Focus is property
       Focus annotated /^FocusState(\.Binding)?$/
-      any {
-        Tap uses Focus
-        all {
-          Tap contains call Call
-          Step is function
-          Call named Step
-          Step uses Focus
-        }
-      }
+      Tap uses Focus
     }
     not {
       Tap contains call Closing

@@ -449,11 +449,11 @@ test "a focus binding leaves unrelated taps in this view and other views reporta
 
                 var body: some View {
                     Text("Edit").onTapGesture { isEditing = true }
-                    Text("Save").onTapGesture { save() }
+                    Text("Save").onTapGesture { store.save() }
                 }
 
                 private func save() {
-                    store.save(note)
+                    isEditing = false
                 }
             }
 
@@ -467,7 +467,7 @@ test "a focus binding leaves unrelated taps in this view and other views reporta
         let taps = p.run(p.find("swiftui.button-for-taps") ?? NONE, f)
         let lines = [line_of(f.src, f.entities[tap.entity].at()).trim() for tap in taps]
         assert lines.len() == 2
-        assert lines.contains("Text(\"Save\").onTapGesture { save() }")
+        assert lines.contains("Text(\"Save\").onTapGesture { store.save() }")
         assert lines.contains("Text(\"Open\").onTapGesture { open() }")
     }
 }
@@ -621,11 +621,7 @@ test "Swift that rules leave alone" {
                 @FocusState private var isEditing: Bool
 
                 var body: some View {
-                    Text(note).onTapGesture { edit() }
-                }
-
-                private func edit() {
-                    isEditing = true
+                    Text(note).onTapGesture { move($$isEditing) }
                 }
             }
             """)
