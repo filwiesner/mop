@@ -185,32 +185,27 @@ priv fn compile_once(text: str, line: u64, mut patterns: Vec<regex.Matcher>, mut
     patterns.len() - 1
 }
 
-/// Only rule out simple cases: word escapes and classes like `[a-zA-Z0-9]` can't match a dot.
-/// Leave other escapes, negation, punctuation and unusual ranges to the regex engine.
+/// Whether a regex could match a dot. Only simple ones are ruled out, such as `^[A-Z]\w*$`. The rest is up to the regex
+/// engine.
 priv fn may_match_dot(text: str) -> bool {
-    // Inline flags can change how the pattern is read, for example by ignoring spaces.
-    if text.contains("(?") { return true }
-    let i: u64 = 0
-    while i < text.len() {
-        let c = text.byte(i)
-        if c == '.' {
-            return true
-        } else if c == '\\' {
-            i += 1
-            if i == text.len() || !(text.byte(i) is 'w' | 'd' | 's') { return true }
-        } else if c == '[' {
-            i += 1
-            // A leading ']' belongs to the class, as in `[]!-0]`, which includes a dot.
-            if i < text.len() && text.byte(i) == ']' { return true }
-            while i < text.len() && text.byte(i) != ']' {
-                let b = text.byte(i)
-                // Every ASCII letter and digit comes after '.', so ranges starting there are safe.
-                let range = b == '-' && std.text.is_ascii_alnum(text.byte(i - 1))
-                if !range && !std.text.is_ascii_alnum(b) { return true }
-                i += 1
-            }
+    let t: [u8] = text
+    for i in 0..t.len() {
+        let before = if i > 0 { t[i - 1] } else { 0 }
+        let after = if i + 1 < t.len() { t[i + 1] } else { 0 }
+        let is_safe = match t[i] {
+            '.' => false
+            '\\' => after is 'w' | 'd' | 's'
+            // Not `[^a]`, `[[:punct:]]` or `[]!-0]`.
+            '[' => std.text.is_ascii_alnum(after)
+            // Flags can change how the rest is read.
+            '(' => after != '?'
+            // Letters and digits come after the dot, so a range that starts with one doesn't have it.
+            '-' => std.text.is_ascii_alnum(before)
+            _ => true
         }
-        i += 1
+        if !is_safe {
+            return true
+        }
     }
     false
 }
@@ -227,7 +222,10 @@ priv fn compile_all(mut conditions: Vec<Condition>, mut patterns: Vec<regex.Matc
                     next.pattern = compile_once(next.text, next.line, mut patterns, mut compiled)?
                     if (next.verb is .Named | .Calls | .Inferred) && may_match_dot(next.text) {
                         // After the match, there's no dot up to the end.
-                        next.reaching = compile_once("(?:${next.text})[^.]*$$", next.line, mut patterns, mut compiled)?
+                        next.reaching = compile_once("(?:${next.text})[^.]*$$", next.line, mut patterns, mut compiled) catch {
+                            // With `(?x)`, a comment at the end hides the `)`. The regex itself is fine.
+                            Problem { .. } => NONE
+                        }
                     }
                 }
                 .Test(next)
