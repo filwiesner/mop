@@ -327,10 +327,14 @@ Type has type-argument Item
 Item is nullable
 ```
 
-- Every function type is named `"function"`. It has an `input` for each parameter, a `result`, and in Kotlin
+- `(Int) -> Unit` has no name, but it's a `function-type`. It has an `input` for each parameter, a `result`, and in Kotlin
   maybe a `receiver`, as in `RowScope.() -> Unit`.
-- Swift's `[Int]` is named `"Array"`, `[String: Int]` is `"Dictionary"`, `()` is `"Void"` and `(Int, Int)` is `"tuple"`. To
-  find only one way of writing it, use `written`: `Type written /^Array</`.
+- Swift's `(Int, Int)` has no name either. It's a `tuple`, with a `type-argument` for each value.
+- These two words go without quotes, because they aren't names from the code: `Type is function-type`,
+  `Param typed function-type`, `Fun returns tuple`. `Param typed "function"` is refused. For a type that's really called
+  that, use `/^function$/`.
+- Swift's `[Int]` is named `"Array"`, `[String: Int]` is `"Dictionary"` and `()` is `"Void"`. To find only one way of writing
+  it, use `written`: `Type written /^Array</`.
 - `some View` and `any View` are both named `"View"`, and are `"some"` and `"any"`. Swift's `View!` is `forced`.
 - A function that doesn't say what it returns still has a `result` named `"Unit"` or `"Void"`, but that isn't
   `written` as anything.
@@ -355,7 +359,8 @@ fun load() = listOf("a", "b")       // returns "List"
 - That's why `not Property typed "Foo"` is also true when the type isn't known. To report something because of the type
   it has, say which types are wrong instead of which are right.
 - `has type` and `has result` only find types that are written down, and `inferred` only the others.
-- `mop facts FILE` shows the types it worked out, as in `inferred=List`.
+- `mop facts FILE` shows the types it worked out, as in `inferred=List`, or `inferred=<function-type>` for one without a
+  name.
 
 ## Comments
 
@@ -473,6 +478,9 @@ matcher team.launches-in(Call, name) {
 Any matcher whose first parameter is code can be used like a verb: `Button team.launches-in "onClick"` is the same as
 `team.launches-in(Button, "onClick")`. Many of mop's own words are made this way, such as `typed`, `annotated` and
 `returns`, and `mop show typed` prints how. Names without a dot belong to mop, so that new words never clash with yours.
+
+Names from the code go in quotes there too. Without quotes, a matcher only takes mop's own words: a kind, as in
+`Call takes call Work`, or `function-type` and `tuple` when it passes them on to `typed`, `returns`, `inferred` or `named`.
 
 ### Private matchers
 
