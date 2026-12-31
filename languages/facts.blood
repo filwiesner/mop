@@ -112,8 +112,6 @@ pub const TYPES: str = " class interface object enum struct protocol actor "
 pub const TYPE_MARKS: Marks = marks(TYPES)
 const OWNER_MARKS: Marks = marks(" function init deinit constructor macro extension class interface object enum struct protocol actor ")
 const BLOCK_MARKS: Marks = marks(" lambda branch body catch finally ")
-/// Kinds with a name of their own, which messages show.
-const NAMED_MARKS: Marks = marks(" function init deinit constructor parameter property accessor context class interface object enum enum-entry struct protocol actor extension import call macro type-parameter annotation ")
 /// How many characters of code a message shows.
 const MOST_SHOWN: u64 = 60
 /// Kinds whose names are types.
@@ -501,20 +499,16 @@ pub fn SourceFile.written(f: SourceFile, e: u64) -> str {
     }
 }
 
-/// How a message shows `e`: its name, or its code on one line when it has none of its own. An argument's label belongs
-/// to what's called.
-pub fn SourceFile.shown(f: SourceFile, e: u64) -> str {
-    let one = f.entities[e]
-    if NAMED_MARKS.has(one.kind()) && !one.name.is_empty() {
-        return one.name.clone()
-    }
+/// How a message shows the code of `e`: what `written` compares, on one line. Without that it's all of its code, as for
+/// a lambda, or the name of a result that's left out.
+pub fn SourceFile.shown_code(f: SourceFile, e: u64) -> str {
     let code = f.written(e)
     if code.is_empty() {
         let (from, to) = f.extent(e)
         code = f.src[from..to].clone()
     }
     let line = start_of_line(code)
-    if line.is_empty() { one.name.clone() } else { line }
+    if line.is_empty() { f.entities[e].name.clone() } else { line }
 }
 
 /// Code on one line, up to `MOST_SHOWN` characters. It stops there, because the code can be a whole class.

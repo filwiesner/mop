@@ -1277,7 +1277,8 @@ pub fn Program.run_sharing(p: Program, rule: u64, f: SourceFile, mut answers: An
     out
 }
 
-/// A message with what was found in place of each `{Name}`. That can be code with braces, so it isn't looked at again.
+/// A message with names in place of each `{Name}`, and code in place of each `{Name written}` and of what has no name.
+/// Code can have braces too, so it isn't looked at again.
 priv fn Definition.fill_message(d: Definition, message: str, f: SourceFile, match_: Vec<u64>) -> str {
     let out = ""
     let from: u64 = 0
@@ -1289,9 +1290,11 @@ priv fn Definition.fill_message(d: Definition, message: str, f: SourceFile, matc
             return out
         }
         out.push(message[from..open])
+        let is_written = message[open..close].ends_with(WRITTEN)
+        let name = message[open + 1..if is_written { close - WRITTEN.len() } else { close }]
         let found = NONE
         for i in 0..d.variables.len() {
-            if d.variables[i] == message[open + 1..close] {
+            if d.variables[i] == name {
                 found = match_[i]
             }
         }
@@ -1299,10 +1302,21 @@ priv fn Definition.fill_message(d: Definition, message: str, f: SourceFile, matc
             out.push("{")
             from = open + 1
         } else {
-            out.push(f.shown(found))
+            let one = f.entities[found]
+            // The name of a parameter's default is all of its code.
+            let is_code = is_written || one.name.is_empty() || one.kind() == DEFAULT
+            out.push(if is_code { f.shown_code(found) } else { one.name.clone() })
             from = close + 1
         }
     }
+}
+
+/// What asks for the code of something in a message, after its name.
+const WRITTEN: str = " written"
+
+/// Whether a message shows what this variable stands for.
+priv fn is_shown(message: str, variable: str) -> bool {
+    message.contains("{$variable}") || message.contains("{$variable$WRITTEN}")
 }
 
 priv fn unbound(d: Definition) -> Vec<u64> {
@@ -1362,7 +1376,7 @@ priv fn Answers.has_given_up(mut a: Answers) -> bool {
 pub fn Program.solve_definition(p: Program, d: Definition, f: SourceFile, start: Vec<u64>, mut answers: Answers) -> Vec<Vec<u64>> {
     let out: Vec<Vec<u64>> = []
     let kept = if d.report is .Some(r) {
-        [i for i in 0..d.variables.len() if i == r.at || r.message.contains("{${d.variables[i]}}")]
+        [i for i in 0..d.variables.len() if i == r.at || is_shown(r.message, d.variables[i])]
     } else {
         [i for i in 0..d.params]
     }

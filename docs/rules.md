@@ -523,18 +523,27 @@ matcher team.outside-callbacks(Outer, Call) {
 
 ## Messages
 
-A name in braces shows what was found:
+A name in braces shows the name of what was found, and with `written` its code:
 
 ```
 Call calls "delay"
 Call has argument Time
-warning at Time "`{Call}({Time})` doesn't say which unit it is"
+warning at Time "`{Call}({Time written})` doesn't say which unit it is"
 ```
 
-- What has a name of its own shows that: a function, class, parameter, property, accessor or call.
-- Everything else shows its code, such as an argument, type, condition or comment. For `delay(5000)` and
-  `delay(timeMillis = 5000)`, `{Time}` is `5000` in both.
+| `Found` is | `{Found}` | `{Found written}` |
+|---|---|---|
+| the argument in `delay(5000)` | `5000` | `5000` |
+| the argument in `delay(timeMillis = 5000)` | `timeMillis` | `5000` |
+| the type in `names: List<String>?` | `List` | `List<String>?` |
+| the operation `names == null` | `==` | `names == null` |
+
+- What has no name, such as a comment, a condition or an argument without a label, always shows its code.
+- `written` is the same as in conditions. For a call or declaration that's only its name: `scope.launch` for
+  `scope.launch { }`.
 - Code is put on one line, and cut after 60 characters.
+- Other braces stay as they are, as in `= remember { ... }`. So does a name that the rule doesn't have, or one that
+  isn't always found.
 
 ## What a rule needs
 
