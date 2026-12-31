@@ -669,8 +669,8 @@ priv fn read_source(p: Program, root: str, full: str, rules: Vec<u64>, anchored:
 /// What these rules find in one file. Those in `anchored` need anchors for it.
 priv fn hits_in(p: Program, rules: Vec<u64>, anchored: Set<u64>, f: SourceFile, mut answers: Answers) -> Vec<Hit> {
     let out: Vec<Hit> = []
-    // Findings mostly come in the order of the file.
-    let cursor = Cursor {}
+    // Findings mostly come in the order of the file. By `Finding.other`.
+    let cursors: Map<u64, Cursor> = Map.new()
     for i in rules {
         let d = p.definitions[i]
         if d.report is .None {
@@ -682,11 +682,10 @@ priv fn hits_in(p: Program, rules: Vec<u64>, anchored: Set<u64>, f: SourceFile, 
         }
         let (has_anchor, is_about_uses) = (anchored.contains(i), p.is_about_uses(i))
         for found in all {
-            out.push(if found.other == NONE {
-                hit_at(p, i, f, found, has_anchor, is_about_uses, mut cursor)
-            } else {
-                hit_at(p, i, p.files[found.other], found, has_anchor, is_about_uses, mut Cursor {})
-            })
+            let home: view SourceFile = if found.other == NONE { f } else { p.files[found.other] }
+            let cursor = cursors.lookup(found.other) ?? Cursor {}
+            out.push(hit_at(p, i, home, found, has_anchor, is_about_uses, mut cursor))
+            cursors.insert(found.other, cursor)
         }
     }
     out
@@ -849,7 +848,7 @@ priv fn scan(move p: Program, place: Place, is_saved: bool) -> Scan needs { std.
                 let _ = read.insert(r.path.clone())
             }
             if r.lang is .Some(lang) {
-                let fits = if lang == .Kotlin { kotlin } else { swift }
+                let fits: view Fitting = if lang == .Kotlin { kotlin } else { swift }
                 for s in fits.skipped {
                     let _ = skipped.insert(s.clone())
                 }
