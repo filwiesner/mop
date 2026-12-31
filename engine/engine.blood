@@ -353,6 +353,10 @@ priv fn Definition.written_here(d: Definition, which: u64, matcher: str, args: V
     }
     out.by = if d.is_copy { d.copy_of.clone() } else { d.name.clone() }
     out.line = line
+    // Only a quoted kind or former type name needs a suggested replacement.
+    if out.is_word || out.is_regex || (own_word(out.text).is_empty() && term(out.text) >= KIND_COUNT) {
+        return out
+    }
     // Without a variable in front, it can't be written like a verb.
     let is_call = gives_text[0]
     let text = if is_call { "${plain(matcher)}(" } else { "" }

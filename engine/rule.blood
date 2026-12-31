@@ -1018,7 +1018,7 @@ pub fn Atom.fill(mut a: Atom, given: Given) -> str {
         a.term = term(a.text)
         return if a.is_regex {
             "this has to be one kind, such as `call`, and not a regex: /${a.text}/"
-        } else if !is_listed(KINDS, a.text) {
+        } else if a.term >= KIND_COUNT {
             "`${a.text}` isn't a kind; `mop verbs` lists them"
         } else if !given.is_word {
             "`${a.text}` is a kind, so it goes without quotes: `${given.before}${a.text}${given.after}`"
@@ -1027,7 +1027,7 @@ pub fn Atom.fill(mut a: Atom, given: Given) -> str {
         }
     }
     if !given.is_word {
-        if a.is_regex || !is_listed(NAMELESS, own_word(a.text)) {
+        if a.is_regex || own_word(a.text).is_empty() {
             return ""
         }
         if a.verb == .Inferred {
@@ -1054,13 +1054,13 @@ pub fn Atom.fill(mut a: Atom, given: Given) -> str {
 
 /// The word that was probably meant by this text in quotes. Function types used to be called `function`.
 pub fn own_word(text: str) -> str {
-    if text == "function" { "function-type" } else { text.clone() }
+    if text is "function" | "function-type" { "function-type" } else if text == "tuple" { "tuple" } else { "" }
 }
 
 /// Why a type isn't called this, or nothing when it can be. `before` and `after` go around the right word in the hint.
 pub fn nameless_mistake(name: str, before: str, after: str) -> str {
     let word = own_word(name)
-    if !is_listed(NAMELESS, word) {
+    if word.is_empty() {
         return ""
     }
     "`$word` is mop's own word for types that have no name, so it goes without quotes: `$before$word$after`. If a type is really called `$name`, use /^$name$$/"

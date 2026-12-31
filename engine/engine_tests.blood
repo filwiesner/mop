@@ -727,6 +727,8 @@ test "kinds go to matchers without quotes" {
     assert refused_when("when { not Found takes \"call\" Any }").contains("goes without quotes")
     assert refused_when("when { Found takes /call/ Any }") == "this has to be one kind, such as `call`, and not a regex: /call/"
     assert refused_when("when { Found takes \"calls\" Any }").contains("isn't a kind")
+    assert refused_when("when { Found takes \"call reference\" Any }").contains("isn't a kind")
+    assert refused_when("when { Found typed \"function-type tuple\" }") == ""
     assert refused_when("when { Found takes calls Any }").contains("isn't a kind")
     for verb in ["has", "encloses", "contains", "contains-directly"] {
         let matcher = "matcher team.k(Thing, kind) {\nreason \"r\"\nwhen { Thing $verb kind Any }\n}"
