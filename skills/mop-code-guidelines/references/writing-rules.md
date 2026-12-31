@@ -122,8 +122,9 @@ types are wrong, not which are right. `mop facts FILE | grep inferred` shows wha
 
 **Only `call`s are calls.** A name without `()` is a `reference`.
 
-**Regexes match anywhere**, unless they have `^` and `$`. For types, annotations and `calls`, they only see the last part
-of a name such as `FocusState.Binding`, unless they have a `\.`: `/^FocusState\.Binding$/`.
+**Regexes match anywhere**, unless they have `^` and `$`. For types, annotations and `calls`, a match has to reach
+the last part of a name with dots: `/^FocusState/` doesn't find `FocusState.Binding`, but `/^FocusState\.Binding$/` does.
+Don't end one with `.*`, because `calls /^hide.*/` also finds `hideButton.tap()`.
 
 **Nothing found?** Remove conditions until something is, and compare `mop facts FILE` with what you wrote.
 
