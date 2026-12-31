@@ -314,6 +314,16 @@ pub fn Need.lang(n: Need) -> Lang {
     if n.target == "kotlin" { .Kotlin } else { .Swift }
 }
 
+/// A definition that another version of mop uses instead of the one with the same name that this one does.
+pub struct Other {
+    /// Empty when it doesn't say.
+    pub needs_mop: str
+    /// Whether this mop is too old for it.
+    pub is_newer: bool
+    pub line: u64
+    pub text: str
+}
+
 /// Who wrote a definition, and why.
 pub struct Origin {
     pub author: str = ""
@@ -351,6 +361,8 @@ pub struct Definition {
     pub needs: Vec<Need> = []
     /// The version of mop it needs, when this one is older. Little else is known about it then.
     pub needs_mop: str = ""
+    /// Those with the same name for other versions of mop.
+    pub others: Vec<Other> = []
     /// Whether only its own file can use it. Its name then ends with that file, after a space.
     pub is_private: bool = false
     /// The file it's from, inside the folder or repository with the rules.
@@ -516,69 +528,164 @@ priv fn dedent(s: str) -> str {
 
 /// Parses every definition in `src`. `check_program` then checks them against each other.
 pub fn parse_definitions(src: str) -> Vec<Definition> fails { Problem } {
-    parse_for(src, VERSION)?
+    parse_for(src, VERSION, false)?
 }
 
-/// Parses them as version `mop` does, which leaves those that need a newer one unread.
-pub fn parse_for(src: str, mop: str) -> Vec<Definition> fails { Problem } {
+/// Parses them as version `mop` does. Those that need a newer one are left unread. Of several with the same name, it
+/// takes the one for the newest version that `mop` is new enough for. Two for the same version are both returned.
+/// In a copy of a repository's rules, only those from the same file belong together.
+pub fn parse_for(src: str, mop: str, is_copy: bool) -> Vec<Definition> fails { Problem } {
     let p = Parser { src: src.clone(), tokens: tokenize(src)?, at: 0 }
     for i in 2..p.tokens.len() {
         if p.tokens[i - 2].text == "private" && p.tokens[i - 1].text == "matcher" && p.tokens[i].kind == .Word {
             p.privates.push(p.tokens[i].text.clone())
         }
     }
-    let out: Vec<Definition> = []
+    let lines = if is_copy { [l.clone() for l in src.lines()] } else { [] }
+    let outlines: Vec<Outline> = []
+    let same: Map<str, Vec<u64>> = Map.new()
     p.skip_newlines()
+    while p.outline() is .Some(o) {
+        if is_copy {
+            o.key = "${line_above(lines, o.line)} ${o.key}"
+        }
+        let group = same.lookup(o.key) ?? []
+        group.push(outlines.len())
+        same.insert(o.key.clone(), move group)
+        p.at = o.to
+        p.skip_newlines()
+        outlines.push(o)
+    }
+    let end = p.at
+    let out: Vec<Definition> = []
+    for o in outlines {
+        let group = same.lookup(o.key) ?? []
+        let best = outlines[group[0]].needs_mop.clone()
+        for k in group {
+            if is_better(outlines[k].needs_mop, best, mop) {
+                best = outlines[k].needs_mop.clone()
+            }
+        }
+        if !is_same_version(o.needs_mop, best) {
+            continue
+        }
+        p.at = o.from
+        let d = if is_at_least(mop, best) { p.definition()? } else { p.unread(o) }
+        for k in group {
+            let other = outlines[k]
+            if !is_same_version(other.needs_mop, best) {
+                d.others.push(Other { needs_mop: other.needs_mop.clone(), is_newer: !is_at_least(mop, other.needs_mop), line: other.line, text: p.text_of(other) })
+            }
+        }
+        out.push(d)
+    }
+    // Something there isn't a whole definition, and reading it says why.
+    p.at = end
     while p.kind() != .End {
-        out.push(p.newer_definition(mop) ?? p.definition()?)
+        out.push(p.definition()?)
         p.skip_newlines()
     }
     out
 }
 
-/// Skips the definition that starts here if it needs a newer mop than version `mop`, and returns what can be said
-/// about it. The rest can have words and characters that only the newer one knows.
-priv fn Parser.newer_definition(mut p: Parser, mop: str) -> Option<Definition> {
+/// Whether mop `mop` should rather use a definition for version `a` than one for `b`: the newest it's new enough for,
+/// or else the one it's closest to.
+priv fn is_better(a: str, b: str, mop: str) -> bool {
+    let fits = is_at_least(mop, a)
+    if fits != is_at_least(mop, b) {
+        return fits
+    }
+    if fits { !is_at_least(b, a) } else { !is_at_least(a, b) }
+}
+
+priv fn is_same_version(a: str, b: str) -> bool {
+    is_at_least(a, b) && is_at_least(b, a)
+}
+
+/// The line above line `line`, which counts from 1.
+pub fn line_above(lines: Vec<str>, line: u64) -> str {
+    lines[std.num.max(line, 2) - 2].clone()
+}
+
+/// Where a definition is and which mop it needs, without understanding the rest. That can have words and characters
+/// that only a newer mop knows.
+priv struct Outline {
+    /// What it is and its name, such as `rule team.x`.
+    key: str
+    name: str
+    line: u64
+    /// Its first token, and the one after its last.
+    from: u64
+    to: u64
+    /// Empty when it doesn't say.
+    needs_mop: str = ""
+    is_private: bool
+    is_optional: bool = false
+    is_for_apps: bool = false
+    /// Only rules have one.
+    severity: Option<Severity> = .None
+}
+
+/// The outline of the definition that starts here, or nothing if this isn't a whole one.
+priv fn Parser.outline(p: Parser) -> Option<Outline> {
     let is_private = p.is_word("private")
     let at = if is_private { p.at + 1 } else { p.at }
     if at + 1 >= p.tokens.len() || !(p.tokens[at].text is "matcher" | "rule") || p.tokens[at + 1].kind != .Word {
         return .None
     }
-    let d = Definition { name: p.tokens[at + 1].text.clone(), line: p.line(), is_private, origin: Origin {} }
-    if p.tokens[at].text == "rule" {
-        d.report = .Some(Report { severity: .Warning, at: 0, message: "" })
-    }
+    let is_rule = p.tokens[at].text == "rule"
+    let name = p.tokens[at + 1].text.clone()
+    let o = Outline { key: "${p.tokens[at].text} $name", name, line: p.line(), from: p.at, to: p.at, is_private, severity: if is_rule { .Some(.Warning) } else { .None } }
     let depth: u64 = 0
     for i in at + 2..p.tokens.len() {
         let t = p.tokens[i]
         if t.kind == .Punct && t.text == "{" {
             depth += 1
         } else if t.kind == .Punct && t.text == "}" {
-            if depth <= 1 {
-                if depth == 0 || d.needs_mop.is_empty() {
-                    return .None
-                }
-                d.text = p.src[p.tokens[p.at].start..t.end].clone()
-                p.at = i + 1
-                return .Some(d)
+            if depth == 0 {
+                return .None
             }
             depth -= 1
+            if depth == 0 {
+                o.to = i + 1
+                return .Some(o)
+            }
         } else if depth == 1 && t.kind == .Word && (p.tokens[i - 1].kind == .Newline || p.tokens[i - 1].text == "{") {
             if t.text == "optional" {
-                d.is_optional = true
+                o.is_optional = true
             } else if t.text == "needs" && p.tokens[i + 1].text == "app" {
-                d.is_for_apps = true
+                o.is_for_apps = true
             } else if t.text == "needs" && p.tokens[i + 1].text == "mop" && p.tokens[i + 2].kind == .Text {
                 let version = p.tokens[i + 2].text.clone()
-                if is_version(version) && !is_at_least(mop, version) && !is_at_least(d.needs_mop, version) {
-                    d.needs_mop = version
+                if is_version(version) && !is_at_least(o.needs_mop, version) {
+                    o.needs_mop = version
                 }
-            } else if d.report is .Some(_) && Severity.from_name(t.text) is .Some(severity) {
-                d.report = .Some(Report { severity, at: 0, message: "" })
+            } else if is_rule && Severity.from_name(t.text) is .Some(severity) {
+                o.severity = .Some(severity)
             }
         }
     }
     .None
+}
+
+priv fn Parser.text_of(p: Parser, o: Outline) -> str {
+    p.src[p.tokens[o.from].start..p.tokens[o.to - 1].end].clone()
+}
+
+/// What can be said about a definition that needs a newer mop.
+priv fn Parser.unread(p: Parser, o: Outline) -> Definition {
+    let report: Option<Report> = if o.severity is .Some(severity) { .Some(Report { severity, at: 0, message: "" }) } else { .None }
+    Definition {
+        name: o.name.clone()
+        line: o.line
+        is_private: o.is_private
+        is_optional: o.is_optional
+        is_for_apps: o.is_for_apps
+        needs_mop: o.needs_mop.clone()
+        report
+        text: p.text_of(o)
+        origin: Origin {}
+    }
 }
 
 /// What the conditions given to `mop find` are called.

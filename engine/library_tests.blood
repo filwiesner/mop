@@ -279,6 +279,59 @@ test "a mop that's new enough reads all of a definition" {
     }
 }
 
+/// Three rules with the same name. Only the one without a version is in words that mop knows.
+priv fn for_versions(first: str, second: str) -> str {
+    let newer = definition("m", "is").replace("Fun is function", "Fun => new")
+    "${newer.replace("filed", "needs mop \"$second\"\nfiled")}${definition("old", "is")}${newer.replace("filed", "needs mop \"$first\"\nfiled")}"
+}
+
+test "of several with one name, the newest that fits is used" {
+    let known = definition("m", "is")
+    let text = "${known.replace("Fun is function", "Fun => gone")}${known.replace("filed", "needs mop \"0.5\"\nfiled")}${known.replace("filed", "needs mop \"0.5.2\"\nfiled")}"
+    // The version of mop, which line it takes its rule from, and how many of the others are too new.
+    let cases: Vec<(str, u64, u64)> = [("0.5", 13, 1), ("0.5.1", 13, 1), ("0.5.2", 26, 0), ("0.6", 26, 0)]
+    for (mop, line, newer) in cases {
+        let found = parse_for(text, mop, false)?
+        assert found.len() == 1 && found[0].line == line && found[0].needs_mop.is_empty()
+        assert found[0].others.len() == 2 && found[0].others.count({ o => o.is_newer }) == newer
+    }
+    // The old one has a word that's gone, which only matters to a mop that uses it.
+    assert (try parse_for(text, "0.4", false)).is_err()
+
+    let p = link(parse_definitions(for_versions("99.1", "99.2"))?)?
+    assert p.newer.len() == 0 && p.authored().len() == 1 && p.authored()[0].text.contains("old")
+    // Without one that fits, the closest one says which version is needed.
+    let none = parse_definitions(for_versions("99.1", "99.2").replace("rule team.x {\nauthor \"a\"\nfiled", "rule team.x {\nneeds mop \"99.3\"\nfiled"))?
+    assert none.len() == 1 && none[0].needs_mop == "99.1" && none[0].others.len() == 2
+}
+
+test "two with one name for the same version are refused" {
+    let one = definition("m", "is")
+    let new = one.replace("filed", "needs mop \"99\"\nfiled")
+    for text in ["$one$one", "$new$new", "$one$new${new.replace("99", "99.0")}$one"] {
+        assert (try read_rules("", [("a.mop", text.clone())], [])).is_err()
+    }
+    // They have to be in one file, where people can see both.
+    assert (try read_rules("", [("a.mop", one.clone()), ("b.mop", new.clone())], [])).is_err()
+    assert (try read_rules("", [("a.mop", "$one$new")], [])).is_ok()
+}
+
+test "a copy keeps the rules for other versions" {
+    let private_one = "private matcher odd(Fun) {\nreason \"r\"\nwhen {\nFun is function\n}\n}\n"
+    let private_new = private_one.replace("reason", "needs mop \"99\"\nreason")
+    let p = read_rules("", [("a.mop", "${for_versions("99.1", "99.2")}$private_one$private_new"), ("b.mop", private_one.clone())], [])?
+    let read = definitions_in(copy_text("abc", p.all_authored()), "url")?
+    assert [d.name.clone() for d in read] == ["team.x", "odd in a.mop of url", "odd in b.mop of url"]
+    assert [d.others.len() for d in read] == [2, 1, 0]
+    // And again, now that they come from a copy.
+    assert copy_text("abc", definitions_in(copy_text("abc", read), "url")?) == copy_text("abc", read)
+    // An older mop finds its own in the copy of a newer one.
+    let both = "${definition("old", "is")}${definition("new", "is").replace("filed", "needs mop \"0.1\"\nfiled")}"
+    let copy = copy_text("abc", parse_definitions(both)?)
+    let old = parse_for(copy, "0.0.1", true)?
+    assert old.len() == 1 && old[0].needs_mop.is_empty() && old[0].text.contains("old")
+}
+
 test "a newer mop fetches the rules again that an older one left out" {
     provide { std.sys.Host } {
         let dir = std.r#test.TempDir.with_prefix("mop")?
@@ -297,7 +350,7 @@ test "a newer mop fetches the rules again that an older one left out" {
         let rule = definition("m", "is").replace("team.x", "team.y").replace("filed", "needs mop \"$VERSION\"\nfiled")
         commit(repo, "$rule${definition("m", "is")}")?
         let head = newest_commit(url, portable(dir.path()), false)?
-        let old = parse_for("$rule${definition("m", "is")}", "0.0.1")?
+        let old = parse_for("$rule${definition("m", "is")}", "0.0.1", false)?
         for source in [url.clone(), "$url at $head"] {
             let folder = std.path.join(cache, cache_name(source))
             let file = std.path.join(folder, "rules.mop")
@@ -307,6 +360,13 @@ test "a newer mop fetches the rules again that an older one left out" {
             assert copy is .Some(c) && c.commit == head && c.has_untested() && c.program.authored().len() == 1
             let full = fetch_rules(source, cache, true)?
             assert full.problem == "" && full.program.authored().len() == 2 && !full.has_untested()
+
+            // The same when there was an older rule to use in the meantime.
+            let fallback = parse_for("${definition("old", "is")}${definition("m", "is").replace("filed", "needs mop \"$VERSION\"\nfiled")}", "0.0.1", false)?
+            std.sys.write_text(file, copy_text(head, fallback))?
+            let older = read_copy(file, source)
+            assert older is .Some(o) && o.has_untested() && o.program.authored()[0].text.contains("old")
+            assert !fetch_rules(source, cache, true)?.has_untested()
         }
     }
 }

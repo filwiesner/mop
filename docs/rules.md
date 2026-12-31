@@ -515,7 +515,8 @@ matcher team.outside-callbacks(Outer, Call) {
 ## Files and names
 
 - There are no imports. Every `.mop` file under a rules folder is read together, so any of them can use
-  any matcher by its name, unless it's private, and names have to be unique. A project's rules can use the shared matchers too.
+  any matcher by its name, unless it's private, and names have to be unique, except [for different versions of
+  `mop`](#rules-for-a-newer-mop). A project's rules can use the shared matchers too.
 - A matcher can have one `when` block per language, like expect/actual. `ui.element` in
   `rules/matchers/ui.mop` is a composable in Kotlin and a `View` struct in Swift, and rules that use it
   cover both.
@@ -559,6 +560,25 @@ rule team.no-callbacks {
 
 - An older `mop` skips that rule or matcher without reading the rest of it, and everything that uses it. The others work.
 - `check` says how many rules it left out, `mop list` which ones, and `mop test` which ones it couldn't test.
+- To keep a rule for older versions, leave it in the file and add the new one with the same name below it. `mop` uses the
+  one with the newest `needs mop` that it's new enough for, and doesn't read the others. So 0.4 uses the first of these,
+  and 0.5 the second:
+
+  ```
+  rule team.no-callbacks {
+    filed 2026-12-24
+    …
+  }
+
+  rule team.no-callbacks {
+    filed 2027-02-10
+    needs mop "0.5"
+    …
+  }
+  ```
+
+  This works for matchers too. Both have to be in the same file. `mop test` only tests the one it uses, and says so, so
+  run it with the older version for the other one.
 - `mop test` can't tell when `needs mop` is missing. If people may still have an older version, test with that one too.
 - `mop` 0.2.1 and older don't know `needs mop` itself, and refuse all rules when one has it.
 

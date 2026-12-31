@@ -419,12 +419,18 @@ priv fn Library.keep_for(l: Library, root: str, cache: str) needs { std.sys.Fs }
 priv fn copy_text(commit: str, definitions: Vec<Definition>) -> str {
     let (newer, text) = ("", "")
     for d in definitions {
-        let one = "$FROM_FILE${d.file}\n${d.text}\n"
-        if d.needs_mop.is_empty() {
-            text.push("\n$one")
-        } else {
-            for l in one.lines() {
-                newer.push("$UNTESTED$l\n")
+        let all: Vec<(str, bool)> = [(d.text.clone(), !d.needs_mop.is_empty())]
+        for o in d.others {
+            all.push((o.text.clone(), o.is_newer))
+        }
+        for (own, is_newer) in all {
+            let one = "$FROM_FILE${d.file}\n$own\n"
+            if is_newer {
+                for l in one.lines() {
+                    newer.push("$UNTESTED$l\n")
+                }
+            } else {
+                text.push("\n$one")
             }
         }
     }
@@ -433,7 +439,7 @@ priv fn copy_text(commit: str, definitions: Vec<Definition>) -> str {
 
 /// Whether some of its rules were left out for an older mop, and this one is new enough for them.
 pub fn Library.has_untested(l: Library) -> bool {
-    l.program.all_authored().any({ d => !d.needs_mop.is_empty() && is_at_least(VERSION, d.needs_mop) })
+    l.program.all_authored().any({ d => (!d.needs_mop.is_empty() && is_at_least(VERSION, d.needs_mop)) || d.others.any({ o => o.is_newer && is_at_least(VERSION, o.needs_mop) }) })
 }
 
 /// One program from definitions that were read separately.
@@ -608,9 +614,21 @@ priv fn definitions_in(text: str, url: str) -> Vec<Definition> fails { Problem }
         }
         newer.push("${lines[i][UNTESTED.len()..]}\n")
     }
-    let definitions = with_files(parse_definitions(text)?, lines)
+    let definitions = with_files(parse_for(text, VERSION, true)?, lines)
     // Any version is newer than 0, so none of these are read, also when this mop could.
-    definitions.append_move(with_files(parse_for(newer, "0")?, [l.clone() for l in newer.lines()]))
+    for n in with_files(parse_for(newer, "0", true)?, [l.clone() for l in newer.lines()]) {
+        let is_known = false
+        for i in 0..definitions.len() {
+            if definitions[i].name == n.name && definitions[i].file == n.file {
+                is_known = true
+                definitions[i].others.push(Other { needs_mop: n.needs_mop.clone(), is_newer: true, line: n.line, text: n.text.clone() })
+                definitions[i].others.append_move(n.others.clone())
+            }
+        }
+        if !is_known {
+            definitions.push(n.clone())
+        }
+    }
     for i in 0..definitions.len() {
         definitions[i].place = url.clone()
     }
@@ -622,8 +640,7 @@ priv fn definitions_in(text: str, url: str) -> Vec<Definition> fails { Problem }
 priv fn with_files(definitions: Vec<Definition>, lines: Vec<str>) -> Vec<Definition> {
     let out = definitions.clone()
     for i in 0..out.len() {
-        // Lines count from 1.
-        out[i].file = (std.text.strip_prefix(lines[std.num.max(out[i].line, 2) - 2], FROM_FILE) ?? "").clone()
+        out[i].file = (std.text.strip_prefix(line_above(lines, out[i].line), FROM_FILE) ?? "").clone()
     }
     out
 }

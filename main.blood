@@ -314,6 +314,10 @@ priv fn say_untested(p: Program, all: Vec<Definition>) needs { std.sys.Stdio } f
         if p.newer.lookup(d.name) is .Some(version) {
             say("${d.place}: `${plain(d.name)}` wasn't tested, because it needs mop $version or newer and this is $VERSION\n")?
         }
+        for o in d.others {
+            let why = if o.is_newer { "it needs mop ${o.needs_mop} or newer and this is $VERSION" } else { "mop $VERSION uses the newer one on line ${d.line}" }
+            say("${at_line(d.name, d.place, o.line)}: this `${plain(d.name)}` wasn't tested, because $why\n")?
+        }
     }
 }
 
