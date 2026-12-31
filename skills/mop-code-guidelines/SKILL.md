@@ -43,8 +43,9 @@ These are lines in `.mop/config`:
 
 | Line | What it does |
 |---|---|
-| `rules ADDRESS` | uses the rules in a Git repository, and gets new ones within an hour |
+| `rules ADDRESS` | uses the rules in a Git repository, and gets new ones within a day |
 | `rules ADDRESS at COMMIT` | stays at one commit. `mop update` says when there are newer rules |
+| `update-hours 6` | looks for new rules every 6 hours, instead of once a day. With `0`, only `mop update` does |
 | `rules .mop/rules` | uses the project's own rules in that folder |
 | `use NAME` | turns on an optional rule, or all that start with `NAME.` |
 | `use NAME as info` | changes how serious a rule is: `info`, `warning` or `error` |
