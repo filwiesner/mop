@@ -250,7 +250,7 @@ test "a tap that moves the focus is told apart from others with the same names" 
 test "only rules that go to functions need the whole project" {
     for (conditions, asks) in [("Found calls Slot\nSlot is parameter", false), ("Found calls Slot\nFun has parameter Slot", false), ("Slot has type Type\nFound calls Slot", false), ("Found calls Slot\nt.slot(Slot)", false), ("Found calls Slot", true), ("Fun is function\nFound calls Fun", true)] {
         let p = Program.link(parse_definitions("matcher t.slot(Slot) {\nreason \"r\"\nwhen { Slot is parameter }\n}\nrule x {\nfiled 2026-12-31\nreason \"r\"\nwhen {\n$conditions\n}\ninfo at Found \"m\"\nswift { bad \"x\" }\n}")?)?
-        assert p.asks_for_calls == asks && p.needs_project() == asks
+        assert p.asks_for_calls() == asks && p.needs_project() == asks
     }
 }
 
@@ -268,9 +268,9 @@ test "nothing is worked out for rules that don't run" {
     let p = Program.link(parse_definitions("rule t.a {\n$rule\nwhen swift { Found calls Helper }\nswift { bad \"x\" }\n}\nrule t.b {\n$rule\nwhen kotlin { Found calls Helper }\nkotlin { bad \"x\" }\n}\nrule t.c {\n$rule\nwhen { Found is call }\nkotlin { bad \"x\" }\n}")?)?
     assert p.called_in.len() == 2
     p.run_only([0, 2])
-    assert p.asks_for_calls && p.called_in == [Lang.Swift]
+    assert p.asks_for_calls() && p.called_in == [Lang.Swift]
     p.run_only([2])
-    assert !p.asks_for_calls && p.called_in.is_empty()
+    assert !p.asks_for_calls() && p.called_in.is_empty()
 }
 
 test "mop knows which rules report something in another file" {
@@ -434,7 +434,7 @@ test "matchers that use others twice don't take twice as long each time" {
         text.push(matcher_with("m$i", "t.m${i - 1}(Fun)\nFun contains call Call\nCall calls Next\nt.m${i - 1}(Next)"))
     }
     let p = Program.link(parse_definitions(text)?)?
-    assert p.asks_for_calls && p.definitions.len() < 400
+    assert p.asks_for_calls() && p.definitions.len() < 400
 }
 
 test "an import alias comes after members, and only stands for what's imported" {

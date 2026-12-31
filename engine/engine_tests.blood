@@ -731,7 +731,7 @@ priv fn found_in_kept(body: str) -> str fails { Problem, BadDefinition } {
     }
     p.learn_from(glances, kept)
     let out: Vec<str> = []
-    for f in kept {
+    for f in p.files {
         out.push("${f.path}:${std.text.join([f.entities[found.entity].name.clone() for found in p.run(2, f)], ",")}")
     }
     std.text.join(out, " ")

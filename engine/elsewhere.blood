@@ -5,33 +5,32 @@ namespace mop
 
 /// Whether what a rule reports can be in another file than the one that's being checked.
 pub fn Program.reports_elsewhere(p: Program, rule: u64) -> bool {
-    p.asks_for_calls && p.reports_away.contains(rule)
+    p.asks_for_calls() && p.reports_away.contains(rule)
+}
+
+/// Whether any of the rules that run goes from calls to functions.
+pub fn Program.asks_for_calls(p: Program) -> bool {
+    !p.called_in.is_empty()
 }
 
 /// Says which rules will run, so that nothing is worked out for those that don't.
 pub fn Program.run_only(mut p: Program, rules: Vec<u64>) {
-    if !p.asks_for_calls {
+    if !p.asks_for_calls() {
         return
     }
     let langs: Vec<Lang> = []
     for r in rules {
         for n in p.behind(p.definitions[r].name) {
-            if p.find(n) is .Some(k) && k < p.calling.len() {
-                for lang in p.calling[k] {
-                    if !langs.contains(lang) {
-                        langs.push(lang)
-                    }
-                }
+            if p.find(n) is .Some(k) {
+                langs.append_move([lang for lang in p.definitions[k].follows_calls_in() if !langs.contains(lang)])
             }
         }
     }
-    p.asks_for_calls = !langs.is_empty()
     p.called_in = langs
 }
 
 /// Works out calls to functions without a rule that asks.
 pub fn Program.follow_all_calls(mut p: Program) {
-    p.asks_for_calls = true
     p.called_in = [.Kotlin, .Swift]
 }
 
@@ -101,16 +100,14 @@ priv fn Program.target_of(p: Program, f: SourceFile, me: u64, c: u64, home: u64,
     if target.entity() < all.len() && all[target.entity()].kind() == FUNCTION { target.number() } else { NONE }
 }
 
-/// What's known about one of `files`. Counts on from what has been tried so far.
-priv fn Answers.enter(mut a: Answers, place: u64) -> Answers {
+/// Works something out with what's known about one of `files`. Counts on from what has been tried so far.
+priv fn Answers.within<T>(mut a: Answers, place: u64, work: (mut Answers) -> T) -> T {
     let inner = a.elsewhere.remove(place) ?? Answers.new()
     a.pass_on(mut inner)
-    inner
-}
-
-priv fn Answers.leave(mut a: Answers, place: u64, move inner: Answers) {
+    let out = work(mut inner)
     inner.pass_on(mut a)
     a.elsewhere.insert(place, inner)
+    out
 }
 
 /// Gives what's about the whole question to the answers about another file.
@@ -143,10 +140,7 @@ priv fn Program.called_by(p: Program, a: Atom, f: SourceFile, c: u64, mut answer
         let target = p.target_of(f, home, c, home, mut answers)
         return if target == NONE { f.variable_invoked(c) } else { target }
     }
-    let place = p.place_of(away.file())
-    let inner = answers.enter(place)
-    let target = p.target_of(g, away.file(), call, home, mut inner)
-    answers.leave(place, move inner)
+    let target = answers.within(p.place_of(away.file())) { mut inner => p.target_of(g, away.file(), call, home, mut inner) }
     if target != NONE {
         return target
     }
@@ -164,13 +158,10 @@ pub fn Program.is_true_elsewhere(p: Program, a: Atom, f: SourceFile, s: u64, o: 
     let is_same = (a.subject == NONE || (subject is .Some(r) && r.file() == file)) && (a.object == NONE || (object is .Some(r) && r.file() == file))
     if a.subject != NONE && is_same {
         let place = p.place_of(file)
-        let inner = answers.enter(place)
         let local = a.clone()
         local.subject = 0
         local.object = if a.object == NONE { NONE } else { 1 }
-        let is_so = p.is_true(local, p.files[place], [p.at(f, s).1, p.at(f, o).1], mut inner)
-        answers.leave(place, move inner)
-        return is_so
+        return answers.within(place) { mut inner => p.is_true(local, p.files[place], [p.at(f, s).1, p.at(f, o).1], mut inner) }
     }
     // Between two files, only names and uses mean something.
     let (g, one) = p.at(f, s)
@@ -199,11 +190,7 @@ priv fn Program.uses_elsewhere(p: Program, f: SourceFile, s: u64, o: u64, mut an
     let (h, d) = p.at(f, o)
     let declared = Ref.new(p.numbers.lookup(h.path) ?? return false, d)
     if elsewhere(s) is .Some(r) {
-        let place = p.place_of(r.file())
-        let inner = answers.enter(place)
-        let is_used = p.uses_from(g, from, to, h, declared, mut inner)
-        answers.leave(place, move inner)
-        is_used
+        answers.within(p.place_of(r.file())) { mut inner => p.uses_from(g, from, to, h, declared, mut inner) }
     } else {
         p.uses_from(g, from, to, h, declared, mut answers)
     }
@@ -247,27 +234,9 @@ priv fn Program.uses_from(p: Program, f: SourceFile, from: u64, to: u64, other: 
             .Type(t) => t
         }
         let home = f.home_of(i)
-        if home != NONE && p.calls.type_at(me, home) is .Type(t) && p.calls.is_or_extends(t, wanted) {
+        if home != NONE && p.calls.type_at(me, home) is .Type(t) && p.calls.with_parents(t).contains(wanted) {
             return true
         }
-    }
-    false
-}
-
-/// Whether type `t` is type `wanted`, or extends it.
-pub fn Calls.is_or_extends(k: Calls, t: u64, wanted: u64) -> bool {
-    let all: Vec<u64> = [t]
-    let i: u64 = 0
-    while i < all.len() && i < MOST_PARENTS {
-        if all[i] == wanted {
-            return true
-        }
-        for parent in k.types[all[i]].parents {
-            if parent is .Type(up) && !all.contains(up) {
-                all.push(up)
-            }
-        }
-        i += 1
     }
     false
 }
@@ -301,13 +270,14 @@ pub fn Program.step_elsewhere(p: Program, a: Atom, f: SourceFile, m: Vec<u64>, m
     let known = if is_subject { m[a.subject] } else { m[a.object] }
     let .Some(r) = elsewhere(known) else { return }
     let place = p.place_of(r.file())
-    let inner = answers.enter(place)
     let local = a.clone()
     local.subject = 0
     local.object = 1
-    let found: Vec<Vec<u64>> = []
-    p.step_atom(local, p.files[place], if is_subject { [r.entity(), NONE] } else { [NONE, r.entity()] }, mut found, mut inner)
-    answers.leave(place, move inner)
+    let found = answers.within(place) { mut inner =>
+        let out: Vec<Vec<u64>> = []
+        p.step_atom(local, p.files[place], if is_subject { [r.entity(), NONE] } else { [NONE, r.entity()] }, mut out, mut inner)
+        out
+    }
     for x in found {
         let next = m.clone()
         next[a.subject] = Ref.new(r.file(), x[0]).number()

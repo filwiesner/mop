@@ -12,15 +12,15 @@ priv struct Order {
     all: Vec<Definition>
     /// By name. Copies are added to it.
     numbers: Map<str, u64>
-    copies: u64
+    copies: u64 = 0
     /// The name of the definition whose conditions are being arranged.
-    now: str
+    now: str = ""
     /// The conditions of each variant as they were written, for more copies.
-    written: Vec<Vec<Vec<Condition>>>
+    written: Vec<Vec<Vec<Condition>>> = []
     /// For each parameter, whether it's never a function.
-    never_functions: Vec<Vec<bool>>
+    never_functions: Vec<Vec<bool>> = []
     /// The same, whether it can get something that a call leads to.
-    away: Vec<Vec<bool>>
+    away: Vec<Vec<bool>> = []
 }
 
 /// The definitions, each after the ones it uses.
@@ -76,29 +76,44 @@ priv fn reaches(from: u64, to: u64, users: Vec<Vec<u64>>) -> bool {
     false
 }
 
-/// What the definitions do with calls to functions.
-priv struct Following {
-    /// For each definition, the languages in which it goes from calls to functions itself. Empty when none does.
-    langs: Vec<Vec<Lang>> = []
-    /// The rules that can report something in another file than the one that's being checked.
-    away: Set<u64> = Set.new()
-}
-
 /// Finds conditions that can be about a call to a function, and moves what's said about the function behind them:
-/// otherwise `Helper is function` would only find those in the file that's being checked.
-priv fn follow_functions(mut all: Vec<Definition>) -> Following fails { BadDefinition } {
+/// otherwise `Helper is function` would only find those in the file that's being checked. Gives the rules that can report
+/// something in another file.
+priv fn follow_functions(mut all: Vec<Definition>) -> Set<u64> fails { BadDefinition } {
     let numbers: Map<str, u64> = Map.new()
     for i in 0..all.len() {
         numbers.insert(all[i].name.clone(), i)
     }
     let order = uses_first(all, numbers)?
-    if !all.any({ d => d.variants.any({ v => any_test(v.conditions, .Invokes) }) }) {
-        return Following {}
+    if !all.any({ d => d.has_test(.Invokes) }) {
+        return Set.new()
     }
-    let out = Following {}
-    let l = Order { all: std.mem.take(mut all), numbers, copies: 0, now: "", written: [], never_functions: [], away: [] }
+    let l = Order { all: std.mem.take(mut all), numbers }
+    l.find_functions(order)
+    let away: Set<u64> = Set.new()
+    if l.all.any({ d => !d.follows_calls_in().is_empty() }) {
+        away = l.find_away(order)
+        l.arrange_all()?
+    }
+    all = l.all
+    away
+}
+
+/// Whether a condition in it has this verb, not counting those of matchers that it uses.
+priv fn Definition.has_test(d: Definition, verb: Verb) -> bool {
+    d.variants.any({ v => any_test(v.conditions, verb) })
+}
+
+/// The languages in which it goes from calls to functions itself. One with texts is only used through its copies.
+pub fn Definition.follows_calls_in(d: Definition) -> Vec<Lang> {
+    [lang for lang in [Lang.Kotlin, Lang.Swift] if d.texts.is_empty() && d.variants.any({ v => (v.lang is .None || v.lang == .Some(lang)) && any_test(v.conditions, .CallsDeclared) })]
+}
+
+/// Tells calls to functions apart from calls to parameters and properties. In `order`, each definition comes after those it
+/// uses.
+priv fn Order.find_functions(mut l: Order, order: Vec<u64>) {
     // Most rules call nothing like that, so only the matchers of those that do matter here.
-    let is_asked_about = [d.variants.any({ v => any_test(v.conditions, .Invokes) }) for d in l.all]
+    let is_asked_about = [d.has_test(.Invokes) for d in l.all]
     for i in 0..order.len() {
         let user = order[order.len() - 1 - i]
         if is_asked_about[user] {
@@ -111,10 +126,9 @@ priv fn follow_functions(mut all: Vec<Definition>) -> Following fails { BadDefin
     }
     l.never_functions = [[] for _ in l.all]
     for k in order {
-        if !is_asked_about[k] {
-            continue
+        if is_asked_about[k] {
+            l.never_functions[k] = [l.all[k].variants.all({ v => v.conditions.any({ c => l.rules_out_function(c, i) }) }) for i in 0..l.all[k].params]
         }
-        l.never_functions[k] = [l.all[k].variants.all({ v => v.conditions.any({ c => l.rules_out_function(c, i) }) }) for i in 0..l.all[k].params]
     }
     for k in 0..l.all.len() {
         for v in 0..l.all[k].variants.len() {
@@ -123,45 +137,36 @@ priv fn follow_functions(mut all: Vec<Definition>) -> Following fails { BadDefin
             }
         }
     }
-    if l.all.any({ d => d.texts.is_empty() && d.variants.any({ v => any_test(v.conditions, .CallsDeclared) }) }) {
-        l.away = [[] for _ in l.all]
-        for k in order {
-            let found: Vec<u64> = []
-            for v in l.all[k].variants {
-                let (_, later) = l.sides(v.conditions, [], [])
-                found.append_move(later)
-            }
-            l.away[k] = [found.contains(i) for i in 0..l.all[k].params]
-            if l.all[k].report is .Some(r) && found.contains(r.at) {
-                let _ = out.away.insert(k)
-            }
+}
+
+/// Works out what can be in another file, and gives the rules that can report that.
+priv fn Order.find_away(mut l: Order, order: Vec<u64>) -> Set<u64> {
+    let out: Set<u64> = Set.new()
+    l.away = [[] for _ in l.all]
+    for k in order {
+        let found: Vec<u64> = []
+        for v in l.all[k].variants {
+            let (_, later) = l.sides(v.conditions, [], [])
+            found.append_move(later)
         }
-        l.written = [[v.conditions.clone() for v in d.variants] for d in l.all]
-        for k in 0..l.all.len() {
-            for v in 0..l.all[k].variants.len() {
-                let conditions = l.written[k][v].clone()
-                l.now = l.all[k].name.clone()
-                l.all[k].variants[v].conditions = l.arranged(conditions, [], [])?
-            }
+        l.away[k] = [found.contains(i) for i in 0..l.all[k].params]
+        if l.all[k].report is .Some(r) && found.contains(r.at) {
+            let _ = out.insert(k)
         }
     }
-    all = l.all
-    let is_asked = false
-    for d in all {
-        let langs: Vec<Lang> = []
-        for v in d.variants {
-            if d.texts.is_empty() && any_test(v.conditions, .CallsDeclared) {
-                is_asked = true
-                for lang in [Lang.Kotlin, Lang.Swift] {
-                    if (v.lang is .None || v.lang == .Some(lang)) && !langs.contains(lang) {
-                        langs.push(lang)
-                    }
-                }
-            }
+    out
+}
+
+/// Arranges the conditions of every definition, and adds the copies of matchers that they need.
+priv fn Order.arrange_all(mut l: Order) fails { BadDefinition } {
+    l.written = [[v.conditions.clone() for v in d.variants] for d in l.all]
+    // The copies that this adds are arranged already.
+    for k in 0..l.written.len() {
+        l.now = l.all[k].name.clone()
+        for v in 0..l.written[k].len() {
+            l.all[k].variants[v].conditions = l.arranged(l.written[k][v].clone(), [], [])?
         }
-        out.langs.push(langs)
     }
-    if is_asked { out } else { Following {} }
 }
 
 /// Whether there's a condition with this verb, not counting those of matchers that are used.

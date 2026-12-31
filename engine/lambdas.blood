@@ -85,7 +85,6 @@ priv fn SourceFile.is_plain_type(f: SourceFile, type: u64) -> bool {
 pub fn Search.is_given_plainly(s: Search, at: u64, label: str) -> bool {
     let f = s.f
     let name = f.declared_name(f.entities[at].name)
-    let key = "kotlin $name"
     if name is "run" | "runCatching" {
         // On nothing, it's on `this`.
         return !f.has_part(at, RECEIVER)
@@ -93,7 +92,7 @@ pub fn Search.is_given_plainly(s: Search, at: u64, label: str) -> bool {
     if f.names_behind(f.entities[at].name).any({ n => s.p.calls.scopes.contains("kotlin $n") }) || is_listed(CHANGES_THIS, name) {
         return false
     }
-    if is_listed(KEEPS_THIS, name) || s.can_be_to_project(at, key) {
+    if is_listed(KEEPS_THIS, name) || s.can_be_to_project(at, name) {
         return true
     }
     // Such as `onClick`, but not `onDraw`, which draws on its `this`.
@@ -108,18 +107,18 @@ pub fn Search.is_given_plainly(s: Search, at: u64, label: str) -> bool {
 
 /// Whether call `at` can be to one of the project's functions with this name. One that only has the same name says nothing
 /// about the lambda.
-priv fn Search.can_be_to_project(s: Search, at: u64, key: str) -> bool {
+priv fn Search.can_be_to_project(s: Search, at: u64, name: str) -> bool {
     let f = s.f
-    let .Some(same) = s.p.calls.functions.get_view(key) else { return false }
+    let .Some(same) = s.p.calls.functions.get_view("kotlin $name") else { return false }
     let given = f.given_to(at, false)
     let is_on_something = f.has_part(at, RECEIVER)
     let homes = [s.p.calls.type_at(s.me, o) for o in f.owners(at) if HOME_MARKS.has(f.entities[o].kind())]
     same.any({ x =>
-        let package = s.p.packages[x.file].clone()
+        let package: view str = s.p.packages[x.file]
         let is_there = if x.home != NONE || x.is_local {
             is_on_something || x.is_local || homes.contains(x.on)
         } else {
-            package == f.package || f.names(last_segment(f.entities[at].name), "$package.${key[7..]}")
+            package == f.package || f.names(last_segment(f.entities[at].name), "$package.$name")
         }
         is_there && (!x.is_hidden || x.file == s.me) && given.fits_kotlin(x.takes)
     })

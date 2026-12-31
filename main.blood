@@ -399,8 +399,8 @@ priv fn called_functions(place: Place) -> u8 needs { std.sys.Fs, std.sys.Stdio }
         }
     }
     p.learn(files)
-    for me in 0..files.len() {
-        let f = files[me]
+    for me in 0..p.files.len() {
+        let f = p.files[me]
         let answers = Answers.new()
         for c in 0..f.entities.len() {
             if f.entities[c].kind() != CALL {
@@ -408,7 +408,7 @@ priv fn called_functions(place: Place) -> u8 needs { std.sys.Fs, std.sys.Stdio }
             }
             let to = match p.resolve(f, me, c, mut answers) {
                 .To(target) => {
-                    let g = files[target.file()]
+                    let g = p.files[target.file()]
                     let (line, column) = position(g.src, g.entities[target.entity()].at())
                     "${g.path} $line:$column"
                 }
@@ -648,15 +648,10 @@ priv struct Read {
 /// Reads a file and runs the rules on it that need no others. Few files have to be kept after that.
 priv fn read_source(p: Program, root: str, full: str, rules: Vec<u64>, anchored: Set<u64>) -> Read needs { std.sys.Fs } {
     let out = Read { path: std.path.relative(root, full) }
-    let .Some(lang) = Lang.from_path(full) else { return out }
-    let f = try { read_code(lang, out.path, read_file(full)?, false) } catch {
-        Stop { .. } => return out
-        std.Malformed { .. } => return out
-        std.sys.IoError { .. } => return out
-    }
+    let .Some(f) = read_project_file(full, out.path) else { return out }
     let answers = Answers.new()
     let glance = p.glance(f, rules, mut answers)
-    out.lang = .Some(lang)
+    out.lang = .Some(f.lang)
     out.error_line = if f.error_at is .Some(at) { position(f.src, at).0 } else { 0 }
     out.error = "the parser lost track here"
     out.hits = hits_in(p, [r for r in rules if !p.takes_others(r)], anchored, f, mut answers)
@@ -768,16 +763,21 @@ priv fn Results.take_in<T>(mut r: Results<T>, move round: Vec<Tried<T>>, mut p: 
     }
     r.left = again
     let paths = p.missing(wanted)
-    for read in move std.tasks.for_n_bounded(paths.len(), FILES_AT_ONCE, { i => read_again(root, paths[i]) }) {
+    for read in move std.tasks.for_n_bounded(paths.len(), FILES_AT_ONCE, { i => read_project_file(std.path.join(root, paths[i]), paths[i]) }) {
         if read is .Some(f) {
             p.hold(f)
         }
     }
 }
 
-priv fn read_again(root: str, path: str) -> Option<SourceFile> needs { std.sys.Fs } {
-    let .Some(lang) = Lang.from_path(path) else { return .None }
-    try { .Some(read_code(lang, path, read_file(std.path.join(root, path))?, false)) } catch { _ => .None }
+/// Nothing when it can't be read.
+priv fn read_project_file(full: str, path: str) -> Option<SourceFile> needs { std.sys.Fs } {
+    let .Some(lang) = Lang.from_path(full) else { return .None }
+    try { .Some(read_code(lang, path, read_file(full)?, false)) } catch {
+        Stop { .. } => .None
+        std.Malformed { .. } => .None
+        std.sys.IoError { .. } => .None
+    }
 }
 
 /// The files to read for a place, and which of them were asked about. Calls can lead to others, which aren't reported on.
