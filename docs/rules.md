@@ -402,10 +402,11 @@ not {
 - `named` is a thing's own name: `named "launch"` finds `scope.launch { }` too. `written` compares how it's
   written: `Wait written "it.await"`. Without quotes, `named` compares two names: `Type named Fun`, or
   `file named Type`.
-- For types, annotations and `calls`, a regex only sees the last part of the name, unless it has a `\.`. So
-  `State annotated /^FocusState/` finds `@FocusState` and `@SwiftUI.FocusState`, but not `@FocusState.Binding`.
-  `/^FocusState(\.Binding)?$/` finds all three, and `calls /^Log\.[de]$/` finds `Log.d()`. It sees the name as it's
-  written, without looking at imports.
+- For types, annotations and `calls`, what a regex matches can start at any part of a name with dots, but has to reach
+  the last one. So `State annotated /^FocusState/` finds `@FocusState` and `@SwiftUI.FocusState`, but not
+  `@FocusState.Binding`. `/^FocusState(\.Binding)?$/` finds all three, and `calls /^Log\.[de]$/` finds `Log.d()`.
+  Leave out a `.*` at the end: `calls /^hide.*/` also finds `hideButton.tap()`, and `/^hide/` doesn't. A regex sees the
+  name as it's written, without looking at imports.
 - An argument or default can be `null` (also `nil`), `string`, `number` or `boolean`, when that's all it is:
   `x ?: null` isn't `null`. For anything else, use `written`, as in `Color written /^0x/`. A lambda or function is
   `empty` when it has no code in it. Comments don't count.

@@ -41,9 +41,10 @@ Otherwise ask all of this in one message, with what you'd suggest, and wait for 
    with a link in `~/.claude/skills` if they use Claude Code. In the project, you'll add `.mop/config` and a few lines
    to `AGENTS.md`, which everyone's agents will read.
 2. **Does the team have a repository with its own rules?** If so, you need its Git address.
-3. **Should new rules arrive on their own?** By default, a project uses new rules within an hour after they're
-   published. Pinned to a commit, they only change when someone changes the config. Suggest pinning the general rules,
-   and any other repository that the team doesn't control.
+3. **Should new rules arrive on their own?** By default, a project uses new rules within a day after they're
+   published. A line such as `update-hours 6` in the config changes that, and with `update-hours 0` they only
+   arrive with `mop update`. Pinned to a commit, they only change when someone changes the config.
+   Suggest pinning the general rules, and any other repository that the team doesn't control.
 4. **Which optional rules do they want?** Leave out the ones that don't fit the project.
    - `compose.collect-with-lifecycle`: `collectAsStateWithLifecycle` instead of `collectAsState`, so that collecting
      stops in the background. It's for Android apps with the `lifecycle-runtime-compose` library.
