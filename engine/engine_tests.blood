@@ -291,13 +291,18 @@ test "nothing is reported when a followed matcher has too much to try" {
 }
 
 /// How a rule with these conditions does in a function with many calls: what it finds, "too much" when mop gives
-/// up, and whether it looked at more than ten times what's in the file. `reads` is what it has looked at before.
+/// up, and whether it looked at more than twenty times what's in the file. `reads` is what it has looked at before.
 priv fn among_calls(conditions: str, calls: u64, reads: u64) -> str fails { Problem, BadDefinition } {
     let code = "fun a() {\n"
     for _ in 0..calls {
         code.push("b(1)\n")
     }
     code.push("c(d)\n}\n")
+    looked_at(conditions, code, reads)?
+}
+
+/// The same for any code.
+priv fn looked_at(conditions: str, code: str, reads: u64) -> str fails { Problem, BadDefinition } {
     let f = kotlin_file("a.kt", code, false)
     let text = """
         rule x {
@@ -312,7 +317,7 @@ priv fn among_calls(conditions: str, calls: u64, reads: u64) -> str fails { Prob
     let answers = Answers.new()
     answers.reads = reads
     let found = p.solve_definition(p.definitions[0], f, [NONE for _ in p.definitions[0].variables], mut answers)
-    let is_slow = answers.steps + answers.reads - reads > 10 * f.entities.len()
+    let is_slow = answers.steps + answers.reads - reads > 20 * f.entities.len()
     "${if answers.gave_up { "too much" } else { "${found.len()}" }}${if is_slow { ", slow" } else { "" }}"
 }
 
@@ -344,6 +349,23 @@ test "mop gives up on conditions that look at too much" {
     // The whole file for each call.
     assert among_calls("First is call\nnot First instead-of Later", 1000, 0)? == "1001, slow"
     assert among_calls("First is call\nnot First instead-of Later", 1000, MOST_READS - 1000000)? == "too much, slow"
+}
+
+test "mop gives up on regexes that take too long" {
+    // Every byte can take all of its more than 1000 instructions.
+    let slow = "/(b|c|bc|cb|b c|c b){1,150}?[0-9]/"
+    let left = MOST_READS - 100000
+    for conditions in ["First calls $slow", "First is call\nFirst calls $slow", "First is function\nFirst uses $slow"] {
+        assert among_calls(conditions, 3000, left)?.starts_with("too much")
+    }
+    let code = "val a = \"${std.text.repeat("bc ", 1000)}\""
+    assert looked_at("First is string\nFirst written $slow", code, left)?.starts_with("too much")
+    // A regex that can match dots starts again after each one.
+    let chain = "val a = ${std.text.repeat("b.", 500)}b()"
+    assert looked_at("First is call\nFirst calls /c.d/", chain, left)?.starts_with("too much")
+    // It's fine in less code, and so is a small regex in as much.
+    assert looked_at("First is string\nFirst written $slow", "val a = \"bcb1\"", left)?.starts_with("1")
+    assert looked_at("First is string\nFirst written /b.*c/", code, left)?.starts_with("1")
 }
 
 test "a followed matcher can't negate the calls it follows" {

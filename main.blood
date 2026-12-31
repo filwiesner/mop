@@ -649,7 +649,7 @@ priv fn fitting(p: Program, lang: Lang, config: Config) -> Fitting {
     out
 }
 
-const TOO_MANY: str = "a rule has too many combinations to try here"
+const TOO_MANY: str = "a rule has too much to try here"
 
 /// A file that wasn't checked completely.
 priv struct Partial {
@@ -911,7 +911,7 @@ priv fn scan(move p: Program, place: Place, is_saved: bool) -> Scan needs { std.
     }
     for f in out.files {
         if p.gave_up_in.contains(f) && read.remove(f) {
-            out.partial.push(Partial { place: "$f:1", why: "a matcher has too many combinations to try here, so rules that follow it were left out" })
+            out.partial.push(Partial { place: "$f:1", why: "a matcher has too much to try here, so rules that follow it were left out" })
         }
     }
     for i in 0..p.definitions.len() {

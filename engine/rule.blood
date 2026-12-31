@@ -205,6 +205,8 @@ pub struct Atom {
     /// The number of the same regex for names with dots, where a match has to reach the last part. `NONE`
     /// when it can't match a dot.
     pub reaching: u64 = NONE
+    /// How many instructions the compiled regexes have. Reading a byte can take all of them.
+    pub regex_size: u64 = 0
     pub object: u64 = NONE
     /// Which of the matcher's texts goes here, or `NONE`.
     pub hole: u64 = NONE
