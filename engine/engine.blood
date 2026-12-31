@@ -185,6 +185,34 @@ priv fn compile_once(text: str, line: u64, mut patterns: Vec<regex.Matcher>, mut
     patterns.len() - 1
 }
 
+/// Only rule out simple cases: word escapes and classes like `[a-zA-Z0-9]` can't match a dot.
+/// Leave other escapes, negation, punctuation and unusual ranges to the regex engine.
+priv fn may_match_dot(text: str) -> bool {
+    // Inline flags can change how the pattern is read, for example by ignoring spaces.
+    if text.contains("(?") { return true }
+    let i: u64 = 0
+    while i < text.len() {
+        let c = text.byte(i)
+        if c == '.' {
+            return true
+        } else if c == '\\' {
+            i += 1
+            if i == text.len() || !(text.byte(i) is 'w' | 'd' | 's') { return true }
+        } else if c == '[' {
+            i += 1
+            while i < text.len() && text.byte(i) != ']' {
+                let b = text.byte(i)
+                // Every ASCII letter and digit comes after '.', so ranges starting there are safe.
+                let range = b == '-' && std.text.is_ascii_alnum(text.byte(i - 1))
+                if !range && !std.text.is_ascii_alnum(b) { return true }
+                i += 1
+            }
+        }
+        i += 1
+    }
+    false
+}
+
 /// Compiles the regexes in some conditions, each only once, and numbers the conditions.
 priv fn compile_all(mut conditions: Vec<Condition>, mut patterns: Vec<regex.Matcher>, mut compiled: Map<str, u64>, mut numbered: u64) fails { Problem } {
     for i in 0..conditions.len() {
@@ -195,9 +223,7 @@ priv fn compile_all(mut conditions: Vec<Condition>, mut patterns: Vec<regex.Matc
                 numbered += 1
                 if next.is_regex {
                     next.pattern = compile_once(next.text, next.line, mut patterns, mut compiled)?
-                    // Without any of these, a regex can't match a dot, and only finds something in the last part anyway.
-                    let can_cross = next.text.contains(".") || next.text.contains("\\") || next.text.contains("[")
-                    if can_cross && next.verb is .Named | .Calls | .Inferred {
+                    if (next.verb is .Named | .Calls | .Inferred) && may_match_dot(next.text) {
                         // After the match, there's no dot up to the end.
                         next.reaching = compile_once("(?:${next.text})[^.]*$$", next.line, mut patterns, mut compiled)?
                     }
