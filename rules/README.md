@@ -20,7 +20,9 @@ move a condition there once a second rule needs it.
    Make up the code and its names: these files are public, and the project it came from may not be.
    Write the reason and examples yourself too. Link to guidance with `source` instead of copying from it.
 3. Run `mop test rules`, and `mop check PATH_TO_A_PROJECT --rules rules` to see what it finds in real code.
-4. Open a pull request. The examples are the quickest way to review one.
+4. Only use what the newest release of `mop` knows. Projects with an older one can't read anything newer, and keep the
+   rules from before it. So a new kind of condition is released first, and rules use it after that.
+5. Open a pull request. The examples are the quickest way to review one.
 
 ## Thanks
 

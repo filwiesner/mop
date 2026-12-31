@@ -151,7 +151,8 @@ priv fn sides(a: Atom) -> (Marks, Marks) {
         .UsedOutside => (kinds("$TYPES function "), all)
         .Modifies => (kinds(" call "), kinds(" call "))
         .EvaluatesTo => (kinds(" function property return throw assignment argument condition subject value operand branch receiver "), kinds(" call operation reference "))
-        .Invokes => (kinds(" call "), kinds(" parameter property "))
+        .Invokes => (kinds(" call "), kinds(" parameter property function "))
+        .CallsDeclared => (kinds(" call "), kinds(" parameter property function "))
         _ => (all, all)
     }
 }

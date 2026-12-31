@@ -35,7 +35,7 @@ pub fn SourceFile.inferred_type(f: SourceFile, e: u64) -> str {
 }
 
 /// The type something is declared with, or the one it's inferred to have.
-priv fn SourceFile.type_of(f: SourceFile, e: u64, hops: u64) -> str {
+pub fn SourceFile.type_of(f: SourceFile, e: u64, hops: u64) -> str {
     let one = f.entities[e]
     // The type that's written is of one of them.
     if f.has_modifier(e, "vararg") || f.has_modifier(e, "...") {
@@ -120,7 +120,7 @@ priv fn number_type(code: str, lang: Lang) -> str {
 }
 
 /// `a as Foo` is a `Foo`, and comparing gives a truth value. Swift code can say what its other operators do.
-priv fn SourceFile.type_of_operation(f: SourceFile, o: u64) -> str {
+pub fn SourceFile.type_of_operation(f: SourceFile, o: u64) -> str {
     let name = f.entities[o].name.clone()
     if name is "as" | "as?" | "as!" {
         let target = f.part_of(o, TYPE)
@@ -131,7 +131,7 @@ priv fn SourceFile.type_of_operation(f: SourceFile, o: u64) -> str {
 }
 
 /// `user` is the declaration that starts with call `c` or returns it.
-priv fn SourceFile.type_of_call(f: SourceFile, c: u64, user: u64, hops: u64) -> str {
+pub fn SourceFile.type_of_call(f: SourceFile, c: u64, user: u64, hops: u64) -> str {
     let name = f.entities[c].name.clone()
     let has_receiver = f.has_part(c, RECEIVER)
     let is_init = f.lang == .Swift && name.ends_with(".init")
@@ -218,7 +218,7 @@ priv fn SourceFile.result_of(f: SourceFile, name: str, c: u64, hops: u64) -> (bo
 }
 
 /// Whether code at `c` is in what `d` is declared in.
-priv fn SourceFile.is_visible(f: SourceFile, d: u64, c: u64) -> bool {
+pub fn SourceFile.is_visible(f: SourceFile, d: u64, c: u64) -> bool {
     let around = f.entities[d].parent()
     around == NONE || (around < c && c < f.entities[around].next())
 }
@@ -251,7 +251,7 @@ priv fn SourceFile.takes_arguments(f: SourceFile, d: u64, c: u64) -> bool {
 }
 
 /// The property, variable or parameter that reference `r` is to, if this file declares it.
-priv fn SourceFile.declaration_of(f: SourceFile, r: u64) -> u64 {
+pub fn SourceFile.declaration_of(f: SourceFile, r: u64) -> u64 {
     let name = f.entities[r].name.clone()
     if name.is_empty() || name.contains(".") || f.has_part(r, RECEIVER) || f.entities[r].is(CALLABLE) {
         return NONE
@@ -270,7 +270,7 @@ priv fn SourceFile.declaration_of(f: SourceFile, r: u64) -> u64 {
 }
 
 /// Whether `d` is already there at `r`. Members always are, except in their own value.
-priv fn SourceFile.is_declared_for(f: SourceFile, d: u64, r: u64) -> bool {
+pub fn SourceFile.is_declared_for(f: SourceFile, d: u64, r: u64) -> bool {
     let e = f.entities[d]
     if e.is(LOCAL) {
         return f.is_known_at(d, r)

@@ -29,6 +29,10 @@ pub enum Verb {
     RunsBefore
     InsteadOf
     Invokes
+    /// The same when what it calls could also be a function, in any file.
+    CallsDeclared
+    /// Whether something is a call that could be to a function like that, as far as its own file can tell.
+    CouldCall
     Inferred
     Lines
     LineLength
@@ -168,7 +172,7 @@ pub fn verbs() -> Vec<VerbSpec> {
         VerbSpec { word: "is", verb: .Is, operand: .Word, help: "one of the kinds and words listed below, or in quotes a modifier: Fun is \"suspend\"" }
         VerbSpec { word: "named", verb: .Named, operand: .Pattern, help: "its name equals \"text\", matches /regex/ or is the same as another's: Type named Fun" }
         VerbSpec { word: "written", verb: .Written, operand: .Pattern, help: "how an argument, a default or a call's name is written: Wait written \"it.await\", or as another: Left written Right" }
-        VerbSpec { word: "calls", verb: .Calls, operand: .Pattern, help: "a call to this \"function\", to a parameter or property: First calls Slot, or to anything in the project that a matcher finds: Inner calls team.matcher" }
+        VerbSpec { word: "calls", verb: .Calls, operand: .Pattern, help: "a call to this \"function\", to a function, parameter or property: First calls Slot, or to anything in the project that a matcher finds: Inner calls team.matcher" }
         VerbSpec { word: "used-in", verb: .UsedIn, operand: .Matcher, help: "a Kotlin function or Swift type that something the matcher finds uses, anywhere in the project: Fun used-in team.matcher" }
         VerbSpec { word: "used-outside", verb: .UsedOutside, operand: .Matcher, help: "a Kotlin function or Swift type that something else uses, which the matcher doesn't find" }
         VerbSpec { word: "has", verb: .Has, operand: .KindAndVariable, help: "it's one of its parts or members: Fun has parameter Slot" }
