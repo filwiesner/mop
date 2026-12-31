@@ -358,7 +358,7 @@ priv fn update(a: Args) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, st
     0
 }
 
-priv fn facts(a: Args) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { Stop, std.sys.IoError, std.Malformed } {
+priv fn facts(a: Args) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { Stop, std.sys.IoError, std.Malformed } {
     let place = a.locate(a.word(1, "a path")?)?
     if a.has("--calls") {
         return called_functions(place)?
@@ -389,7 +389,7 @@ priv fn facts(a: Args) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { Stop, s
 }
 
 /// Prints which function each call is to, for comparing that with what the compilers say.
-priv fn called_functions(place: Place) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { Stop, std.sys.IoError, std.Malformed } {
+priv fn called_functions(place: Place) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { Stop, std.sys.IoError, std.Malformed } {
     let p = only_own_words()?
     p.follow_all_calls()
     let files: Vec<SourceFile> = []
@@ -543,25 +543,48 @@ priv fn is_folder(path: str) -> bool needs { std.sys.Fs } {
     try { std.sys.Fs.stat(path)?.kind == .Dir } catch { _ => false }
 }
 
-priv fn source_paths(place: Place) -> Vec<str> needs { std.sys.Fs } {
+priv fn source_paths(place: Place) -> Vec<str> needs { std.sys.Fs, std.tasks.Tasks } {
     let out: Vec<str> = []
     let seen: Set<str> = Set.new()
     let given: Vec<str> = [place.path.clone()]
     given.append_move(place.more.clone())
     for path in given {
         // A folder can be called `GRDB.swift`.
-        if Lang.from_path(path) is .Some(_) && !is_folder(path) {
-            if seen.insert(path.clone()) {
-                out.push(path.clone())
+        let is_file = Lang.from_path(path) is .Some(_) && !is_folder(path)
+        let files: Vec<str> = if is_file { [path.clone()] } else { sources_in(path) }
+        for file in move files {
+            if seen.insert(file.clone()) {
+                out.push(move file)
             }
-            continue
         }
-        let w = walk.Walk.new(walk.Options.new([std.path.OsPath.from_str(path)]))
-        while w.next() is .Some(e) {
-            let file = portable(e.path.to_str_lossy())
-            if e.kind == .File && Lang.from_path(file) is .Some(_) && seen.insert(file.clone()) {
-                out.push(file)
-            }
+    }
+    out
+}
+
+/// How many levels of folders are listed one after the other. What's below them is listed at the same time.
+const LEVELS_FIRST: u64 = 2
+
+/// The source files in a folder, apart from those that Git ignores, in the order that one walk through all of it has.
+priv fn sources_in(folder: str) -> Vec<str> needs { std.sys.Fs, std.tasks.Tasks } {
+    let first = listed(folder, .Some(LEVELS_FIRST))
+    let out: Vec<str> = []
+    // A walk that starts further down still follows the `.gitignore` files above it.
+    for files in move std.tasks.for_n_bounded(first.len(), FILES_AT_ONCE, { i => listed(first[i], .None) }) {
+        out.append_move(files)
+    }
+    out
+}
+
+/// The source files at `path`, and the folders that are `levels` down, which aren't gone into.
+priv fn listed(path: str, levels: Option<u64>) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    let options = walk.Options.new([std.path.OsPath.from_str(path)])
+    options.max_depth = levels
+    let w = walk.Walk.new(options)
+    while w.next() is .Some(e) {
+        let found = portable(e.path.to_str_lossy())
+        if (e.kind == .File && Lang.from_path(found) is .Some(_)) || (e.kind == .Dir && levels == .Some(e.depth)) {
+            out.push(found)
         }
     }
     out
@@ -780,7 +803,7 @@ priv fn read_project_file(full: str, path: str) -> Option<SourceFile> needs { st
 }
 
 /// The files to read for a place, and which of them were asked about. Calls can lead to others, which aren't reported on.
-priv fn paths_to_read(p: Program, place: Place) -> (Vec<str>, Set<str>) needs { std.sys.Fs } {
+priv fn paths_to_read(p: Program, place: Place) -> (Vec<str>, Set<str>) needs { std.sys.Fs, std.tasks.Tasks } {
     let wanted = source_paths(place)
     let asked: Set<str> = Set.new()
     for w in wanted {

@@ -922,9 +922,7 @@ priv fn together(mut files: Vec<Glance>) -> Uses {
                 out.all.push([])
             }
             if files[i].lang == .Swift {
-                let same = out.types.lookup(name) ?? []
-                same.push((i, e))
-                out.types.insert(name.clone(), same)
+                out.types.push_entry(name.clone(), (i, e))
             }
         }
     }
@@ -953,8 +951,7 @@ priv fn Uses.around(u: Uses, use_: Use) -> Vec<(u64, u64)> {
         let o = u.owners[use_.file.to_u64()][at.to_u64()]
         out.push((use_.file.to_u64(), o.entity.to_u64()))
         if !o.extends.is_empty() {
-            let extended = u.types.lookup(o.extends) ?? []
-            if extended.len() == 1 {
+            if u.types.get_view(o.extends) is .Some(extended) && extended.len() == 1 {
                 out.push(extended[0])
             }
         }
@@ -1039,10 +1036,7 @@ priv fn Program.add_find(mut p: Program, one: Find, file: u64) {
     if p.asks_for_uses {
         p.places.insert((one.matcher, file, one.entity))
     }
-    let key = "${p.definitions[one.matcher].name} ${one.name}"
-    let same = p.found.lookup(key) ?? []
-    same.push(Declared { file, is_open: one.is_open, has_receiver: one.has_receiver })
-    p.found.insert(key, same)
+    p.found.push_entry("${p.definitions[one.matcher].name} ${one.name}", Declared { file, is_open: one.is_open, has_receiver: one.has_receiver })
 }
 
 /// Whether call `c` is to something the followed matcher `name` found.
@@ -1054,10 +1048,7 @@ priv fn Program.calls_a(p: Program, name: str, f: SourceFile, c: u64) -> bool {
     // Capital letters sort before "a", so this leaves out `Theme.Text()`.
     let is_on_value = called.contains(".") && called >= "a"
     let short = f.declared_name(called)
-    let same = p.found.lookup("$name $short") ?? []
-    if same.is_empty() {
-        return false
-    }
+    let .Some(same) = p.found.get_view("$name $short") else { return false }
     let me = p.numbers.lookup(f.path) ?? NONE
     same.any({ d =>
         let package = p.packages[d.file].clone()
