@@ -1,7 +1,8 @@
 # General rules
 
 Rules for any Kotlin, Compose, Swift or SwiftUI project. Merging a change here publishes it: every project
-that uses these rules picks it up within an hour. What only one team or project does belongs in its own rules.
+that uses these rules picks it up within a day, unless its config says otherwise. What only one
+team or project does belongs in its own rules.
 
 Each folder is a subject, and each file in it a topic: `compose/naming.mop`, for example. A rule's name
 says which folder it's in.

@@ -22,6 +22,8 @@ const VALUES: str = " argument default branch condition subject value operand "
 
 // These are asked for with every condition, so they're worked out while building.
 const ANY_KIND: Marks = kinds(KINDS)
+/// What's always a type. The receiver of a call or reference is code, which can be called `function`.
+const ONLY_TYPES: Marks = kinds(FORMS).without(kinds(" receiver "))
 /// What code can be in, at any depth.
 const ANY_CODE: Marks = FLOW_MARKS.either(kinds("$TYPES extension enum-entry function init deinit constructor parameter property call macro argument lambda "))
 
@@ -82,6 +84,8 @@ priv fn word_kinds(word: str) -> Marks {
         "right" => kinds(" operand ")
         "nullable" => kinds(" function parameter property catch$FORMS")
         "optional" => kinds(" try operation ")
+        "function-type" => kinds(FORMS)
+        "tuple" => kinds(FORMS)
         "labelled" => kinds(" return break continue ")
         "safe-call" => kinds(" call reference ")
         "callable" => kinds(" reference ")
@@ -211,7 +215,44 @@ priv fn Sense.go(mut s: Sense, p: Program, d: u64, conditions: Vec<Condition>, m
     }
 }
 
-/// Fails for the first condition that can never be true.
+/// Finds `Type named "function"`, which was meant to be `Type is function-type`. Only what has to be a type counts, because
+/// a function can be called that.
+priv fn Sense.check_names(mut s: Sense, p: Program, d: u64, conditions: Vec<Condition>, around: Vec<Marks>) {
+    let could = around.clone()
+    // An alternative in `any` doesn't have to be possible with everything around it.
+    let before = s.problem.clone()
+    s.go(p, d, conditions, mut could)
+    s.problem = before
+    for c in conditions {
+        match c {
+            .Test(a) => {
+                if a.verb == .Named && a.subject != NONE && a.object == NONE && a.hole == NONE && !a.is_regex && could[a.subject] != NO_MARKS && could[a.subject].without(ONLY_TYPES) == NO_MARKS {
+                    let one = p.definitions[d]
+                    let (name, line, why) = if a.given is .Some(kept) {
+                        let given = kept.get()
+                        (given.by.clone(), given.line, nameless_mistake(a.text, given.before, given.after))
+                    } else {
+                        (one.name.clone(), a.line, nameless_mistake(a.text, "${one.variables[a.subject]} is ", ""))
+                    }
+                    if !why.is_empty() && s.problem is .None {
+                        s.problem = .Some(BadDefinition { name, problem: Problem { line, why } })
+                    }
+                }
+            }
+            .Use { .. } => {}
+            .Not(inner) => s.check_names(p, d, inner, could)
+            .Any(inner) => {
+                for alternative in inner {
+                    s.check_names(p, d, [alternative.clone()], could)
+                }
+            }
+            .All(inner) => s.check_names(p, d, inner, could)
+            .AtLeast { inside, .. } => s.check_names(p, d, inside, could)
+        }
+    }
+}
+
+/// Fails for the first condition that can never be true, or that looks for a name that types don't have.
 pub fn Program.check_sense(p: Program) fails { Stop } {
     let s = Sense { known: [[ANY_KIND for _ in d.variables] for d in p.definitions] }
     // Matchers can use each other, so this repeats until nothing gets narrower.
@@ -231,6 +272,11 @@ pub fn Program.check_sense(p: Program) fails { Stop } {
                 s.known[d] = all
                 changed = true
             }
+        }
+    }
+    for d in 0..p.definitions.len() {
+        for v in p.definitions[d].variants {
+            s.check_names(p, d, v.conditions, [ANY_KIND for _ in p.definitions[d].variables])
         }
     }
     if s.problem is .Some(b) {

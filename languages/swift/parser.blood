@@ -474,7 +474,7 @@ fn SwiftParser.type_itself(mut p: SwiftParser) -> TypeForm {
         t.modifiers.push("repeat")
     } else {
         t = p.type_part(start)
-        if p.kind() == .And && !t.name.is_empty() && p.is_type_start(p.at + 1) {
+        if p.kind() == .And && t.is_read() && p.is_type_start(p.at + 1) {
             let all_of = p.parts_of(t, start)
             while p.kind() == .And && p.is_type_start(p.at + 1) {
                 p.advance()
@@ -586,7 +586,7 @@ fn SwiftParser.parenthesized_type(mut p: SwiftParser, mut t: TypeForm, parent: u
     }
     p.expect(.CloseParen)
     if is_function {
-        t.name = "function"
+        t.words.push("function-type")
         t.takes = items
         p.effects(mut t.modifiers)
         p.expect(.Arrow)
@@ -594,7 +594,11 @@ fn SwiftParser.parenthesized_type(mut p: SwiftParser, mut t: TypeForm, parent: u
     } else if items.len() == 1 {
         t = items[0].clone()
     } else {
-        t.name = if items.is_empty() { "Void" } else { "tuple" }
+        if items.is_empty() {
+            t.name = "Void"
+        } else {
+            t.words.push("tuple")
+        }
         t.arguments = items
     }
 }

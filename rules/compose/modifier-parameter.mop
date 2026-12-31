@@ -239,7 +239,8 @@ private matcher main-content(Fun, Content) {
   when kotlin {
     Fun has parameter Content
     Content is last
-    Content typed "function"
+    Content has type Type
+    Type has result Output
     any {
       Content named /([cC]ontent|^onDraw)$/
       first-slot(Fun, Content)

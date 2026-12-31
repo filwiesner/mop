@@ -21,6 +21,13 @@ test "types that are clear from the file are inferred" {
     assert inferred(.Swift, "struct Area { static let all = Self(1) }") == "all: Area"
 }
 
+test "types without a name are inferred" {
+    assert inferred(.Kotlin, "fun a(): (Int) -> Unit = b\nfun c() = a()\nval d = c()\nval e = f as? suspend () -> Unit") == "c: <function-type>, d: <function-type>, e: <function-type>"
+    assert inferred(.Swift, "func a() -> (Int, Int)? { }\nlet b = a()\nlet c = b") == "b: <tuple>, c: <tuple>"
+    // A class with a name like mop's word is something else.
+    assert inferred(.Kotlin, "fun a(): function = b\nval c = a()\nfun d(): `tuple` = b\nval e = d()") == "c: function, e: tuple"
+}
+
 test "types that aren't clear are left out" {
     // Written, or not the value itself.
     assert inferred(.Kotlin, "val a: Foo = Bar()\nval b by lazy { Foo() }\nval c get() = Foo()\nval d = { Foo() }\nval (e, f) = Foo()") == ""

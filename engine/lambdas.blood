@@ -78,7 +78,7 @@ priv fn Search.keeps_this(s: Search, l: u64) -> bool {
 
 /// Whether a lambda for this type keeps `this`. That's so without a type, and unknown when the type has a name.
 priv fn SourceFile.is_plain_type(f: SourceFile, type: u64) -> bool {
-    type == NONE || (f.entities[type].name == "function" && !f.has_part(type, RECEIVER)) || f.written(type).is_empty()
+    type == NONE || (f.entities[type].is(FUNCTION_TYPE) && !f.has_part(type, RECEIVER)) || f.written(type).is_empty()
 }
 
 /// Whether a lambda keeps `this` when it's given to call `at`, for the parameter called `label` if that's written.

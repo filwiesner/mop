@@ -15,7 +15,17 @@ const BOOLEAN: u64 = term("boolean")
 /// How many declarations to go through, as in `val a = b` and `val b = load()`.
 const MOST_HOPS: u64 = 5
 
-/// The type of a property or function that doesn't say it, or nothing when that isn't clear.
+const FUNCTION_TYPE: u64 = term("function-type")
+const TUPLE: u64 = term("tuple")
+
+/// What type `t` is called. One without a name goes by mop's word for it, as in `<tuple>`. Names in code can't start
+/// with a `<`.
+priv fn SourceFile.type_label(f: SourceFile, t: u64) -> str {
+    let one = f.entities[t]
+    if one.is(FUNCTION_TYPE) { "<function-type>" } else if one.is(TUPLE) { "<tuple>" } else { one.name.clone() }
+}
+
+/// The type of a property or function that doesn't say it, or nothing when that isn't clear. It's a `type_label`.
 pub fn SourceFile.inferred_type(f: SourceFile, e: u64) -> str {
     let kind = f.entities[e].kind()
     if kind != PROPERTY && kind != FUNCTION {
@@ -35,7 +45,7 @@ pub fn SourceFile.type_of(f: SourceFile, e: u64, hops: u64) -> str {
     if written == NONE {
         return if one.kind() == PARAMETER || hops == 0 { "" } else { f.type_of_value(e, hops - 1) }
     }
-    let name = f.entities[written].name.clone()
+    let name = f.type_label(written)
     // The `T` in `fun <T> load(): T` is up to the caller.
     for i in e + 1..one.next() {
         if f.entities[i].kind() == TYPE_PARAMETER && f.entities[i].inside() == e && f.entities[i].name == name {
@@ -114,7 +124,7 @@ pub fn SourceFile.type_of_operation(f: SourceFile, o: u64) -> str {
     let name = f.entities[o].name.clone()
     if name is "as" | "as?" | "as!" {
         let target = f.part_of(o, TYPE)
-        return if target == NONE { "" } else { f.entities[target].name.clone() }
+        return if target == NONE { "" } else { f.type_label(target) }
     }
     let is_truth = name == "is" || (f.lang == .Kotlin && name is "!is" | "in" | "!in" | "==" | "!=" | "===" | "!==" | "<" | ">" | "<=" | ">=" | "&&" | "||")
     if is_truth { truth(f.lang) } else { "" }

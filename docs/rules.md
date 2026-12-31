@@ -327,10 +327,14 @@ Type has type-argument Item
 Item is nullable
 ```
 
-- Every function type is named `"function"`. It has an `input` for each parameter, a `result`, and in Kotlin
+- `(Int) -> Unit` has no name, but it's a `function-type`. It has an `input` for each parameter, a `result`, and in Kotlin
   maybe a `receiver`, as in `RowScope.() -> Unit`.
-- Swift's `[Int]` is named `"Array"`, `[String: Int]` is `"Dictionary"`, `()` is `"Void"` and `(Int, Int)` is `"tuple"`. To
-  find only one way of writing it, use `written`: `Type written /^Array</`.
+- Swift's `(Int, Int)` has no name either. It's a `tuple`, with a `type-argument` for each value.
+- These two words go without quotes, because they aren't names from the code: `Type is function-type`,
+  `Param typed function-type`, `Fun returns tuple`. `Param typed "function"` is refused. For a type that's really called
+  that, use `/^function$/`.
+- Swift's `[Int]` is named `"Array"`, `[String: Int]` is `"Dictionary"` and `()` is `"Void"`. To find only one way of writing
+  it, use `written`: `Type written /^Array</`.
 - `some View` and `any View` are both named `"View"`, and are `"some"` and `"any"`. Swift's `View!` is `forced`.
 - A function that doesn't say what it returns still has a `result` named `"Unit"` or `"Void"`, but that isn't
   `written` as anything.
@@ -355,7 +359,8 @@ fun load() = listOf("a", "b")       // returns "List"
 - That's why `not Property typed "Foo"` is also true when the type isn't known. To report something because of the type
   it has, say which types are wrong instead of which are right.
 - `has type` and `has result` only find types that are written down, and `inferred` only the others.
-- `mop facts FILE` shows the types it worked out, as in `inferred=List`.
+- `mop facts FILE` shows the types it worked out, as in `inferred=List`, or `inferred=<function-type>` for one without a
+  name.
 
 ## Comments
 
@@ -401,10 +406,11 @@ not {
 - `named` is a thing's own name: `named "launch"` finds `scope.launch { }` too. `written` compares how it's
   written: `Wait written "it.await"`. Without quotes, `named` compares two names: `Type named Fun`, or
   `file named Type`.
-- For types, annotations and `calls`, a regex only sees the last part of the name, unless it has a `\.`. So
-  `State annotated /^FocusState/` finds `@FocusState` and `@SwiftUI.FocusState`, but not `@FocusState.Binding`.
-  `/^FocusState(\.Binding)?$/` finds all three, and `calls /^Log\.[de]$/` finds `Log.d()`. It sees the name as it's
-  written, without looking at imports.
+- For types, annotations and `calls`, what a regex matches can start at any part of a name with dots, but has to reach
+  the last one. So `State annotated /^FocusState/` finds `@FocusState` and `@SwiftUI.FocusState`, but not
+  `@FocusState.Binding`. `/^FocusState(\.Binding)?$/` finds all three, and `calls /^Log\.[de]$/` finds `Log.d()`.
+  Leave out a `.*` at the end: `calls /^hide.*/` also finds `hideButton.tap()`, and `/^hide/` doesn't. A regex sees the
+  name as it's written, without looking at imports.
 - An argument or default can be `null` (also `nil`), `string`, `number` or `boolean`, when that's all it is:
   `x ?: null` isn't `null`. For anything else, use `written`, as in `Color written /^0x/`. A lambda or function is
   `empty` when it has no code in it. Comments don't count.
@@ -596,6 +602,9 @@ Any matcher whose first parameter is code can be used like a verb: `Button team.
 `team.launches-in(Button, "onClick")`. Many of mop's own words are made this way, such as `typed`, `annotated` and
 `returns`, and `mop show typed` prints how. Names without a dot belong to mop, so that new words never clash with yours.
 
+Names from the code go in quotes there too. Without quotes, a matcher only takes mop's own words: a kind, as in
+`Call takes call Work`, or `function-type` and `tuple` when it passes them on to `typed`, `returns`, `inferred` or `named`.
+
 ### Private matchers
 
 A long condition is easier to read when its parts have names. When only one file needs such a part, make it private.
@@ -642,6 +651,33 @@ matcher team.outside-callbacks(Outer, Call) {
 - A matcher can have one `when` block per language, like expect/actual. `ui.element` in
   `rules/matchers/ui.mop` is a composable in Kotlin and a `View` struct in Swift, and rules that use it
   cover both.
+
+## Messages
+
+A name in braces shows the name of what was found, and with `written` its code:
+
+```
+Call calls "delay"
+Call has argument Time
+warning at Time "`{Call}({Time written})` doesn't say which unit it is"
+```
+
+| `Found` is | `{Found}` | `{Found written}` |
+|---|---|---|
+| the argument in `delay(5000)` | `5000` | `5000` |
+| the argument in `delay(timeMillis = 5000)` | `timeMillis` | `5000` |
+| the type in `names: List<String>?` | `List` | `List<String>?` |
+| the operation `names == null` | `==` | `names == null` |
+
+- What has no name, such as a comment, a condition or an argument without a label, always shows its code.
+- `written` is the same as in conditions. For a call or declaration that's only its name: `scope.launch` for
+  `scope.launch { }`.
+- Code is put on one line, and cut after 60 characters. Any space or line break in it becomes a single space, also inside
+  quotes: `"a   b"` is shown as `"a b"`.
+- Messages can end up in CI logs and in front of coding agents. A rule about passwords or keys in code shouldn't show
+  them: leave out `{Value written}`, and `{Value}` when it can be something without a name.
+- Other braces stay as they are, as in `= remember { ... }`. So does a name that the rule doesn't have, or one that
+  isn't always found.
 
 ## What a rule needs
 
