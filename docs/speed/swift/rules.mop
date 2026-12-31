@@ -88,12 +88,19 @@ rule bench.large-tuple {
   reason "Only for comparing how fast linters are."
   when swift {
     Tuple written /^\(/
+    any {
+      Tuple named /^tuple$/
+      not Tuple named /./
+    }
     at-least 5 Part { Tuple has type-argument Part }
   }
   warning at Tuple "large-tuple"
   swift {
     bad """
       let a: (B, B, B, B, B)
+    """
+    good """
+      let a: (Box<A, B, C, D, E>)
     """
   }
 }
