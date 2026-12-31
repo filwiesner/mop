@@ -247,6 +247,23 @@ test "a tap that moves the focus is told apart from others with the same names" 
     assert std.text.join(lines, " ") == "5 6 12"
 }
 
+test "regexes count for calls to other files too" {
+    let files: Vec<SourceFile> = [
+        read_code(.Swift, "a.swift", "func go() { edit() }", false)
+        read_code(.Swift, "b.swift", "func edit() { ${std.text.repeat("bc", 5000)}() }", false)
+    ]
+    // One regex is about the call, and the other two read the file that it leads to.
+    for (conditions, is_too_much) in [("Helper named $SLOW_REGEX", false), ("Helper uses $SLOW_REGEX", true), ("Helper contains call Inner\nInner calls $SLOW_REGEX", true), ("Helper uses /b.*c/", false)] {
+        let p = Program.link(parse_definitions("rule x {\nfiled 2026-12-31\nreason \"r\"\nwhen {\nFound calls Helper\n$conditions\n}\ninfo at Found \"m\"\nswift { bad \"x\" }\n}")?)?
+        p.learn(files)
+        let answers = Answers.new()
+        answers.reads = MOST_READS - 1000000
+        let found = p.run_sharing(p.find("x") ?? NONE, files[0], mut answers)
+        assert answers.is_partial == is_too_much
+        assert found.len() == (if conditions.contains("/b.*c/") { 1 } else { 0 })
+    }
+}
+
 test "only rules that go to functions need the whole project" {
     for (conditions, asks) in [("Found calls Slot\nSlot is parameter", false), ("Found calls Slot\nFun has parameter Slot", false), ("Slot has type Type\nFound calls Slot", false), ("Found calls Slot\nt.slot(Slot)", false), ("Found calls Slot", true), ("Fun is function\nFound calls Fun", true)] {
         let p = Program.link(parse_definitions("matcher t.slot(Slot) {\nreason \"r\"\nwhen { Slot is parameter }\n}\nrule x {\nfiled 2026-12-31\nreason \"r\"\nwhen {\n$conditions\n}\ninfo at Found \"m\"\nswift { bad \"x\" }\n}")?)?
