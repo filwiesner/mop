@@ -274,9 +274,9 @@ pub fn Program.step_elsewhere(p: Program, a: Atom, f: SourceFile, m: Vec<u64>, m
     local.subject = 0
     local.object = 1
     let found = answers.within(place) { mut inner =>
-        let out: Vec<Vec<u64>> = []
-        p.step_atom(local, p.files[place], if is_subject { [r.entity(), NONE] } else { [NONE, r.entity()] }, mut out, mut inner)
-        out
+        let there: Vec<Vec<u64>> = []
+        p.step_atom(local, p.files[place], if is_subject { [r.entity(), NONE] } else { [NONE, r.entity()] }, mut there, mut inner)
+        there
     }
     for x in found {
         let next = m.clone()

@@ -461,5 +461,3 @@ priv fn SourceFile.scope_at(f: SourceFile, e: u64) -> str {
     let home = if HOME_MARKS.has(f.entities[e].kind()) { e } else { f.home_of(e) }
     if home == NONE { "" } else { f.type_path(home) }
 }
-
-

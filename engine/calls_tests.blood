@@ -35,7 +35,7 @@ test "a call is to the function of its own type, not to one with the same name" 
             func go(editor: Editor, model: Model?) { edit(); editor.edit(); model?.edit(); model!.edit(); Model().edit(); (editor as Model).edit() }
         }
         """
-    assert targets(.Swift, "edit", [swift.clone(), "class Model {\n  func edit() {}\n}"])? == "a3 a3 b2 - - a3 b2 b2 b2 b2"
+    assert targets(.Swift, "edit", [swift, "class Model {\n  func edit() {}\n}"])? == "a3 a3 b2 - - a3 b2 b2 b2 b2"
     let kotlin = """
         class Editor(val model: Model) {
             fun edit() {}
@@ -166,7 +166,7 @@ priv fn found_among(conditions: str, more: str, files: Vec<SourceFile>) -> str f
     let out: Vec<str> = []
     for f in files {
         for found in p.run(p.find("x") ?? NONE, f) {
-            let g = if found.other == NONE { f.clone() } else { p.files[found.other].clone() }
+            let g: view SourceFile = if found.other == NONE { f } else { p.files[found.other] }
             out.push("${g.path[..1]}:${last_segment(g.entities[found.entity].name)}")
         }
     }
