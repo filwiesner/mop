@@ -313,15 +313,24 @@ pub fn SourceFile.uses(f: SourceFile, from: u64, to: u64, d: u64) -> bool {
 
 /// Whether something else with the name of `d` is declared closer to `i`: a variable, or what a lambda takes.
 pub fn SourceFile.is_hidden(f: SourceFile, d: u64, i: u64) -> bool {
-    let name = f.entities[d].name.clone()
-    for j in d + 1..i {
-        let one = f.entities[j]
-        if one.kind() == PROPERTY && one.name == name && one.is(LOCAL) {
-            if f.is_known_at(j, i) {
+    let name: view str = f.entities[d].name
+    for kind in [PROPERTY, LAMBDA] {
+        let (from, to) = f.places(kind)
+        for place in from..to {
+            let j = f.at_place(place)
+            if j >= i {
+                break
+            }
+            if j <= d {
+                continue
+            }
+            let one = f.entities[j]
+            if kind == PROPERTY && one.name == name && one.is(LOCAL) && one.kind() == PROPERTY && f.is_known_at(j, i) {
                 return true
             }
-        } else if f.lang == .Kotlin && one.kind() == LAMBDA && i < one.next() && f.lambda_takes(j, name) {
-            return true
+            if kind == LAMBDA && f.lang == .Kotlin && i < one.next() && f.lambda_takes(j, name) {
+                return true
+            }
         }
     }
     false

@@ -64,9 +64,11 @@ pub fn Program.remember(mut p: Program, move found: Map<u64, Resolution>) {
     }
 }
 
-/// The function that call `c` in file `f` is to. Each call is only worked out once.
-priv fn Program.resolved_in(p: Program, f: SourceFile, c: u64, mut answers: Answers) -> Resolution {
-    let .Some(me) = p.numbers.lookup(f.path) else { return .Unknown }
+/// The function that call `c` in file `f`, number `me`, is to. Each call is only worked out once.
+priv fn Program.resolved_in(p: Program, f: SourceFile, me: u64, c: u64, mut answers: Answers) -> Resolution {
+    if me == NONE {
+        return .Unknown
+    }
     let key = Ref.new(me, c).number()
     if answers.targets.lookup(key) is .Some(known) {
         return known
@@ -74,15 +76,15 @@ priv fn Program.resolved_in(p: Program, f: SourceFile, c: u64, mut answers: Answ
     if p.resolved.lookup(key) is .Some(known) {
         return known
     }
-    let found = p.resolve(f, c, mut answers)
+    let found = p.resolve(f, me, c, mut answers)
     answers.targets.insert(key, found)
     found
 }
 
-/// The function that call `c` in file `f` is to, as a match in the file that's being checked has it: `home` is that file's
-/// number. `NONE` when that isn't clear, or when its file isn't here. Then that's asked for.
-priv fn Program.target_of(p: Program, f: SourceFile, c: u64, home: u64, mut answers: Answers) -> u64 {
-    let .To(target) = p.resolved_in(f, c, mut answers) else { return NONE }
+/// The function that call `c` in file `f`, number `me`, is to, as a match in the file that's being checked has it: `home` is
+/// that file's number. `NONE` when that isn't clear, or when its file isn't here. Then that's asked for.
+priv fn Program.target_of(p: Program, f: SourceFile, me: u64, c: u64, home: u64, mut answers: Answers) -> u64 {
+    let .To(target) = p.resolved_in(f, me, c, mut answers) else { return NONE }
     if target.file() == home {
         return target.entity()
     }
@@ -138,12 +140,12 @@ priv fn Program.called_by(p: Program, a: Atom, f: SourceFile, c: u64, mut answer
         return NONE
     }
     let .Some(away) = elsewhere(c) else {
-        let target = p.target_of(f, c, home, mut answers)
+        let target = p.target_of(f, home, c, home, mut answers)
         return if target == NONE { f.variable_invoked(c) } else { target }
     }
     let place = p.place_of(away.file())
     let inner = answers.enter(place)
-    let target = p.target_of(g, call, home, mut inner)
+    let target = p.target_of(g, away.file(), call, home, mut inner)
     answers.leave(place, move inner)
     if target != NONE {
         return target
@@ -210,9 +212,10 @@ priv fn Program.uses_elsewhere(p: Program, f: SourceFile, s: u64, o: u64, mut an
 /// Whether something from `from` to `to` in file `f` uses `d`, which is in file `other`.
 priv fn Program.uses_from(p: Program, f: SourceFile, from: u64, to: u64, other: SourceFile, d: Ref, mut answers: Answers) -> bool {
     let declared = other.entities[d.entity()]
+    let me = p.numbers.lookup(f.path) ?? return false
     if declared.kind() == FUNCTION {
         for i in from..to {
-            if f.entities[i].kind() == CALL && f.names_behind(f.entities[i].name).contains(declared.name) && p.resolved_in(f, i, mut answers) == .To(d) {
+            if f.entities[i].kind() == CALL && f.names_behind(f.entities[i].name).contains(declared.name) && p.resolved_in(f, me, i, mut answers) == .To(d) {
                 return true
             }
         }
@@ -222,7 +225,6 @@ priv fn Program.uses_from(p: Program, f: SourceFile, from: u64, to: u64, other: 
     if !declared.is(PROPERTY) || declared.is(LOCAL) || other.is_unseen(d.entity()) {
         return false
     }
-    let me = p.numbers.lookup(f.path) ?? return false
     let on = p.calls.type_at(d.file(), declared.parent())
     for i in from..to {
         let kind = f.entities[i].kind()

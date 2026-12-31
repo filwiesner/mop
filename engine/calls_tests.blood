@@ -8,10 +8,11 @@ priv fn targets(lang: Lang, name: str, codes: Vec<str>) -> str fails { Problem, 
     let files: Vec<SourceFile> = [read_code(lang, "${letters[i..i + 1]}.${if lang == .Kotlin { "kt" } else { "swift" }}", codes[i].clone(), false) for i in 0..codes.len()]
     p.learn(files)
     let out: Vec<str> = []
-    for f in files {
+    for me in 0..files.len() {
+        let f = files[me]
         for c in 0..f.entities.len() {
             if f.entities[c].kind() == CALL && last_segment(f.entities[c].name) == name {
-                if p.resolve(f, c, mut Answers.new()) is .To(target) {
+                if p.resolve(f, me, c, mut Answers.new()) is .To(target) {
                     let g = files[target.file()]
                     out.push("${g.path[..1]}${position(g.src, g.entities[target.entity()].at()).0}")
                 } else {
@@ -399,7 +400,7 @@ test "what a call is to can be ambiguous or unknown" {
         let f = read_code(.Swift, "a.swift", code.clone(), false)
         p.learn([f.clone()])
         let calls = [c for c in 0..f.entities.len() if f.entities[c].kind() == CALL]
-        assert p.resolve(f, calls[0], mut Answers.new()) == found
+        assert p.resolve(f, 0, calls[0], mut Answers.new()) == found
     }
 }
 

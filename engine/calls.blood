@@ -592,7 +592,8 @@ priv fn Calls.find_type(k: Calls, lang: Lang, me: u64, package: str, imports: Ve
 }
 
 /// Which function call `c` is to.
-pub fn Program.resolve(p: Program, f: SourceFile, c: u64, mut answers: Answers) -> Resolution {
+/// `me` is the number of its file.
+pub fn Program.resolve(p: Program, f: SourceFile, me: u64, c: u64, mut answers: Answers) -> Resolution {
     if f.entities[c].kind() != CALL || f.error_at is .Some(_) {
         return .Unknown
     }
@@ -601,20 +602,7 @@ pub fn Program.resolve(p: Program, f: SourceFile, c: u64, mut answers: Answers) 
     let is_alone = receiver == NONE && !called.contains(".")
     let name = last_segment(called)
     let key = "${f.lang.name()} $name"
-    let imports = [i.path.clone() for i in f.imports if f.lang == .Kotlin && i.name == name]
-    let renamed: Vec<Signature> = []
-    for path in imports {
-        let other = "kotlin ${last_segment(path)}"
-        // A type or something that couldn't be read counts as what isn't known, like what's from a library.
-        if other == key || p.calls.unread.contains(other) || p.calls.by_name.contains(other) {
-            continue
-        }
-        for one in p.calls.functions.lookup(other) ?? [] {
-            if one.home == NONE && !one.is_local && p.path_of(one, last_segment(path)) == path {
-                renamed.push(one.clone())
-            }
-        }
-    }
+    let renamed = p.renamed(f, name)
     let own: Vec<Signature> = []
     if !renamed.is_empty() {
         own = p.calls.functions.lookup(key) ?? []
@@ -622,16 +610,43 @@ pub fn Program.resolve(p: Program, f: SourceFile, c: u64, mut answers: Answers) 
     let first_renamed = if renamed.is_empty() { NONE } else { own.len() }
     own.append_move(renamed)
     let same: view Vec<Signature> = if own.is_empty() { p.calls.functions.get_view(key) ?? return .Unknown } else { own }
-    let .Some(me) = p.numbers.lookup(f.path) else { return .Unknown }
     // `Row()` creates a `Row` if there's a type with that name. `.edit()` is on something that isn't written.
     if p.calls.unread.contains(key) || p.calls.by_name.contains(key) || p.calls.aliases.contains(key) || (!is_alone && receiver == NONE) {
         return .Unknown
     }
     let given = f.given_to(c, same.any({ x => x.takes.any({ t => t.value != .Other }) }))
-    let has_unnamed = answers.unnamed ?? (f.lang == .Kotlin && f.has_unnamed_receiver(0, f.src.len()))
-    answers.unnamed = .Some(has_unnamed)
-    let s = Search { p, f, c, me, key, same, first_renamed, imports, given, has_unnamed, nesting: answers.nesting_of(f) }
+    let imports = [i.path.clone() for i in f.imports if f.lang == .Kotlin && i.name == name]
+    answers.look_around(f)
+    let s = Search { p, f, c, me, key, same, first_renamed, imports, given, has_unnamed: answers.has_unnamed, casts: answers.casts, nesting: answers.nesting }
     (if is_alone { s.from_inside(called) } else { s.on_receiver(receiver) }) ?? .Unknown
+}
+
+/// The functions that imports in this file call `name`, when that's not what they're declared as.
+priv fn Program.renamed(p: Program, f: SourceFile, name: str) -> Vec<Signature> {
+    let out: Vec<Signature> = []
+    for i in f.aliases {
+        let declared = last_segment(i.path)
+        let key = "kotlin $declared"
+        // A type or something that couldn't be read counts as what isn't known, like what's from a library.
+        if f.lang != .Kotlin || i.name != name || p.calls.unread.contains(key) || p.calls.by_name.contains(key) {
+            continue
+        }
+        if p.calls.functions.get_view(key) is .Some(same) {
+            out.append_move([one.clone() for one in same if one.home == NONE && !one.is_local && p.path_of(one, declared) == i.path])
+        }
+    }
+    out
+}
+
+/// Works out what's the same for every call in a file.
+priv fn Answers.look_around(mut a: Answers, f: SourceFile) {
+    let _ = a.nesting_of(f)
+    if a.has_looked_around {
+        return
+    }
+    a.has_looked_around = true
+    a.has_unnamed = f.lang == .Kotlin && f.has_unnamed_receiver(0, f.src.len())
+    a.casts = f.casts()
 }
 
 /// The function that one call is to, while it's looked for. Looking in one place says nothing when nothing there has the
@@ -651,6 +666,7 @@ pub struct Search {
     given: Arguments
     /// Whether the file has a Kotlin `fun B.() { }` without a name.
     has_unnamed: bool
+    casts: view Vec<Cast>
     nesting: view Vec<u64>
 }
 
@@ -857,7 +873,7 @@ priv fn Search.from_inside(s: Search, called: str) -> Option<Resolution> {
     if s.locally() is .Some(found) {
         return .Some(found)
     }
-    if s.has_other_this() || f.may_be_cast("this", s.c) {
+    if s.has_other_this() || s.may_be_cast("this") {
         return .Some(.Unknown)
     }
     let is_static = false
@@ -1123,7 +1139,7 @@ priv fn Search.on_value(s: Search, value: u64, hops: u64) -> Option<Resolution> 
     if !is_member && f.is_bound_in_code(first, s.c, if d != NONE && d < s.c && f.entities[d].is(LOCAL) { f.entities[d].next() } else { 0 }) {
         return .None
     }
-    if f.may_be_cast(short, s.c) {
+    if s.may_be_cast(short) {
         return .None
     }
     if d != NONE {
@@ -1160,7 +1176,7 @@ priv fn Search.on_written(s: Search, type: str, at: u64, scope: Vec<str>, is_mad
 /// On `self` or `this`, or on `Self`.
 priv fn Search.on_this(s: Search, is_type: bool) -> Option<Resolution> {
     let f = s.f
-    if s.has_other_this() || f.may_be_cast("this", s.c) {
+    if s.has_other_this() || s.may_be_cast("this") {
         return .None
     }
     let is_static = is_type
@@ -1257,40 +1273,72 @@ pub fn SourceFile.is_bound_in_code(f: SourceFile, name: str, e: u64, after: u64)
     }
 }
 
-/// Whether Kotlin code before `e` checks what type `name` has, as in `if (name is Row)` or `when (name)`. After that it can
-/// have that type.
-pub fn SourceFile.may_be_cast(f: SourceFile, name: str, e: u64) -> bool {
+/// Somewhere that Kotlin code checks what type something has, as in `if (name is Row)` or `when (name)`.
+@derive(Copy)
+pub struct Cast {
+    /// Where the name ends.
+    name_end: u64
+    /// Where it has to start, or `NONE` when anything can be in front of it.
+    name_start: u64
+    /// Code after this is what can count on it.
+    to: u64
+}
+
+priv fn SourceFile.casts(f: SourceFile) -> Vec<Cast> {
+    let out: Vec<Cast> = []
     if f.lang != .Kotlin {
+        return out
+    }
+    for word in [" is ", " !is ", " as "] {
+        for at in all_places(f.src, word) {
+            let to = at + word.len()
+            // Not `// this is about`.
+            if to < f.src.len() && std.text.is_ascii_upper(f.src.byte(to)) {
+                out.push(Cast { name_end: at, name_start: NONE, to })
+            }
+        }
+    }
+    for word in ["when (", "when("] {
+        for at in all_places(f.src, word) {
+            let name_start = at + word.len()
+            let name_end = f.src.find_from(")", name_start) ?? f.src.len()
+            out.push(Cast { name_end, name_start, to: name_end })
+        }
+    }
+    out
+}
+
+priv fn all_places(text: str, word: str) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let from: u64 = 0
+    loop {
+        let at = text.find_from(word, from) catch { std.NotFound { .. } => return out }
+        out.push(at)
+        from = at + word.len()
+    }
+}
+
+/// Whether code before the call checks what type `name` has. After that it can have that type.
+priv fn Search.may_be_cast(s: Search, name: str) -> bool {
+    if s.casts.is_empty() {
         return false
     }
+    let f = s.f
     let from: u64 = 0
-    for o in f.owners(e) {
+    for o in f.owners(s.c) {
         if !HOME_MARKS.has(f.entities[o].kind()) {
             from = f.entities[o].at()
         }
     }
-    let to = f.entities[e].at()
-    loop {
-        let at = f.src.find_from(name, from) catch { std.NotFound { .. } => return false }
-        if at >= to {
-            return false
+    let call = f.entities[s.c].at()
+    s.casts.any({ c =>
+        if c.to >= call || c.name_end < from + name.len() {
+            false
+        } else {
+            let at = c.name_end - name.len()
+            f.src[..c.name_end].ends_with(name) && (if c.name_start == NONE { at == 0 || !is_name_byte(f.src.byte(at - 1)) } else { at == c.name_start })
         }
-        from = at + name.len()
-        if (at > 0 && is_name_byte(f.src.byte(at - 1))) || is_name_byte(f.src.byte(from)) {
-            continue
-        }
-        let after: view str = f.src[from..to]
-        for word in [" is ", " !is ", " as "] {
-            // Not `// this is about`.
-            if after.starts_with(word) && after.len() > word.len() && std.text.is_ascii_upper(after.byte(word.len())) {
-                return true
-            }
-        }
-        let before: view str = f.src[..at]
-        if after.starts_with(")") && (before.ends_with("when (") || before.ends_with("when(")) {
-            return true
-        }
-    }
+    })
 }
 
 /// Whether the name between these bytes is new there.

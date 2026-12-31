@@ -1320,8 +1320,11 @@ pub struct Answers {
     uses: Map<(u64, u64, u64), bool>
     /// The file's `nesting`, once something asks.
     nesting: Vec<u64>
-    /// Whether the file has a Kotlin `fun B.() { }` without a name, once something asks.
-    unnamed: Option<bool>
+    /// Whether the next two are known.
+    has_looked_around: bool
+    /// Whether the file has a Kotlin `fun B.() { }` without a name.
+    has_unnamed: bool
+    casts: Vec<Cast>
     /// The functions that calls are to, once something asks, by the numbers of the calls as `Ref` has them.
     pub targets: Map<u64, Resolution>
     /// What's known about the other files that calls lead to, by their places in `files`.
@@ -1352,7 +1355,7 @@ const MOST_READS: u64 = 200000000
 const MANY_MATCHES: u64 = 100
 
 pub fn Answers.new() -> Answers {
-    Answers { known: Map.new(), true_of: Map.new(), pairs: Map.new(), uses: Map.new(), nesting: [], unnamed: .None, targets: Map.new(), elsewhere: Map.new(), wanted: [], gave_up: false, steps: 0, reads: 0, is_partial: false }
+    Answers { known: Map.new(), true_of: Map.new(), pairs: Map.new(), uses: Map.new(), nesting: [], has_looked_around: false, has_unnamed: false, casts: [], targets: Map.new(), elsewhere: Map.new(), wanted: [], gave_up: false, steps: 0, reads: 0, is_partial: false }
 }
 
 /// Whether that was too much to work out. The next question starts afresh.

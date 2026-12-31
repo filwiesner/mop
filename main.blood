@@ -399,13 +399,14 @@ priv fn called_functions(place: Place) -> u8 needs { std.sys.Fs, std.sys.Stdio }
         }
     }
     p.learn(files)
-    for f in files {
+    for me in 0..files.len() {
+        let f = files[me]
         let answers = Answers.new()
         for c in 0..f.entities.len() {
             if f.entities[c].kind() != CALL {
                 continue
             }
-            let to = match p.resolve(f, c, mut answers) {
+            let to = match p.resolve(f, me, c, mut answers) {
                 .To(target) => {
                     let g = files[target.file()]
                     let (line, column) = position(g.src, g.entities[target.entity()].at())
