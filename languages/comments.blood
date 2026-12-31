@@ -138,25 +138,60 @@ pub fn Reading.skip_doc(mut f: Reading, at: u64) {
 /// What a comment says, without `//`, `*` and the like.
 pub fn comment_text(code: str) -> str {
     let out = ""
-    let lines = std.text.split(code, "\n")
-    for i in 0..lines.len() {
-        let line = lines[i].trim()
-        let from = decoration(line, i == 0)
-        if i > 0 {
-            out.push("\n")
+    let end = comment_end(code)
+    let at: u64 = 0
+    while at < end {
+        out.push(next_comment_line(code[..end], mut at))
+        out.push("\n")
+    }
+    out.trim()
+}
+
+/// What the line of a comment at `at` says. Moves `at` to the line after it.
+pub fn next_comment_line(code: str, mut at: u64) -> view str {
+    let start = at
+    let end = code.find_from("\n", start) ?? code.len()
+    at = end + 1
+    let (from, to) = line_text(code, start, end)
+    code[from..to]
+}
+
+/// Where the text of the line from `start` to `end` is, without its decoration and the space around it.
+priv fn line_text(code: str, start: u64, end: u64) -> (u64, u64) {
+    let from = start
+    let to = end
+    while from < to && std.text.is_ascii_space(code.byte(from)) {
+        from += 1
+    }
+    while to > from && std.text.is_ascii_space(code.byte(to - 1)) {
+        to -= 1
+    }
+    (from + decoration(code[from..to], start == 0), to)
+}
+
+/// Where what a comment says ends, before its `*/`.
+pub fn comment_end(code: str) -> u64 {
+    let end = code.len()
+    while end > 0 {
+        let start = end
+        while start > 0 && code.byte(start - 1) != '\n' {
+            start -= 1
         }
-        out.push(line[from..])
+        let (from, to) = line_text(code, start, end)
+        if from < to {
+            if code[from..to].ends_with("*/") {
+                to -= 2
+                // It can also end in `**/`.
+                while to > from && code.byte(to - 1) == '*' {
+                    to -= 1
+                }
+            }
+            return to
+        }
+        // Nothing is on this line, so look at the one before.
+        end = if start > 0 { start - 1 } else { 0 }
     }
-    let text = out.trim()
-    if !text.ends_with("*/") {
-        return text
-    }
-    // It can also end in `**/`.
-    let end = text.len() - 2
-    while end > 0 && text.byte(end - 1) == '*' {
-        end -= 1
-    }
-    text[..end].trim()
+    0
 }
 
 /// How long the `///` or `* ` is that a line of a comment starts with.

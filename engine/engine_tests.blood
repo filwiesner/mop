@@ -766,6 +766,76 @@ test "only files that others need are kept" {
     assert found_in_kept("Fun is class")? == "a.kt: b.kt: e.kt:"
 }
 
+/// The messages of a rule with these conditions, one on each line.
+priv fn messages(lang: Lang, conditions: str, message: str, code: str) -> str fails { Problem, BadDefinition } {
+    let text = """
+        rule x {
+        filed 2026-12-29
+        reason "r"
+        when { $conditions }
+        info at Found "$message"
+        ${lang.name()} { bad "x" }
+        }
+        """
+    let p = Program.link(parse_definitions(text)?)?
+    std.text.join([found.message.clone() for found in p.run(0, read_code(lang, "a", code.clone(), false))], "\n")
+}
+
+test "messages show names, or code without one" {
+    let wait = "Call calls \"delay\"\nCall has argument Found"
+    let shown = "{Found} | {Found written}"
+    assert messages(.Kotlin, wait, shown, "fun a() { delay(5_000); delay(timeMillis = 5) }")? == "5_000 | 5_000\ntimeMillis | 5"
+    assert messages(.Kotlin, "Call has argument Found", shown, "val a = Button(onClick = { save() })")? == "onClick | { save() }"
+    assert messages(.Kotlin, "Param has type Found", shown, "fun a(b: List<String>?) { }")? == "List | List<String>?"
+    assert messages(.Swift, "Prop has type Found", shown, "let a: [Int]?")? == "Array | [Int]?"
+    assert messages(.Kotlin, "Found is operation", shown, "val a = names == null")? == "== | names == null"
+    assert messages(.Kotlin, "Found is loop", shown, "fun a() { for (b in c) { d(b) } }")? == "for | for (b in c) { d(b) }"
+    assert messages(.Kotlin, "Found is condition", shown, "fun a() { if (b == null) c() }")? == "b == null | b == null"
+    assert messages(.Kotlin, "Found is comment", shown, "// b\n// c\nval a = 1\n//")? == "b c | b c\n// | //"
+    assert messages(.Kotlin, "Param has default Found", shown, "fun a(b: C = d {\n  e()\n}) { }")? == "d { e() } | d { e() }"
+    assert messages(.Kotlin, "Found is lambda", shown, "val a = b {\n  c()\n}")? == "{ c() } | { c() }"
+}
+
+test "written in messages is the same as in conditions" {
+    assert messages(.Kotlin, "Found is call", "{Found written}", "fun a() { scope.launch(b) { } }")? == "scope.launch"
+    assert messages(.Kotlin, "Found is function", "{Found written}", "fun a() { b() }")? == "a"
+    // Nothing is written here, but a message shouldn't have a hole in it.
+    assert messages(.Kotlin, "Fun has result Found", "{Found written}", "fun a() { }")? == "Unit"
+    assert messages(.Kotlin, "Fun has body Found", "{Found written}", "fun a() { }")? == "{ }"
+}
+
+test "other braces in messages stay as they are" {
+    let wait = "Call calls \"delay\"\nCall has argument Found"
+    let code = "fun a() { delay(5) }"
+    for text in ["{Other} {", "{Found", "{Found written", "{Found writen}", "{Other written}", "{ written}", "{written}", "{}", "= remember { ... }"] {
+        assert messages(.Kotlin, wait, "{Call} $text", code)? == "delay $text"
+    }
+    assert messages(.Kotlin, wait, "{ {Call} }", code)? == "{ delay }"
+    // So does code that looks like a name in braces.
+    assert messages(.Kotlin, wait, "{Found} {Call}", "fun a() { delay(b {Call}) }")? == "b {Call} delay"
+}
+
+test "messages show code up to 60 characters" {
+    let wait = "Call calls \"delay\"\nCall has argument Found"
+    // Characters are counted, not bytes.
+    let long = std.text.join(["ž" for _ in 0..60], "")
+    assert messages(.Kotlin, wait, "{Found}", "fun a() { delay($long + 1); delay(\"$long\") }")? == "$long…\n\"${long[..118]}…"
+    assert messages(.Kotlin, wait, "{Found written}", "fun a() { delay(b = \"${long[..116]}\") }")? == "\"${long[..116]}\""
+    // What closes a comment doesn't count, and neither does the space around it.
+    assert messages(.Kotlin, "Found is comment", "{Found}", "/* $long\n **/\nval a = 1")? == long
+    assert messages(.Kotlin, "Found is comment", "{Found}", "// $long\n// b\nval a = 1")? == "$long…"
+    assert messages(.Kotlin, "Found is comment", "{Found}", "/*\n * b\t c\n *\n * d */\nval a = 1")? == "b c d"
+    // Space inside a text is shortened too.
+    assert messages(.Kotlin, wait, "{Found}", "fun a() { delay(\"b   c\") }")? == "\"b c\""
+}
+
+test "what only a message uses isn't forgotten" {
+    // With many matches, only what's still needed is kept.
+    let calls = std.text.join(["b(c = $i)" for i in 0..200], "; ")
+    let found = messages(.Kotlin, "Fun is function\nFun contains call Found\nFound has argument Arg\nFun is \"private\"", "{Arg written}", "private fun a() { $calls }")?
+    assert found.starts_with("0\n1\n") && found.ends_with("\n199")
+}
+
 test "lines count from the start of something to its end" {
     let code = """
         fun a() = b { c() }
