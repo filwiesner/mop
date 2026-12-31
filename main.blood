@@ -46,6 +46,7 @@ const USAGE: str = """
       rules .mop/rules
 
     New rules in a repository arrive within a day, or as often as a line such as `update-hours 6` says.
+    With `update-hours 0`, they only arrive with `mop update`.
     `rules ADDRESS at COMMIT` stays at one commit instead, and `mop update` says when there are newer ones.
 
     It can say which versions the project uses, for rules that need them: `kotlin 2.3`, `ios 16`, `swift 6`.

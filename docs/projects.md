@@ -28,6 +28,9 @@ update-hours 6
 
 After a look that failed, such as without a network, `mop` tries again within an hour.
 
+With `update-hours 0`, `mop` never looks on its own, only when you run `mop update`. It still fetches rules that
+aren't on the computer yet. The copy is shared, so an update from another project on the same computer counts here too.
+
 Agents do what rules say, so only use repositories where you trust everyone who can merge. To look at new rules before
 they arrive, pin a repository to a commit. That's a good idea for rules from outside your team:
 

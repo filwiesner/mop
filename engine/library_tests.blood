@@ -35,10 +35,10 @@ test "a config turns rules on and changes how serious they are" {
 
 test "a config says how often to look for newer rules" {
     assert parse_config("rules a\n")?.update_ns is .None
-    for (hours, ns) in [("1", HOUR_NS), ("6", 6 * HOUR_NS), ("24", DAY_NS), ("8760", 365 * DAY_NS)] {
+    for (hours, ns) in [("0", NEVER), ("1", HOUR_NS), ("6", 6 * HOUR_NS), ("24", DAY_NS), ("8760", 365 * DAY_NS)] {
         assert parse_config("rules a\nupdate-hours $hours\n")?.update_ns == .Some(ns)
     }
-    for wrong in ["", "0", "-1", "1.5", "8761", "6 hours", "6h", "6\nupdate-hours 6"] {
+    for wrong in ["", "-1", "1.5", "8761", "6 hours", "6h", "6\nupdate-hours 6"] {
         assert (try parse_config("rules a\nupdate-hours $wrong\n")).is_err()
     }
 }
@@ -133,6 +133,34 @@ test "rules come from Git, and ones that don't work are never used" {
         commit(repo, definition("four", "is"))?
         let fixed = fetch_rules(url, cache, 0)?
         assert fixed.problem == "" && fixed.program.definitions[0].text.contains("four")
+    }
+}
+
+test "rules that are never looked for only change when asked" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("mop-never")?
+        defer dir.close() catch { _ => {} }
+        let repo = std.path.join(portable(dir.path()), "rules")
+        let cache = std.path.join(portable(dir.path()), "cache")
+        let url = if repo.starts_with("/") { "file://$repo" } else { "file:///$repo" }
+        let _ = git(["init", "-q", repo.clone()], 10, false)?
+        commit(repo, definition("one", "is"))?
+        // Without a copy, there would be nothing to check with.
+        let first = fetch_rules(url, cache, NEVER)?
+        assert first.problem == "" && first.program.definitions[0].text.contains("one")
+
+        // Not even when another version of mop did the last look.
+        commit(repo, definition("two", "is"))?
+        std.sys.Fs.remove_tree(looked_file(std.path.join(cache, cache_name(url))))?
+        let same = fetch_rules(url, cache, NEVER)?
+        assert same.commit == first.commit && same.problem == ""
+        assert fetch_rules(url, cache, 0)?.program.definitions[0].text.contains("two")
+
+        // Or after a look that failed.
+        commit(repo, definition("three", "is-surely"))?
+        assert !fetch_rules(url, cache, 0)?.problem.is_empty()
+        commit(repo, definition("four", "is"))?
+        assert fetch_rules(url, cache, NEVER)?.program.definitions[0].text.contains("two")
     }
 }
 
