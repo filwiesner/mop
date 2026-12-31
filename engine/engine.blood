@@ -27,6 +27,20 @@ pub struct Program {
     /// what they'd find there, so rules that depend on them can't say anything.
     priv unsure: Set<str>
     pub gave_up_in: Set<str>
+    /// Whether a condition such as `Call calls Helper` can be about a function.
+    pub asks_for_calls: bool
+    /// The languages that's about.
+    priv called_in: Vec<Lang>
+    /// How many times in a row a definition can go from a call to a function.
+    priv most_calls: u64
+    /// In which languages each definition does so, directly or through a matcher it uses.
+    priv calling: Vec<Vec<Lang>>
+    calls: Calls
+    /// The files with functions that calls lead to, and their places by the numbers of the files.
+    pub others: Vec<SourceFile>
+    priv held: Map<u64, u64>
+    /// The path of each of the project's files.
+    priv paths: Vec<str>
 }
 
 /// What a file or a project uses. Files and entities are numbers here, because a large project has a million uses.
@@ -88,11 +102,15 @@ priv struct Find {
     name: str
     is_open: bool
     has_receiver: bool
+    /// The number of the file it's in, when that's another one, or `NONE`.
+    file: u64 = NONE
 }
 
 /// Something a rule found.
 pub struct Finding {
     pub entity: u64
+    /// Which of `others` it's in, or `NONE` for the file that was checked.
+    pub other: u64 = NONE
     pub message: str
 }
 
@@ -109,6 +127,7 @@ pub fn Program.link(move definitions: Vec<Definition>) -> Program fails { BadDef
     let patterns: Vec<regex.Matcher> = []
     let compiled: Map<str, u64> = Map.new()
     let numbered: u64 = 0
+    let (most_calls, calling, called_in) = follow_functions(mut definitions)
     add_outlines(mut definitions)
     for d in 0..definitions.len() {
         // Those with texts are only used through their copies.
@@ -129,7 +148,7 @@ pub fn Program.link(move definitions: Vec<Definition>) -> Program fails { BadDef
     }
     let asks = definitions.any({ d => asks_for_uses(d) })
     let outlines = [by_name.lookup(outline_of(d.name)) ?? NONE for d in definitions]
-    let p = Program { definitions, originals, patterns, by_name, outlines, found: Map.new(), places: Set.new(), numbers: Map.new(), packages: [], uses: Uses {}, follows: [], asks_for_uses: asks, unsure: Set.new(), gave_up_in: Set.new() }
+    let p = Program { definitions, originals, patterns, by_name, outlines, found: Map.new(), places: Set.new(), numbers: Map.new(), packages: [], uses: Uses {}, follows: [], asks_for_uses: asks, unsure: Set.new(), gave_up_in: Set.new(), asks_for_calls: most_calls > 0, called_in, most_calls, calling, calls: Calls {}, others: [], held: Map.new(), paths: [] }
     p.follows = p.followed()
     for d in p.definitions {
         if !d.texts.is_empty() {
@@ -476,7 +495,7 @@ priv fn add_outlines(mut all: Vec<Definition>) {
 /// Whether this depends on what's in other files. `dependent` are the matchers that do.
 priv fn Condition.takes_others(c: Condition, dependent: Set<str>) -> bool {
     match c {
-        .Test(a) => a.follows() || a.is_about_passing()
+        .Test(a) => a.follows() || a.is_about_passing() || a.verb == .CallsDeclared
         .Use { matcher, .. } => dependent.contains(matcher)
         .Not(inner) => inner.any({ i => i.takes_others(dependent) })
         .Any(inner) => inner.any({ i => i.takes_others(dependent) })
@@ -543,6 +562,10 @@ pub struct Glance {
     package: str
     /// Empty when no rule asks.
     uses: FileUses
+    /// The same. It's a list of one, so that it takes no room for thousands of files when no rule asks.
+    calls: Vec<FileCalls>
+    /// Something that goes from calls to functions could find something in it.
+    pub is_calling: bool
     /// What the matchers named by `calls` find in it, unless that depends on other files.
     finds: Vec<Find>
     /// The matchers that had too many combinations to try.
@@ -556,10 +579,15 @@ pub fn Program.glance(p: Program, f: SourceFile, rules: Vec<u64>, mut answers: A
     let finds: Vec<Find> = []
     let unsure: Vec<str> = []
     let is_needed = false
+    let is_calling = false
     for n in p.follows {
         let .Some(k) = p.find(n) else { continue }
         if p.takes_others(k) {
-            is_needed = is_needed || p.could_find(k, f, mut answers)
+            if !is_needed || (p.goes_to_functions(k) && !is_calling) {
+                let could = p.could_find(k, f, mut answers)
+                is_needed = is_needed || could
+                is_calling = is_calling || (could && p.goes_to_functions(k))
+            }
         } else {
             if p.finds_of(k, f, mut answers) is .Some(found) {
                 finds.append_move(found)
@@ -569,9 +597,13 @@ pub fn Program.glance(p: Program, f: SourceFile, rules: Vec<u64>, mut answers: A
         }
     }
     for r in rules {
-        is_needed = is_needed || (p.takes_others(r) && p.could_find(r, f, mut answers))
+        if p.takes_others(r) && (!is_needed || (p.goes_to_functions(r) && !is_calling)) {
+            let could = p.could_find(r, f, mut answers)
+            is_needed = is_needed || could
+            is_calling = is_calling || (could && p.goes_to_functions(r))
+        }
     }
-    Glance { path: f.path.clone(), lang: f.lang, package: f.package.clone(), uses: if p.asks_for_uses { uses_in(f) } else { FileUses {} }, finds, unsure, is_needed }
+    Glance { path: f.path.clone(), lang: f.lang, package: f.package.clone(), uses: if p.asks_for_uses { uses_in(f) } else { FileUses {} }, calls: if p.called_in.contains(f.lang) { [calls_in(f)] } else { [] }, is_calling, finds, unsure, is_needed }
 }
 
 priv fn Program.could_find(p: Program, k: u64, f: SourceFile, mut answers: Answers) -> bool {
@@ -585,7 +617,7 @@ priv fn Program.could_find(p: Program, k: u64, f: SourceFile, mut answers: Answe
 
 /// Whether checking one file takes facts from the others.
 pub fn Program.needs_project(p: Program) -> bool {
-    !p.follows.is_empty()
+    !p.follows.is_empty() || p.asks_for_calls
 }
 
 /// Works out what `calls` refers to in a project.
@@ -601,6 +633,22 @@ pub fn Program.learn(mut p: Program, files: Vec<SourceFile>) {
 /// The same from a glance at every file, and the files that are needed.
 pub fn Program.learn_from(mut p: Program, move glances: Vec<Glance>, files: Vec<SourceFile>) {
     let l = p.start_learning(move glances)
+    // The project's files are all here, so there's nothing to read.
+    let round: u64 = 0
+    let wanted = if p.asks_for_calls { p.files_called(files) } else { [] }
+    while round < p.most_calls && !wanted.is_empty() {
+        let first = p.others.len()
+        for f in files {
+            if wanted.contains(f.path) {
+                p.hold(f.clone())
+            }
+        }
+        if p.others.len() == first {
+            break
+        }
+        round += 1
+        wanted = if round < p.most_calls { p.files_called(p.others[first..]) } else { [] }
+    }
     while p.next_to_find(mut l) is .Some(matchers) {
         let found = [p.finds_in(matchers, f) for f in files]
         p.take_in(mut l, files, found)
@@ -628,7 +676,14 @@ pub fn Program.start_learning(mut p: Program, move glances: Vec<Glance>) -> Lear
     p.packages = []
     p.unsure = Set.new()
     p.gave_up_in = Set.new()
+    p.others = []
+    p.held = Map.new()
+    p.paths = []
+    p.calls = if p.asks_for_calls { calls_together(mut glances) } else { Calls {} }
     for i in 0..glances.len() {
+        if p.asks_for_calls {
+            p.paths.push(glances[i].path.clone())
+        }
         for n in glances[i].unsure {
             p.give_up(n, glances[i].path)
         }
@@ -682,9 +737,10 @@ pub fn Program.take_in(mut p: Program, mut l: Learning, files: Vec<SourceFile>, 
             let k = l.now[m]
             if found[i][m] is .Some(finds) {
                 for one in finds {
-                    if l.seen.insert((k, i, one.entity)) {
+                    let home = if one.file == NONE { file } else { one.file }
+                    if l.seen.insert((k, home, one.entity)) {
                         l.is_growing = l.is_circular
-                        p.add_find(one, file)
+                        p.add_find(one, home)
                     }
                 }
             } else {
@@ -969,17 +1025,27 @@ priv fn Program.finds_of(p: Program, k: u64, f: SourceFile, mut answers: Answers
         if e == NONE || !seen.insert(e) {
             continue
         }
-        let is_private = f.has_modifier(e, "private")
-        let is_member = f.entities[e].parent() != NONE
-        out.push(Find {
-            matcher: k
-            entity: e
-            name: f.entities[e].name.clone()
-            is_open: !is_private && !is_member
-            has_receiver: !is_private && (is_member || f.has_part(e, RECEIVER))
-        })
+        if p.asks_for_calls && is_elsewhere(e) {
+            let one = find_at(k, p.others[p.place_of(e)], e % ELSEWHERE)
+            one.file = file_of(e)
+            out.push(one)
+        } else {
+            out.push(find_at(k, f, e))
+        }
     }
     .Some(out)
+}
+
+priv fn find_at(matcher: u64, f: SourceFile, e: u64) -> Find {
+    let is_private = f.has_modifier(e, "private")
+    let is_member = f.entities[e].parent() != NONE
+    Find {
+        matcher
+        entity: e
+        name: f.entities[e].name.clone()
+        is_open: !is_private && !is_member
+        has_receiver: !is_private && (is_member || f.has_part(e, RECEIVER))
+    }
 }
 
 priv fn Program.add_find(mut p: Program, one: Find, file: u64) {
@@ -1013,7 +1079,7 @@ priv fn Program.calls_a(p: Program, name: str, f: SourceFile, c: u64) -> bool {
 }
 
 pub fn Program.empty() -> Program {
-    Program { definitions: [], originals: [], patterns: [], by_name: Map.new(), outlines: [], found: Map.new(), places: Set.new(), numbers: Map.new(), packages: [], uses: Uses {}, follows: [], asks_for_uses: false, unsure: Set.new(), gave_up_in: Set.new() }
+    Program { definitions: [], originals: [], patterns: [], by_name: Map.new(), outlines: [], found: Map.new(), places: Set.new(), numbers: Map.new(), packages: [], uses: Uses {}, follows: [], asks_for_uses: false, unsure: Set.new(), gave_up_in: Set.new(), asks_for_calls: false, called_in: [], most_calls: 0, calling: [], calls: Calls {}, others: [], held: Map.new(), paths: [] }
 }
 
 pub fn Program.find(p: Program, name: str) -> Option<u64> {
@@ -1238,10 +1304,15 @@ pub fn Program.run_sharing(p: Program, rule: u64, f: SourceFile, mut answers: An
         let message = report.message.clone()
         for i in 0..d.variables.len() {
             if match_[i] != NONE {
-                message = message.replace("{${d.variables[i]}}", f.entities[match_[i]].name)
+                let name = if p.asks_for_calls && is_elsewhere(match_[i]) { p.others[p.place_of(match_[i])].entities[match_[i] % ELSEWHERE].name.clone() } else { f.entities[match_[i]].name.clone() }
+                message = message.replace("{${d.variables[i]}}", name)
             }
         }
-        out.push(Finding { entity, message })
+        if p.asks_for_calls && is_elsewhere(entity) {
+            out.push(Finding { entity: entity % ELSEWHERE, other: p.place_of(entity), message })
+        } else {
+            out.push(Finding { entity, message })
+        }
     }
     out
 }
@@ -1262,6 +1333,10 @@ pub struct Answers {
     uses: Map<(u64, u64, u64), bool>
     /// The file's `nesting`, once something asks.
     nesting: Vec<u64>
+    /// The functions that calls are to, once something asks.
+    targets: Map<u64, u64>
+    /// What's known about the other files that calls lead to, by their places in `others`.
+    elsewhere: Map<u64, Answers>
     /// Whether what's being worked out has too many combinations, so that nothing can be said about it.
     gave_up: bool
     /// Conditions tried for the current question.
@@ -1286,7 +1361,7 @@ const MOST_READS: u64 = 200000000
 const MANY_MATCHES: u64 = 100
 
 pub fn Answers.new() -> Answers {
-    Answers { known: Map.new(), true_of: Map.new(), pairs: Map.new(), uses: Map.new(), nesting: [], gave_up: false, steps: 0, reads: 0, is_partial: false }
+    Answers { known: Map.new(), true_of: Map.new(), pairs: Map.new(), uses: Map.new(), nesting: [], targets: Map.new(), elsewhere: Map.new(), gave_up: false, steps: 0, reads: 0, is_partial: false }
 }
 
 /// Whether that was too much to work out. The next question starts afresh.
@@ -1466,7 +1541,7 @@ priv fn Answers.may_try(mut a: Answers, more: u64) -> bool {
 }
 
 /// Counts this many more things to look at. False when there have been too many.
-priv fn Answers.may_read(mut a: Answers, more: u64) -> bool {
+pub fn Answers.may_read(mut a: Answers, more: u64) -> bool {
     a.reads += more
     a.gave_up = a.gave_up || a.reads > MOST_READS
     !a.gave_up
@@ -1493,9 +1568,12 @@ priv fn Atom.only_checks(a: Atom, m: Vec<u64>) -> bool {
 }
 
 /// Whether a condition that `only_checks` is true.
-priv fn Program.is_true(p: Program, a: Atom, f: SourceFile, m: Vec<u64>, mut answers: Answers) -> bool {
+pub fn Program.is_true(p: Program, a: Atom, f: SourceFile, m: Vec<u64>, mut answers: Answers) -> bool {
     let s = if a.subject == NONE { NONE } else { m[a.subject] }
     let o = if a.object == NONE { NONE } else { m[a.object] }
+    if p.asks_for_calls && (a.verb == .CallsDeclared || is_elsewhere(s) || is_elsewhere(o)) {
+        return p.is_true_elsewhere(a, f, s, o, mut answers)
+    }
     if a.verb != .Uses {
         return p.is_true_of(a, f, s, o)
     }
@@ -1646,7 +1724,11 @@ priv fn add_new(move m: Vec<u64>, first: u64, mut out: Vec<Vec<u64>>, mut seen: 
 }
 
 /// Tries a condition on everything that hasn't been found yet.
-priv fn Program.step_atom(p: Program, a: Atom, f: SourceFile, m: Vec<u64>, mut out: Vec<Vec<u64>>, mut answers: Answers) {
+pub fn Program.step_atom(p: Program, a: Atom, f: SourceFile, m: Vec<u64>, mut out: Vec<Vec<u64>>, mut answers: Answers) {
+    if p.asks_for_calls && (a.verb == .CallsDeclared || (a.subject != NONE && is_elsewhere(m[a.subject])) || (a.object != NONE && is_elsewhere(m[a.object]))) {
+        p.step_elsewhere(a, f, m, mut out, mut answers)
+        return
+    }
     if a.subject == NONE {
         for o in 0..f.entities.len() {
             if !answers.may_read(a.cost(f, NONE, o)) {
@@ -1752,7 +1834,7 @@ priv fn file_name(path: str) -> str {
 }
 
 /// The name of an entity itself. A call's name also has what's before the dot.
-priv fn SourceFile.short_name(f: SourceFile, e: u64) -> str {
+pub fn SourceFile.short_name(f: SourceFile, e: u64) -> str {
     if f.entities[e].kind() == CALL || f.entities[e].kind() == REFERENCE { last_segment(f.entities[e].name) } else { f.entities[e].name.clone() }
 }
 

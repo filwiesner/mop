@@ -635,34 +635,66 @@ priv fn hits_in(p: Program, rules: Vec<u64>, f: SourceFile, mut answers: Answers
     let out: Vec<Hit> = []
     for i in rules {
         let d = p.definitions[i]
-        let .Some(report) = d.report else { continue }
+        if d.report is .None {
+            continue
+        }
         for found in p.run_sharing(i, f, mut answers) {
-            let (line, column) = position(f.src, f.entities[found.entity].at())
-            let last = f.entities[found.entity].next() - 1
-            while last > found.entity && PART_MARKS.has(f.entities[last].kind()) {
-                last -= 1
-            }
-            let end = if FLOW_MARKS.has(f.entities[found.entity].kind()) { f.entities[found.entity].to() } else { 0 }
-            let (last_line, _) = position(f.src, std.num.max(end, f.entities[last].at()))
-            out.push(Hit {
-                rule: d.name.clone()
-                order: i
-                severity: report.severity
-                message: found.message.clone()
-                reason: d.origin.reason.clone()
-                name: f.entities[found.entity].name.clone()
-                path: f.path.clone()
-                line
-                column
-                code: line_of(f.src, f.entities[found.entity].at())
-                last_line
-                anchor: f.anchor(found.entity)
-                ignored: false
-                is_about_uses: p.is_about_uses(i)
-            })
+            out.push(if found.other == NONE { hit_at(p, i, f, found) } else { hit_at(p, i, p.others[found.other], found) })
         }
     }
     out
+}
+
+/// Something that rule `i` found, in the file it's in.
+priv fn hit_at(p: Program, i: u64, f: SourceFile, found: Finding) -> Hit {
+    let d = p.definitions[i]
+    let (line, column) = position(f.src, f.entities[found.entity].at())
+    let last = f.entities[found.entity].next() - 1
+    while last > found.entity && PART_MARKS.has(f.entities[last].kind()) {
+        last -= 1
+    }
+    let end = if FLOW_MARKS.has(f.entities[found.entity].kind()) { f.entities[found.entity].to() } else { 0 }
+    let (last_line, _) = position(f.src, std.num.max(end, f.entities[last].at()))
+    Hit {
+        rule: d.name.clone()
+        order: i
+        severity: if d.report is .Some(r) { r.severity } else { .Info }
+        message: found.message.clone()
+        reason: d.origin.reason.clone()
+        name: f.entities[found.entity].name.clone()
+        path: f.path.clone()
+        line
+        column
+        code: line_of(f.src, f.entities[found.entity].at())
+        last_line
+        anchor: f.anchor(found.entity)
+        ignored: false
+        is_about_uses: p.is_about_uses(i)
+    }
+}
+
+/// Reads the files with the functions that are called in these, and then those that are called there, as far as the rules
+/// can go. Most of a project isn't needed for that, so it wasn't kept.
+priv fn hold_called(mut p: Program, root: str, files: Vec<SourceFile>) needs { std.sys.Fs, std.tasks.Tasks } {
+    let wanted = p.files_called(files)
+    for round in 0..p.most_calls {
+        let first = p.others.len()
+        let read = std.tasks.for_n_bounded(wanted.len(), FILES_AT_ONCE, { i => read_again(root, wanted[i]) })
+        for r in move read {
+            if r is .Some(f) {
+                p.hold(f)
+            }
+        }
+        if p.others.len() == first || round + 1 == p.most_calls {
+            return
+        }
+        wanted = p.files_called(p.others[first..])
+    }
+}
+
+priv fn read_again(root: str, path: str) -> Option<SourceFile> needs { std.sys.Fs } {
+    let .Some(lang) = Lang.from_path(path) else { return .None }
+    try { .Some(read_code(lang, path, read_file(std.path.join(root, path))?, false)) } catch { _ => .None }
 }
 
 priv fn scan(move p: Program, place: Place) -> Scan needs { std.sys.Fs, std.tasks.Tasks } fails { Stop, std.sys.IoError, std.Malformed } {
@@ -678,6 +710,11 @@ priv fn scan(move p: Program, place: Place) -> Scan needs { std.sys.Fs, std.task
         }
     }
     let out = Scan { place: place.clone(), files: [], hits: [], partial: [], stale: [], useless, unstated: [] }
+    let kotlin = fitting(p, .Kotlin, config)
+    let swift = fitting(p, .Swift, config)
+    let running = kotlin.rules.clone()
+    running.append_move(swift.rules.clone())
+    p.run_only(running)
     let wanted = source_paths(place)
     // Calls can lead to files that weren't asked about. Those aren't reported on.
     let is_followed = p.needs_project() && place.path != place.root
@@ -698,10 +735,10 @@ priv fn scan(move p: Program, place: Place) -> Scan needs { std.sys.Fs, std.task
             }
         }
     }
-    let kotlin = fitting(p, .Kotlin, config)
-    let swift = fitting(p, .Swift, config)
+    // Those that can find something in the files that were asked about while they check another one.
+    let from_afar = [r for r in running if p.reports_elsewhere(r)]
     // Which rules run on each file that's read.
-    let rules = [if !asked.contains(f) { [] } else if Lang.from_path(f) == .Some(.Kotlin) { kotlin.rules.clone() } else { swift.rules.clone() } for f in paths]
+    let rules = [if !asked.contains(f) { from_afar.clone() } else if Lang.from_path(f) == .Some(.Kotlin) { kotlin.rules.clone() } else { swift.rules.clone() } for f in paths]
     let all = std.tasks.for_n_bounded(paths.len(), FILES_AT_ONCE, { i => read_source(p, place.root, paths[i], rules[i]) })
     let read: Set<str> = Set.new()
     let found: Vec<Vec<Hit>> = []
@@ -709,6 +746,8 @@ priv fn scan(move p: Program, place: Place) -> Scan needs { std.sys.Fs, std.task
     // The files that are needed, and which ones they are.
     let files: Vec<SourceFile> = []
     let places: Vec<u64> = []
+    // Those where calls have to be followed to functions.
+    let calling: Vec<u64> = []
     let skipped: Set<str> = Set.new()
     for r in move all {
         if asked.contains(paths[found.len()]) {
@@ -731,6 +770,9 @@ priv fn scan(move p: Program, place: Place) -> Scan needs { std.sys.Fs, std.task
             }
         }
         if r.file is .Some(f) {
+            if r.glance is .Some(g) && g.is_calling {
+                calling.push(files.len())
+            }
             files.push(f)
             places.push(found.len())
         }
@@ -740,6 +782,9 @@ priv fn scan(move p: Program, place: Place) -> Scan needs { std.sys.Fs, std.task
         found.push(r.hits)
     }
     let learning = p.start_learning(move glances)
+    if p.asks_for_calls {
+        hold_called(mut p, place.root, [files[i].clone() for i in calling])
+    }
     while p.next_to_find(mut learning) is .Some(matchers) {
         let finds = std.tasks.for_n_bounded(files.len(), FILES_AT_ONCE, { i => p.finds_in(matchers, files[i]) })
         p.take_in(mut learning, files, finds)
@@ -759,14 +804,37 @@ priv fn scan(move p: Program, place: Place) -> Scan needs { std.sys.Fs, std.task
         let hits = hits_in(p, [r for r in rules[places[i]] if p.takes_others(r) && p.can_tell(r)], files[i], mut answers)
         (hits, answers.is_partial)
     })
+    let place_of_path: Map<str, u64> = Map.new()
+    if p.asks_for_calls {
+        for i in 0..paths.len() {
+            if asked.contains(paths[i]) {
+                place_of_path.insert(std.path.relative(place.root, paths[i]), i)
+            }
+        }
+    }
     for i in 0..places.len() {
         let (hits, is_partial) = others[i]
         if is_partial && read.contains(files[i].path) {
             out.partial.push(Partial { place: "${files[i].path}:1", why: TOO_MANY })
             read.remove(files[i].path)
         }
-        found[places[i]].append_move(hits.clone())
+        for h in hits {
+            if !p.asks_for_calls {
+                found[places[i]].push(h.clone())
+                continue
+            }
+            // Calls can lead to a function in a file that wasn't asked about, and several to the same one.
+            let home = place_of_path.lookup(h.path) ?? NONE
+            if home != NONE && !found[home].any({ o => o.order == h.order && o.line == h.line && o.anchor == h.anchor }) {
+                found[home].push(h.clone())
+            }
+        }
         found[places[i]].sort_by({ a, b => a.order.cmp(b.order) })
+    }
+    if p.asks_for_calls {
+        for i in 0..found.len() {
+            found[i].sort_by({ a, b => a.order.cmp(b.order) })
+        }
     }
     let used: Vec<bool> = [false for _ in ignores]
     for hits in move found {

@@ -62,6 +62,10 @@ const CONDITION: u64 = term("condition")
 const GUARD: u64 = term("guard")
 const CODE_MARKS: Marks = marks(" branch body ")
 pub const RESULT: u64 = term("result")
+pub const SUPERTYPE: u64 = term("supertype")
+pub const OBJECT: u64 = term("object")
+pub const FORCED: u64 = term("forced")
+pub const OPERAND: u64 = term("operand")
 const TEXT_MARKS: Marks = marks(" comment doc tag ")
 
 /// A set of terms.
@@ -450,6 +454,17 @@ pub fn SourceFile.invokes(f: SourceFile, c: u64, d: u64) -> bool {
     if f.entities[c].kind() != CALL || (called != name && called != "$name.invoke") {
         return false
     }
+    f.closest_variable(name, c) == d
+}
+
+/// The parameter or property that call `c` is to, or `NONE`.
+pub fn SourceFile.variable_invoked(f: SourceFile, c: u64) -> u64 {
+    let called = f.entities[c].name.clone()
+    f.closest_variable(if called.ends_with(".invoke") { called[..called.len() - 7].clone() } else { called }, c)
+}
+
+/// The parameter or property with this name that's declared closest to call `c`, or `NONE`.
+priv fn SourceFile.closest_variable(f: SourceFile, name: str, c: u64) -> u64 {
     let closest = NONE
     for i in 0..c {
         let e = f.entities[i]
@@ -459,7 +474,7 @@ pub fn SourceFile.invokes(f: SourceFile, c: u64, d: u64) -> bool {
             closest = i
         }
     }
-    closest == d
+    closest
 }
 
 /// Whether `e` is the body of a function, `init`, accessor or the like. It's the same block as what it's the body of, and

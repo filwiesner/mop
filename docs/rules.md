@@ -410,7 +410,8 @@ not {
   `empty` when it has no code in it. Comments don't count.
 - `calls` is for calls: `Blocking calls "runBlocking"`. A name with its package, such as
   `Waiting calls "kotlin.coroutines.suspendCoroutine"`, only matches that one.
-- `First calls Slot` finds calls of a parameter or property, such as `content()`.
+- `First calls Slot` finds calls of a parameter or property, such as `content()`. When `Slot` is a function,
+  [there's more to it](#from-a-call-to-its-function).
 - `calls` also takes a matcher: `Inner calls compose.drawing` is true when `Inner` calls something in
   the project that `compose.drawing` finds, in any file. A matcher can use itself this way, which is how
   `compose.drawing` finds composables that put something on screen, however many calls down.
@@ -425,6 +426,89 @@ not {
 - Swift macros are `macro`, named without the `#`: `Code is macro` and `Code named "Preview"` find `#Preview { }`.
 - Names with dots are resolved through the file's imports, so androidx's `Modifier` and another
   library's are different.
+
+## From a call to its function
+
+`Call calls Helper` goes from a call to the function that it's to, in whichever file that is. Everything else can then be
+asked about `Helper`. This finds taps that move the focus, also when a function does it:
+
+```
+Tap named "onTapGesture"
+Tap contains call Call
+Call calls Step
+Focus is property
+Focus annotated "FocusState"
+Step uses Focus
+```
+
+`Call named Step` would be about something else: whether they have the same name. In a view with its own `edit()`, it's
+also true for `model.edit()` and for the `edit()` of another view in the file. Use it when the name is what matters, as
+when looking for overloads.
+
+`mop` picks the function that the compiler would:
+
+- **Whose it is:** `edit()` and `self.edit()` are looked for in the type around them, its extensions and what it extends, and
+  `edit()` then outside of it. For `model.edit()`, the type of `model` has to be [clear from the file](#types).
+  `Editor.edit()` is a `static` function, or one in an `object` or companion.
+- **What it takes:** the number of arguments, their labels, defaults, `vararg` or `...`, and lambdas at the end. Between
+  texts, numbers and truth values, types count too, so `show("a")` isn't a call to `show(count: Int)`.
+- **What can be seen:** `private`, and in Kotlin packages and imports. A variable, parameter or local function that's
+  closer goes first.
+
+**When it isn't clear, `Call calls Helper` isn't true for any function.** `mop` doesn't pick the most likely one. That happens when:
+
+- two functions fit, such as overloads that only differ in types like `Stop` and `Route`, a protocol's function and its default
+  in an extension, `expect` and `actual`, or the same function in two targets
+- the type of what it's called on isn't known, as in `repository.stops().show()`, or several types have its name
+- it's in a Kotlin lambda that may have another `this`, as in `with(model) { edit() }`, or in an anonymous object
+- it's `super.edit()`, or the parser lost track in the file
+
+So `not` is also true for calls that aren't clear. When a rule reports something because a function *doesn't* do something, name
+the function outside of the `not`. This leaves out calls that aren't clear:
+
+```
+Call calls Helper
+not Helper contains call Log
+```
+
+And this doesn't:
+
+```
+not {
+  Call calls Helper
+  Helper contains call Log
+}
+```
+
+- Only the project's own code is known. If a library's type has a function with the same name, `mop` doesn't know.
+- It's the function that's declared, not one that overrides it: for `val shape: Shape`, `shape.draw()` is to the one in `Shape`.
+- `Call calls Helper` is only about functions, parameters and properties. Creating something, as in `Editor()`, isn't a call to one,
+  and neither is `::edit`.
+- What's found through `Helper` is in the file of `Helper`: `Helper contains call Inner`, and then
+  `Inner calls Other` goes on from there. Something that's named on its own, like `Focus` above, is in the file that's being checked.
+- In one block the order of lines doesn't matter. A function that's named before an inner block, such as `any { }`, is only
+  looked for in the file that's being checked.
+- Between two files, only `calls`, `uses`, `named` and `written` can be true. `Helper uses Focus` then also asks whether both
+  belong to the same type.
+- `warning at Helper` reports it in its own file, once, however many calls there are.
+
+### One file or the whole project
+
+| Condition | What it knows |
+|---|---|
+| `Call calls Helper` | the whole project, by what's declared. Nothing when it isn't clear |
+| `Call calls Slot`, for a parameter or property | the file |
+| `Call calls "launch"` | the name, through the file's imports |
+| `Call calls team.matcher` | the whole project, by name, package and import. For `value.edit()` it's true when any member or extension called `edit` fits the matcher |
+| `Fun used-in team.matcher`, `used-outside` | the whole project, only by name |
+| `State is passed` | the whole project, by the names of the type and the property |
+| `Fun uses Param`, `file uses Param` | the file, by name, and what hides that name. Between two files, also the type |
+| `First named Second`, `written` | only the text |
+| `typed`, `returns`, `inferred` | the file |
+| `has`, `contains`, `encloses` and all others | the file that the thing is in |
+
+Conditions that know the whole project read all of it, even when you check one folder. For calls to functions, that only
+happens when a rule that's turned on asks.
 
 ## What isn't there
 
