@@ -671,7 +671,6 @@ pub fn Program.start_learning(mut p: Program, move glances: Vec<Glance>) -> Lear
     p.held = Map.new()
     p.asked = Set.new()
     p.resolved = Map.new()
-    p.calls = if p.asks_for_calls { calls_together(mut glances) } else { Calls {} }
     for i in 0..glances.len() {
         for n in glances[i].unsure {
             p.give_up(n, glances[i].path)
@@ -682,6 +681,7 @@ pub fn Program.start_learning(mut p: Program, move glances: Vec<Glance>) -> Lear
             p.add_find(one, i)
         }
     }
+    p.calls = if p.asks_for_calls { calls_together(mut glances, p.packages) } else { Calls {} }
     let left = [n.clone() for n in p.follows if p.find(n) is .Some(k) && p.takes_others(k)]
     Learning { left, now: [], is_circular: false, is_growing: false, seen: Set.new() }
 }

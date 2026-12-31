@@ -347,24 +347,18 @@ priv fn declared_words(src: str, word: str) -> Vec<str> {
     }
 }
 
-/// Everything the files said, together.
-priv fn calls_together(mut files: Vec<Glance>) -> Calls {
+/// Everything the files said, together. `packages` are those of the files.
+priv fn calls_together(mut files: Vec<Glance>, packages: Vec<str>) -> Calls {
     let out = Calls {}
-    for i in 0..files.len() {
-        if files[i].calls.is_empty() {
-            continue
-        }
+    let known: Vec<u64> = [i for i in 0..files.len() if !files[i].calls.is_empty()]
+    for i in known {
         let lang = files[i].lang.name()
         for t in files[i].calls[0].types {
-            if t.is_extension {
-                continue
+            if !t.is_extension {
+                out.by_name.push_entry("$lang ${last_segment(t.path)}", out.types.len())
+                out.by_entity.insert((i, t.entity), .Type(out.types.len()))
+                out.types.push(KnownType { file: i, facts: t.clone() })
             }
-            let key = "$lang ${last_segment(t.path)}"
-            let same = out.by_name.remove(key) ?? []
-            same.push(out.types.len())
-            out.by_name.insert(key, same)
-            out.by_entity.insert((i, t.entity), .Type(out.types.len()))
-            out.types.push(KnownType { file: i, facts: t.clone() })
         }
         for n in files[i].calls[0].aliases {
             let _ = out.aliases.insert("$lang $n")
@@ -380,92 +374,85 @@ priv fn calls_together(mut files: Vec<Glance>) -> Calls {
         }
     }
     // What extends what, now that all types are known. Extensions can add to that.
-    for i in 0..files.len() {
-        if files[i].calls.is_empty() {
-            continue
-        }
+    for i in known {
+        let place = TypePlace { lang: files[i].lang, file: i, imports: files[i].calls[0].imports, packages }
         for t in files[i].calls[0].types {
-            let me = if t.is_extension { out.type_named(files, i, t.path, []) } else { out.type_at(i, t.entity) }
+            let me = if t.is_extension { out.type_named(place, t.path, "") } else { out.type_at(i, t.entity) }
             out.by_entity.insert((i, t.entity), me)
-            // What's in a type itself doesn't count for what it extends.
-            let scope = scope_of(t.path[..std.text.rfind(t.path, ".") ?? 0].clone())
             for parent in t.parents {
-                let known = out.type_named(files, i, parent, scope)
-                if me is .Type(k) && !out.types[k].parents.contains(known) {
-                    out.types[k].parents.push(known)
+                // What's in a type itself doesn't count for what it extends.
+                let extended = out.type_named(place, parent, path_around(t.path))
+                if me is .Type(k) && !out.types[k].parents.contains(extended) {
+                    out.types[k].parents.push(extended)
                 }
             }
         }
     }
-    for i in 0..files.len() {
-        if files[i].calls.is_empty() {
-            continue
-        }
+    for i in known {
         let lang = files[i].lang.name()
-        let known = std.mem.take(mut files[i].calls[0].functions)
-        for (name, s) in move known {
+        for (name, s) in move std.mem.take(mut files[i].calls[0].functions) {
             s.file = i
-            if !s.receiver.is_empty() {
-                s.on = out.type_named(files, i, s.receiver, [])
+            s.on = if s.receiver.is_empty() {
+                out.type_at(i, s.home)
             } else {
-                s.on = out.type_at(i, s.home)
+                out.type_named(TypePlace { lang: files[i].lang, file: i, imports: files[i].calls[0].imports, packages }, s.receiver, "")
             }
             let key = "$lang $name"
             if s.gives_scope {
                 let _ = out.scopes.insert(key.clone())
             }
-            let same = out.functions.remove(key) ?? []
-            same.push(move s)
-            out.functions.insert(key, same)
+            out.functions.push_entry(key, move s)
         }
     }
     // Names that imports give to functions.
     let given: Set<str> = Set.new()
-    for i in 0..files.len() {
-        if !files[i].calls.is_empty() && files[i].lang == .Kotlin {
-            for one in files[i].calls[0].imports {
-                if !one.name.is_empty() && one.name != last_segment(one.path) {
-                    let _ = given.insert("kotlin ${one.name}")
-                }
+    for i in known {
+        for one in files[i].calls[0].imports {
+            if files[i].lang == .Kotlin && !one.name.is_empty() && one.name != last_segment(one.path) {
+                let _ = given.insert("kotlin ${one.name}")
             }
         }
     }
-    for i in 0..files.len() {
-        if files[i].calls.is_empty() {
-            continue
-        }
+    for i in known {
         for (name, home) in files[i].calls[0].properties {
             let key = "${files[i].lang.name()} $name"
             if out.functions.contains(key) || given.contains(key) {
-                let same = out.properties.remove(key) ?? []
-                same.push(out.type_at(i, home))
-                out.properties.insert(key, same)
+                out.properties.push_entry(key, out.type_at(i, home))
             }
         }
     }
     out
 }
 
-/// A type's path and those of the types around it: `A.B` and `A`.
-priv fn scope_of(path: str) -> Vec<str> {
-    let out: Vec<str> = []
-    let left = path.clone()
-    while !left.is_empty() {
-        out.push(left.clone())
-        left = left[..std.text.rfind(left, ".") ?? 0].clone()
-    }
-    out
+/// Where a type's name is written, which says what it can mean.
+priv struct TypePlace {
+    lang: Lang
+    /// The number of the file.
+    file: u64
+    imports: view Vec<Import>
+    /// Those of all files.
+    packages: view Vec<str>
 }
 
-/// The type that `written` means in file `i`, inside the types in `scope`. One that isn't in the project gets a number too,
-/// so that extensions of it can be told apart.
-priv fn Calls.type_named(mut k: Calls, files: Vec<Glance>, i: u64, written: str, scope: Vec<str>) -> On {
-    let found = k.find_type(files[i].lang, i, files[i].package, files[i].calls[0].imports, written, scope, true, { n => files[n].package.clone() })
+/// The path of the type around another one: `A` for `A.B`, and nothing for `A`.
+priv fn path_around(path: str) -> view str {
+    path[..std.text.rfind(path, ".") ?? 0]
+}
+
+/// Whether type `outer` is `path` or around it.
+priv fn is_around(outer: str, path: str) -> bool {
+    path.starts_with(outer) && (path.len() == outer.len() || path.byte(outer.len()) == '.')
+}
+
+/// The type that `written` means in the type with path `scope`. One that isn't in the project gets a number too, so that
+/// extensions of it can be told apart.
+priv fn Calls.type_named(mut k: Calls, place: TypePlace, written: str, scope: str) -> On {
+    let found = k.find_type(place, written, scope, true)
     if found != .Nothing {
         return found
     }
-    let key = "${files[i].lang.name()}? ${last_segment(written)}"
-    if k.by_name.lookup(key) is .Some(same) {
+    let key = "${place.lang.name()}? ${last_segment(written)}"
+    if k.by_name.get_view(key) is .Some(same) {
         return .Type(same[0])
     }
     k.types.push(KnownType { facts: TypeFacts { entity: NONE, path: last_segment(written) } })
@@ -473,13 +460,14 @@ priv fn Calls.type_named(mut k: Calls, files: Vec<Glance>, i: u64, written: str,
     .Type(k.types.len() - 1)
 }
 
-/// What a type around the code, or one that it extends, has with this name. It's `Nothing` when that's the type itself, which
-/// `find_type` finds. `scope` are the paths of the types around it, from the inside out.
-priv fn Calls.inherited_type(k: Calls, lang: Lang, written: str, scope: Vec<str>) -> On {
-    let name = written[..written.find(".") ?? written.len()].clone()
-    let inner_ones = [t for t in k.by_name.lookup("${lang.name()} $name") ?? [] if k.types[t].facts.path != name]
-    for path in scope {
-        let found = [t for t in k.by_name.lookup("${lang.name()} ${last_segment(path)}") ?? [] if k.types[t].facts.path == path]
+/// What the type with path `scope`, one around it, or one that those extend has with this name. It's `Nothing` when that's
+/// in the type itself, which `find_type` finds.
+priv fn Calls.inherited_type(k: Calls, lang: Lang, written: str, scope: str) -> On {
+    let name: view str = written[..written.find(".") ?? written.len()]
+    let inner_ones = [t for t in k.named(lang, name) if k.types[t].facts.path != name]
+    let path: view str = scope
+    while !path.is_empty() {
+        let found = [t for t in k.named(lang, last_segment(path)) if k.types[t].facts.path == path]
         if found.any({ t => k.types[t].facts.parameters.contains(name) }) {
             return .Unclear
         }
@@ -487,39 +475,36 @@ priv fn Calls.inherited_type(k: Calls, lang: Lang, written: str, scope: Vec<str>
         let at: u64 = 0
         while at < found.len() && at < MOST_PARENTS {
             let one = k.types[found[at]]
-            let inner = "${one.facts.path}.$name"
-            if one.file != NONE {
-                for t in inner_ones {
-                    if k.types[t].facts.path == inner {
-                        // What's in the type itself is closer than all else.
-                        return if at < homes { .Nothing } else if written == name { .Type(t) } else { .Unclear }
-                    }
+            for t in inner_ones {
+                if one.file != NONE && is_member(one.facts.path, name, k.types[t].facts.path) {
+                    // What's in the type itself is closer than all else.
+                    return if at < homes { .Nothing } else if written == name { .Type(t) } else { .Unclear }
                 }
             }
             for parent in one.parents {
-                match parent {
-                    .Unclear => {
-                        if !inner_ones.is_empty() {
-                            return .Unclear
-                        }
-                    }
-                    .Type(up) => {
-                        if !found.contains(up) {
-                            found.push(up)
-                        }
-                    }
-                    .Nothing => {}
+                if parent == .Unclear && !inner_ones.is_empty() {
+                    return .Unclear
+                }
+                if parent is .Type(up) && !found.contains(up) {
+                    found.push(up)
                 }
             }
             at += 1
         }
+        path = path_around(path)
     }
     .Nothing
 }
 
-/// The same for a file that's being checked. `Nothing` when nothing in the project says anything about it.
-priv fn Program.type_in(p: Program, f: SourceFile, me: u64, written: str, scope: Vec<str>) -> On {
-    let found = p.calls.find_type(f.lang, me, f.package, f.imports, written, scope, false, { n => p.packages[n].clone() })
+/// The types in the project whose own name this is.
+priv fn Calls.named(k: Calls, lang: Lang, name: str) -> Vec<u64> {
+    k.by_name.lookup("${lang.name()} $name") ?? []
+}
+
+/// The type that `written` means in a file that's being checked. `Nothing` when nothing in the project says anything about
+/// it.
+priv fn Program.type_in(p: Program, f: SourceFile, me: u64, written: str, scope: str) -> On {
+    let found = p.calls.find_type(TypePlace { lang: f.lang, file: me, imports: f.imports, packages: p.packages }, written, scope, false)
     let inherited = p.calls.inherited_type(f.lang, written, scope)
     if inherited != .Nothing && inherited != found {
         return .Unclear
@@ -527,68 +512,77 @@ priv fn Program.type_in(p: Program, f: SourceFile, me: u64, written: str, scope:
     if found != .Nothing {
         return found
     }
-    if p.calls.by_name.lookup("${f.lang.name()}? ${last_segment(written)}") is .Some(same) { .Type(same[0]) } else { .Nothing }
+    if p.calls.by_name.get_view("${f.lang.name()}? ${last_segment(written)}") is .Some(same) { .Type(same[0]) } else { .Nothing }
 }
 
 /// The type in the project with this name, if there's one. With `is_early`, it's not known yet what types extend. One in a
 /// type that's extended would go first, so then it's unclear when there could be one.
-priv fn Calls.find_type(k: Calls, lang: Lang, me: u64, package: str, imports: Vec<Import>, written: str, scope: Vec<str>, is_early: bool, package_of: (u64) -> str) -> On {
+priv fn Calls.find_type(k: Calls, place: TypePlace, written: str, scope: str, is_early: bool) -> On {
     let path = written.clone()
     let imported = ""
-    for one in imports {
-        let head = path[..path.find(".") ?? path.len()].clone()
-        if lang == .Kotlin && !one.name.is_empty() && one.name == head {
-            imported = "${one.path}${path[head.len()..]}"
-            path = "${last_segment(one.path)}${path[head.len()..]}"
-            break
+    if place.lang == .Kotlin {
+        let head: view str = written[..written.find(".") ?? written.len()]
+        for one in place.imports {
+            if !one.name.is_empty() && one.name == head {
+                imported = "${one.path}${written[head.len()..]}"
+                path = "${last_segment(one.path)}${written[head.len()..]}"
+                break
+            }
         }
     }
-    let key = "${lang.name()} ${last_segment(path)}"
-    let same = k.by_name.lookup(key) ?? []
+    let lang = place.lang.name()
+    let key = "$lang ${last_segment(path)}"
+    let same: view Vec<u64> = k.by_name.get_view(key) ?? []
     if k.aliases.contains(key) {
         // `A.B` isn't an alias `B` from somewhere else when there's a `B` in `A`.
-        let is_in_another = path.contains(".") && !k.aliases.contains("${lang.name()} ${path[..path.find(".") ?? 0]}")
+        let is_in_another = path.contains(".") && !k.aliases.contains("$lang ${path[..path.find(".") ?? 0]}")
         if !is_in_another || !same.any({ t => k.types[t].facts.path == path }) {
             return .Unclear
         }
     }
-    let nearest = NONE
-    let at_top: Vec<u64> = []
-    let hidden = false
+    let package: view str = place.packages[place.file]
+    let found: Vec<u64> = []
+    // The length of the path of the closest type around this one that has it. Longer ones are further in.
+    let nearest: u64 = 0
+    // Whether it's in another type, which this one may extend.
+    let is_elsewhere = false
     for t in same {
         let one = k.types[t]
-        if one.facts.is_hidden && one.file != me {
+        if one.facts.is_hidden && one.file != place.file {
             continue
         }
-        let full = one.facts.path.clone()
-        let home = package_of(one.file)
+        let full: view str = one.facts.path
+        let home: view str = place.packages[one.file]
         if !imported.is_empty() {
-            if imported == (if home.is_empty() { full.clone() } else { "$home.$full" }) {
-                at_top.push(t)
+            if if home.is_empty() { imported == full } else { is_member(home, full, imported) } {
+                found.push(t)
             }
-            continue
-        }
-        for s in 0..scope.len() {
-            if full == "${scope[s]}.$path" && s < nearest {
-                nearest = s
-                at_top = []
+        } else if full == path {
+            if nearest == 0 && (place.lang == .Swift || one.file == place.file || home == package || place.imports.any({ x => x.name.is_empty() && (x.path == home || is_member(home, "*", x.path)) })) {
+                found.push(t)
             }
-            if full == "${scope[s]}.$path" && s == nearest {
-                at_top.push(t)
+        } else if full.ends_with(".$path") {
+            let outer: view str = full[..full.len() - path.len() - 1]
+            if is_around(outer, scope) {
+                if outer.len() > nearest {
+                    nearest = outer.len()
+                    found = []
+                }
+                if outer.len() == nearest {
+                    found.push(t)
+                }
+            } else if place.lang == .Swift || home == package {
+                is_elsewhere = true
             }
-        }
-        if nearest != NONE {
-            continue
-        }
-        let is_seen = lang == .Swift || one.file == me || home == package || imports.any({ x => x.name.is_empty() && (x.path == home || x.path == "$home.*") })
-        if full == path && is_seen {
-            at_top.push(t)
-        } else if full.ends_with(".$path") && (lang == .Swift || home == package) {
-            // It's in another type, which this one may extend.
-            hidden = true
         }
     }
-    if at_top.len() == 1 && !(hidden && nearest == NONE && is_early && !scope.is_empty()) { .Type(at_top[0]) } else if at_top.is_empty() && !hidden { .Nothing } else { .Unclear }
+    if found.len() == 1 && !(is_elsewhere && nearest == 0 && is_early && !scope.is_empty()) {
+        .Type(found[0])
+    } else if found.is_empty() && !is_elsewhere {
+        .Nothing
+    } else {
+        .Unclear
+    }
 }
 
 /// Which function call `c` is to.
@@ -1165,7 +1159,7 @@ priv fn Search.on_value(s: Search, value: u64, hops: u64) -> Option<Resolution> 
 }
 
 /// On something of the type that's written like this at `at`. `is_made` when it's the name of a call.
-priv fn Search.on_written(s: Search, type: str, at: u64, scope: Vec<str>, is_made: bool) -> Option<Resolution> {
+priv fn Search.on_written(s: Search, type: str, at: u64, scope: str, is_made: bool) -> Option<Resolution> {
     // `T` can be anything, and a function can have the name of a type.
     if type.is_empty() || s.f.is_type_parameter(type, at) || (is_made && s.p.calls.functions.contains("${s.f.lang.name()} ${last_segment(type)}")) {
         return .None
@@ -1197,10 +1191,10 @@ priv fn Search.on_this(s: Search, is_type: bool) -> Option<Resolution> {
     .None
 }
 
-/// The paths of the types around `e`, from the inside out.
-priv fn SourceFile.scope_at(f: SourceFile, e: u64) -> Vec<str> {
+/// The path of the closest type around `e`, or nothing.
+priv fn SourceFile.scope_at(f: SourceFile, e: u64) -> str {
     let home = if HOME_MARKS.has(f.entities[e].kind()) { e } else { f.home_of(e) }
-    if home == NONE { [] } else { scope_of(f.type_path(home)) }
+    if home == NONE { "" } else { f.type_path(home) }
 }
 
 /// The property with this name in the type around `e`, or `NONE`.
