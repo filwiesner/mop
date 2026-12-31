@@ -31,6 +31,12 @@ inheritance/a.swift:15:11 open: it is to b.swift 4:8, and mop says unknown
 inheritance/a.swift:24:24 give: it is to b.swift 37:8, and mop says ambiguous
 inheritance/a.swift:40:9 show: it is to b.swift 2:8, and mop says ambiguous
 inheritance/a.swift:49:7 show: it is to b.swift 27:8, and mop says ambiguous
+inheritance/c.swift:21:5 show: it is to c.swift 4:8, and mop says ambiguous
+inheritance/c.swift:23:5 both: it is to c.swift 5:8, and mop says ambiguous
+inheritance/c.swift:35:5 both: it is to c.swift 31:17, and mop says ambiguous
+inheritance/c.swift:61:5 isEqual: it is to c.swift 55:8, and mop says ambiguous
+inheritance/c.swift:66:9 show: it is to c.swift 4:8, and mop says ambiguous
+inheritance/c.swift:68:8 both: it is to c.swift 31:17, and mop says ambiguous
 nesting/a.swift:26:20 act: it is to a.swift 36:10, and mop says unknown
 nesting/a.swift:66:20 cut: it is to a.swift 62:8, and mop says unknown
 nesting/a.swift:66:27 trim: it is to a.swift 67:8, and mop says ambiguous

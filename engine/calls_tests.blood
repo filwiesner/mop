@@ -586,3 +586,23 @@ test "what a type extends decides what a name in it means" {
 test "an `expect` function and its `actual` ones are left alone" {
     assert targets(.Kotlin, "edit", ["package a\nexpect fun edit(x: Int = 0)\nfun go() { edit(); edit(1) }", "package a\nactual fun edit(x: Int) {}"])? == "- -"
 }
+
+test "a function that overrides one doesn't replace others further up" {
+    for lang in [Lang.Kotlin, Lang.Swift] {
+        let is_kotlin = lang == .Kotlin
+        let fun = if is_kotlin { "open fun" } else { "func" }
+        let any_ = if is_kotlin { "x: Any" } else { "_ x: Any" }
+        let text = if is_kotlin { "x: String" } else { "_ x: String" }
+        let class_ = if is_kotlin { "open class" } else { "class" }
+        let of = if is_kotlin { "()" } else { "" }
+        let over = if is_kotlin { "override fun" } else { "override func" }
+        let go = if is_kotlin { "fun" } else { "func" }
+        let use = "$go go() { show(\"hello\"); show(1) }"
+        // `Child` only overrides the one in `Middle`.
+        assert targets(lang, "show", ["$class_ Base {\n  $fun show($text) {}\n}\n$class_ Middle: Base$of {\n  $fun show($any_) {}\n}\nclass Child: Middle$of {\n  $over show($any_) {}\n  $use\n}"])? == "- a8"
+        // What it overrides is in a library.
+        assert targets(lang, "show", ["$class_ Base: Library$of {\n  $fun show($text) {}\n}\nclass Child: Base$of {\n  $over show($any_) {}\n  $use\n}"])? == "- a5"
+        // The same function all the way, with a type parameter.
+        assert targets(lang, "show", ["$class_ Base<T> {\n  $fun show(${if is_kotlin { "x: T" } else { "_ x: T" }}) {}\n}\n$class_ Middle<T>: Base<T>$of {\n  $over show(${if is_kotlin { "x: T" } else { "_ x: T" }}) {}\n}\nclass Child: Middle<String>$of {\n  $over show($text) {}\n  $go go() { show(\"hello\") }\n}"])? == "a8"
+    }
+}

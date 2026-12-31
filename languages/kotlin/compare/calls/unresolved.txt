@@ -25,6 +25,13 @@ inheritance/a.kt:10:9 show: it is to b.kt 6:9, and mop says ambiguous
 inheritance/a.kt:12:14 show: it is to b.kt 6:9, and mop says ambiguous
 inheritance/a.kt:15:15 open: it is to b.kt 8:14, and mop says unknown
 inheritance/a.kt:52:11 show: it is to b.kt 6:9, and mop says ambiguous
+inheritance/c.kt:21:9 show: it is to c.kt 4:9, and mop says ambiguous
+inheritance/c.kt:23:9 both: it is to c.kt 5:14, and mop says ambiguous
+inheritance/c.kt:35:9 both: it is to c.kt 31:18, and mop says ambiguous
+inheritance/c.kt:66:9 add: it is to c.kt 60:9, and mop says ambiguous
+inheritance/c.kt:71:11 show: it is to c.kt 4:9, and mop says ambiguous
+inheritance/c.kt:73:10 both: it is to c.kt 31:18, and mop says ambiguous
+inheritance/c.kt:75:11 add: it is to c.kt 60:9, and mop says ambiguous
 lambdas/a.kt:4:37 draw: it is to a.kt 39:9, and mop says unknown
 lambdas/a.kt:6:47 draw: it is to a.kt 39:9, and mop says unknown
 lambdas/a.kt:13:23 draw: it is to a.kt 39:9, and mop says unknown

@@ -668,7 +668,7 @@ priv fn Search.choose(s: Search, among: Vec<u64>) -> Option<Resolution> {
             return .Some(.Unknown)
         }
     }
-    let fitting = [i for i in all if !all.any({ k => s.hides(k, i, all) })]
+    let fitting = [i for i in all if !all.any({ k => s.hides(k, i) })]
     if fitting.len() > 1 && s.given.labels.is_empty() && s.given.lambdas == 0 {
         // Without arguments, one that takes none goes before one that doesn't need them.
         let exact = [i for i in fitting if s.same[i].takes.is_empty()]
@@ -681,7 +681,7 @@ priv fn Search.choose(s: Search, among: Vec<u64>) -> Option<Resolution> {
     } else if fitting.len() == 1 {
         let one = s.same[fitting[0]]
         // One that's replaced isn't there anymore, even if what replaces it doesn't fit.
-        let is_replaced = left.any({ i => !all.contains(i) && s.could_replace(i, fitting[0], among) })
+        let is_replaced = left.any({ i => !all.contains(i) && s.overrides(i, fitting[0], true) })
         let has_actual = one.is_expected && s.same.any({ x => !x.is_expected && x.on == one.on && x.takes.len() == one.takes.len() })
         .Some(if one.is_odd || is_replaced || has_actual { .Unknown } else { .To(Ref.new(one.file, one.entity)) })
     } else if s.f.lang == .Kotlin {
@@ -693,15 +693,15 @@ priv fn Search.choose(s: Search, among: Vec<u64>) -> Option<Resolution> {
 }
 
 /// Whether function `a` replaces `b`, which is in something that its type extends. Otherwise both are there, and the
-/// compiler takes the one that fits best. `all` are the ones that fit.
-priv fn Search.hides(s: Search, a: u64, b: u64, all: Vec<u64>) -> bool {
+/// compiler takes the one that fits best.
+priv fn Search.hides(s: Search, a: u64, b: u64) -> bool {
     let one = s.same[a]
     let other = s.same[b]
     let (.Type(below), .Type(above)) = (one.on, other.on) else { return false }
     if below == above || !s.is_like(one, other) || !s.p.calls.is_or_extends(below, above) {
         return false
     }
-    if one.is_override && all.all({ i => i == b || s.same[i].on != other.on || !s.is_like(one, s.same[i]) }) {
+    if s.overrides(a, b, false) {
         return true
     }
     if other.is_asked_for && !s.p.calls.types[below].facts.is_protocol {
@@ -713,15 +713,61 @@ priv fn Search.hides(s: Search, a: u64, b: u64, all: Vec<u64>) -> bool {
     one.takes_same(other)
 }
 
-/// Whether function `a` could override `b`, and not another one in the type that `b` is in.
-priv fn Search.could_replace(s: Search, a: u64, b: u64, among: Vec<u64>) -> bool {
-    let one = s.same[a]
-    let other = s.same[b]
-    let (.Type(below), .Type(above)) = (one.on, other.on) else { return false }
-    if !one.is_override || below == above || !s.is_like(one, other) || !s.p.calls.is_or_extends(below, above) {
-        return false
+/// `home` and the types that it extends, also further up, and whether some of what they have isn't known.
+priv fn Calls.with_all_above(k: Calls, home: u64) -> (Vec<u64>, bool) {
+    let above: Vec<u64> = [home]
+    let has_unknown = false
+    let at: u64 = 0
+    while at < above.len() {
+        if at == MOST_PARENTS {
+            return (above, true)
+        }
+        for parent in k.types[above[at]].parents {
+            if parent is .Type(up) && k.types[up].file != NONE {
+                if !above.contains(up) {
+                    above.push(up)
+                }
+            } else {
+                has_unknown = true
+            }
+        }
+        at += 1
     }
-    one.takes_same(other) || !among.any({ i => s.same[i].on == other.on && one.takes_same(s.same[i]) })
+    (above, has_unknown)
+}
+
+/// The functions that `one` could override, and whether it's certain that it does. An override only replaces what it's an
+/// override of, and others that its type inherits are still there.
+priv fn Search.overridden(s: Search, one: Signature) -> (Vec<u64>, bool) {
+    let .Type(home) = one.on else { return ([], false) }
+    if !one.is_override {
+        return ([], true)
+    }
+    let (above, has_unknown) = s.p.calls.with_all_above(home)
+    let like: Vec<u64> = []
+    for i in 0..s.same.len() {
+        let x = s.same[i]
+        if x.on is .Type(t) && t != home && above.contains(t) && x.receiver.is_empty() && !x.is_own && s.is_like(one, x) {
+            like.push(i)
+        }
+    }
+    let same = [i for i in like if one.takes_same(s.same[i])]
+    if !same.is_empty() {
+        return (same, true)
+    }
+    // The types can be written in another way: `Stop` for `Route.Stop`, or `String` for `T`. That's clear when there's nothing
+    // else it could be, and for `T` that needs everything it extends.
+    let shortened = [i for i in like if one.takes_shortened(s.same[i])]
+    let is_shortened = !shortened.is_empty()
+    let found = if is_shortened { shortened } else { like }
+    let is_certain = (is_shortened || !has_unknown) && !found.is_empty() && found.all({ i => s.same[i].takes_same(s.same[found[0]]) })
+    (found, is_certain)
+}
+
+/// Whether function `a` overrides `b`. With `is_maybe`, also when it only could.
+priv fn Search.overrides(s: Search, a: u64, b: u64, is_maybe: bool) -> bool {
+    let (found, is_certain) = s.overridden(s.same[a])
+    (is_certain || is_maybe) && found.contains(b)
 }
 
 /// Whether two functions have the same types, as they're written.
@@ -731,6 +777,21 @@ priv fn Signature.takes_same(a: Signature, b: Signature) -> bool {
     }
     for i in 0..a.takes.len() {
         if a.takes[i].type != b.takes[i].type {
+            return false
+        }
+    }
+    true
+}
+
+/// The same, but `Stop` and `Route.Stop` count as one type.
+priv fn Signature.takes_shortened(a: Signature, b: Signature) -> bool {
+    if a.takes.len() != b.takes.len() {
+        return false
+    }
+    for i in 0..a.takes.len() {
+        let one = a.takes[i].type
+        let other = b.takes[i].type
+        if one != other && !one.ends_with(".$other") && !other.ends_with(".$one") {
             return false
         }
     }
@@ -752,32 +813,9 @@ priv fn Search.fits_with_inherited(s: Search, one: Signature, is_maybe: bool) ->
     // Without knowing what it's in or what that extends, there can be a default for everything.
     let is_known = false
     if one.on is .Type(home) {
-        let types = s.p.calls.types
-        let above: Vec<u64> = [home]
-        let at: u64 = 0
-        let has_unknown = false
-        while at < above.len() && at < MOST_PARENTS {
-            for parent in types[above[at]].parents {
-                if parent is .Type(up) && types[up].file != NONE {
-                    if !above.contains(up) {
-                        above.push(up)
-                    }
-                } else {
-                    has_unknown = true
-                }
-            }
-            at += 1
-        }
-        let like: Vec<u64> = []
-        for i in 0..s.same.len() {
-            let x = s.same[i]
-            if x.on is .Type(t) && t != home && above.contains(t) && x.receiver.is_empty() && x.takes.len() == one.takes.len() {
-                like.push(i)
-            }
-        }
-        let same = [i for i in like if one.takes_same(s.same[i])]
-        let is_certain = !same.is_empty() || like.len() == 1
-        for n in if same.is_empty() { like } else { same } {
+        let (_, has_unknown) = s.p.calls.with_all_above(home)
+        let (from, is_certain) = s.overridden(one)
+        for n in from {
             let x = s.same[n]
             for i in 0..takes.len() {
                 if x.takes[i].has_default && (is_certain || is_maybe) {
