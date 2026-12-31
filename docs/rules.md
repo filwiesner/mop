@@ -48,6 +48,73 @@ rule compose.element-takes-modifier {
 }
 ```
 
+## One file or the whole project
+
+**Names such as `Fun` and `Call` stand for code in one source file.** A rule can't take `Call` from one file and `Fun`
+from another, and then compare them. Only these conditions look at the rest of the project:
+
+| Condition | What it asks about other files |
+|---|---|
+| `Call calls team.blocking` | Does `Call` call something that the matcher `team.blocking` finds? |
+| `Fun used-in team.screen` | Does something that `team.screen` finds use `Fun`? |
+| `Fun used-outside team.screen` | Does something that it doesn't find use `Fun`? |
+| `State is passed` | Does a call give this Swift property a value by name, as in `Row(isOpen: true)`? |
+
+Each is only true or false. It doesn't give the rule a name for the code in the other file, so whatever has to be true
+there goes into the matcher.
+
+Say these are two files in the same package:
+
+```kotlin
+// Load.kt
+fun load() {
+    refresh()
+}
+
+// Refresh.kt
+fun refresh() = runBlocking { api.reload() }
+```
+
+To find the call in `load`, this doesn't work:
+
+```
+Helper is function
+Helper contains call Blocking
+Blocking calls "runBlocking"
+Call is call
+Call named Helper
+```
+
+`Call named Helper` only compares the names of two things in the same file. It doesn't go looking for the declaration
+of what `Call` calls, so `Helper` can't be `refresh` in `Refresh.kt`. Put what's true of `Helper` into a matcher instead:
+
+```
+matcher team.blocking(Fun) {
+  reason "It holds the thread until it is done."
+
+  when kotlin {
+    Fun is function
+    Fun contains call Blocking
+    Blocking calls "runBlocking"
+  }
+}
+```
+
+Then `Call calls team.blocking` finds `refresh()`. Writing `calls` with something else doesn't reach into other files:
+
+- `Call calls "refresh"` compares the name in the call. With a package, as in
+  `Blocking calls "kotlinx.coroutines.runBlocking"`, it also reads the imports and package of the file with the call.
+- `First calls Slot` finds a call of a parameter or property in the same file.
+
+What's followed into other files is matched by names, not the way a compiler would:
+
+- `calls` with a matcher goes by the name, package and imports. For a call on a value, such as `store.refresh()`, the
+  value's type isn't known, so any member or extension with that name that isn't private counts.
+- `used-in` and `used-outside` only compare names, and `is passed` only the names of the type and the property.
+
+The project is everything below the folder with `.mop` or `.git`. It's read for these conditions also when you check
+only one file or folder, though findings are only reported there. [Conditions](#conditions) has more about each.
+
 ## What code is made of
 
 `mop facts FILE` lists everything rules can see in a file. There are two kinds of things:
