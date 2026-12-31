@@ -95,6 +95,9 @@ rule bench.large-tuple {
     bad """
       let a: (B, B, B, B, B)
     """
+    good """
+      let a: (Box<A, B, C, D, E>)
+    """
   }
 }
 rule bench.legacy-random {

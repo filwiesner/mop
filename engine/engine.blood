@@ -175,6 +175,41 @@ pub fn Program.authored(p: Program) -> Vec<Definition> {
     p.originals.clone()
 }
 
+/// The number of a regex, which is only compiled the first time.
+priv fn compile_once(text: str, line: u64, mut patterns: Vec<regex.Matcher>, mut compiled: Map<str, u64>) -> u64 fails { Problem } {
+    if compiled.lookup(text) is .Some(known) {
+        return known
+    }
+    patterns.push(compile_pattern(text, line)?)
+    compiled.insert(text.clone(), patterns.len() - 1)
+    patterns.len() - 1
+}
+
+/// Whether a regex could match a dot. Only simple ones are ruled out, such as `^[A-Z]\w*$`. The rest is up to the regex
+/// engine.
+priv fn may_match_dot(text: str) -> bool {
+    let t: [u8] = text
+    for i in 0..t.len() {
+        let before = if i > 0 { t[i - 1] } else { 0 }
+        let after = if i + 1 < t.len() { t[i + 1] } else { 0 }
+        let is_safe = match t[i] {
+            '.' => false
+            '\\' => after is 'w' | 'd' | 's'
+            // Not `[^a]`, `[[:punct:]]` or `[]!-0]`.
+            '[' => std.text.is_ascii_alnum(after)
+            // Flags can change how the rest is read.
+            '(' => after != '?'
+            // Letters and digits come after the dot, so a range that starts with one doesn't have it.
+            '-' => std.text.is_ascii_alnum(before)
+            _ => true
+        }
+        if !is_safe {
+            return true
+        }
+    }
+    false
+}
+
 /// Compiles the regexes in some conditions, each only once, and numbers the conditions.
 priv fn compile_all(mut conditions: Vec<Condition>, mut patterns: Vec<regex.Matcher>, mut compiled: Map<str, u64>, mut numbered: u64) fails { Problem } {
     for i in 0..conditions.len() {
@@ -184,12 +219,14 @@ priv fn compile_all(mut conditions: Vec<Condition>, mut patterns: Vec<regex.Matc
                 next.number = numbered
                 numbered += 1
                 if next.is_regex {
-                    if !compiled.contains(next.text) {
-                        patterns.push(compile_pattern(next.text, next.line)?)
-                        compiled.insert(next.text.clone(), patterns.len() - 1)
+                    next.pattern = compile_once(next.text, next.line, mut patterns, mut compiled)?
+                    if (next.verb is .Named | .Calls | .Inferred) && may_match_dot(next.text) {
+                        // After the match, there's no dot up to the end.
+                        next.reaching = compile_once("(?:${next.text})[^.]*$$", next.line, mut patterns, mut compiled) catch {
+                            // With `(?x)`, a comment at the end hides the `)`. The regex itself is fine.
+                            Problem { .. } => NONE
+                        }
                     }
-                    next.pattern = compiled.lookup(next.text) ?? NONE
-                    next.has_dot = next.text.contains("\\.")
                 }
                 .Test(next)
             }
@@ -273,75 +310,110 @@ priv fn fill_uses(mut conditions: Vec<Condition>, all: Vec<Definition>, mut know
             .Use { matcher, args, texts, gives_text, line } => {
                 let k = known.lookup(matcher) ?? NONE
                 if k < all.len() && all[k].report is .None && !all[k].is_copy && all[k].takes_text != gives_text {
-                    fail BadDefinition { name: d.name.clone(), problem: Problem { line, why: "`${plain(matcher)}` is used like this: ${all[k].usage}. What starts with a small letter there goes in quotes, or is a /regex/" } }
+                    fail BadDefinition { name: d.name.clone(), problem: Problem { line, why: "`${plain(matcher)}` is used like this: ${all[k].usage}. What starts with a small letter there is \"text\", a /regex/ or one of mop's own words" } }
                 }
                 if texts.is_empty() || k == NONE {
                     .Use { matcher, args, texts, gives_text, line }
                 } else {
                     let name = matcher.clone()
                     for t in texts {
-                        name.push(if t.is_regex { " /${t.text}/" } else { " \"${t.text}\"" })
+                        name.push(if t.is_word { " ${t.text}" } else if t.is_regex { " /${t.text}/" } else { " \"${t.text}\"" })
                     }
                     if all.len() + added.len() > MOST_COPIES {
                         fail BadDefinition { name: d.name.clone(), problem: Problem { line, why: "matchers are used with too many different texts" } }
                     }
                     if !known.contains(name) {
+                        let given = [d.written_here(t, matcher, args, texts, gives_text, line) for t in 0..texts.len()]
                         let copy = all[k].clone()
                         copy.name = name.clone()
                         copy.texts = []
                         copy.is_copy = true
+                        copy.copy_of = matcher.clone()
                         for v in 0..copy.variants.len() {
                             let inner = copy.variants[v].conditions.clone()
-                            fill_texts(mut inner, texts, d, line)?
+                            fill_texts(mut inner, given)?
                             copy.variants[v].conditions = inner
                         }
                         known.insert(name.clone(), all.len() + added.len())
                         added.push(copy)
                     }
-                    .Use { matcher: name, args, texts: [], gives_text, line }
+                    .Use { matcher: name, args, texts, gives_text, line }
                 }
             }
         }
     }
 }
 
-priv fn fill_texts(mut conditions: Vec<Condition>, texts: Vec<Given>, d: Definition, line: u64) fails { BadDefinition } {
+/// Text number `which` given to a matcher, with where it's written, unless that's known from another matcher that
+/// passed it on.
+priv fn Definition.written_here(d: Definition, which: u64, matcher: str, args: Vec<u64>, texts: Vec<Given>, gives_text: Vec<bool>, line: u64) -> Given {
+    let out = texts[which].clone()
+    if !out.by.is_empty() {
+        return out
+    }
+    out.by = if d.is_copy { d.copy_of.clone() } else { d.name.clone() }
+    out.line = line
+    // Only a quoted kind or former type name needs a suggested replacement.
+    if out.is_word || out.is_regex || (own_word(out.text).is_empty() && term(out.text) >= KIND_COUNT) {
+        return out
+    }
+    // Without a variable in front, it can't be written like a verb.
+    let is_call = gives_text[0]
+    let text = if is_call { "${plain(matcher)}(" } else { "" }
+    let (v, t): (u64, u64) = (0, 0)
+    for i in 0..gives_text.len() {
+        if i > 0 {
+            text.push(if is_call { ", " } else if i == 1 { " ${plain(matcher)} " } else { " " })
+        }
+        if !gives_text[i] {
+            text.push(d.variables[args[v]])
+            v += 1
+            continue
+        }
+        if t == which {
+            out.before = std.mem.take(mut text)
+        } else {
+            let one = texts[t]
+            text.push(if one.is_word { one.text.clone() } else if one.is_regex { "/${one.text}/" } else { "\"${one.text}\"" })
+        }
+        t += 1
+    }
+    out.after = if is_call { "$text)" } else { text }
+    out
+}
+
+priv fn fill_texts(mut conditions: Vec<Condition>, texts: Vec<Given>) fails { BadDefinition } {
     for i in 0..conditions.len() {
         conditions[i] = match conditions[i].clone() {
             .Test(a) => {
                 let next = a.clone()
                 if next.hole != NONE {
-                    next.text = texts[next.hole].text.clone()
-                    next.term = term(next.text)
-                    next.is_regex = texts[next.hole].is_regex
-                    next.hole = NONE
-                    if next.verb is .Has | .Contains | .Encloses {
-                        let why = if is_listed(KINDS, next.text) { wrong_relation(next) } else { "`${next.text}` isn't a kind; `mop verbs` lists them" }
-                        if !why.is_empty() {
-                            fail BadDefinition { name: d.name.clone(), problem: Problem { line, why } }
-                        }
+                    let given = texts[next.hole]
+                    let why = next.fill(given)
+                    if !why.is_empty() {
+                        fail BadDefinition { name: given.by.clone(), problem: Problem { line: given.line, why } }
                     }
                 }
                 .Test(next)
             }
             .Not(inner) => {
                 let next = inner.clone()
-                fill_texts(mut next, texts, d, line)?
+                fill_texts(mut next, texts)?
                 .Not(next)
             }
             .Any(inner) => {
                 let next = inner.clone()
-                fill_texts(mut next, texts, d, line)?
+                fill_texts(mut next, texts)?
                 .Any(next)
             }
             .All(inner) => {
                 let next = inner.clone()
-                fill_texts(mut next, texts, d, line)?
+                fill_texts(mut next, texts)?
                 .All(next)
             }
             .AtLeast { count, variable, inside, line: at } => {
                 let next = inside.clone()
-                fill_texts(mut next, texts, d, line)?
+                fill_texts(mut next, texts)?
                 .AtLeast { count, variable, inside: next, line: at }
             }
             .Use { matcher, args, texts: own, gives_text, line: at } => .Use { matcher, args, texts: [if t.hole == NONE { t.clone() } else { texts[t.hole].clone() } for t in own], gives_text, line: at }
@@ -1124,7 +1196,7 @@ priv fn Program.check_uses(p: Program, d: Definition, lang: Option<Lang>, condit
                     }
                 }
             }
-            .Use { matcher, args, line, .. } => {
+            .Use { matcher, args, texts, line, .. } => {
                 let why = match p.find(matcher) {
                     .None => p.unknown(matcher, true)
                     .Some(i) => {
@@ -1136,6 +1208,11 @@ priv fn Program.check_uses(p: Program, d: Definition, lang: Option<Lang>, condit
                         } else {
                             missing_language(used, lang)
                         }
+                    }
+                }
+                for t in texts {
+                    if t.is_word && why.is_empty() && lang is .Some(l) {
+                        why = wrong_language(t.text, l)
                     }
                 }
                 if !why.is_empty() {
@@ -1765,8 +1842,8 @@ priv fn Program.file_holds(p: Program, a: Atom, f: SourceFile) -> bool {
     }
 }
 
-/// Whether a type or function written in the code is the one the condition names. A regex sees the last part of the
-/// name. With a `\.`, it also sees that with the parts before it: `C`, `B.C` and `A.B.C`.
+/// Whether a type or function written in the code is the one the condition names. What a regex
+/// matches can start at any part of the name, but has to reach the last one: in `A.B`, `^B` and `^A.B` do, but not `^A`.
 priv fn Program.is_named(p: Program, a: Atom, f: SourceFile, written: str) -> bool {
     if a.pattern == NONE {
         return f.names(written, a.text)
@@ -1777,13 +1854,13 @@ priv fn Program.is_named(p: Program, a: Atom, f: SourceFile, written: str) -> bo
     if p.patterns[a.pattern].is_match_bytes_at(last_segment(written), 0) {
         return true
     }
-    if !a.has_dot {
+    if a.reaching == NONE {
         return false
     }
     let from: u64 = 0
     loop {
         let dot = written[from..].find(".") ?? return false
-        if p.patterns[a.pattern].is_match_bytes_at(written[from..], 0) {
+        if p.patterns[a.reaching].is_match_bytes_at(written[from..], 0) {
             return true
         }
         from += dot + 1
@@ -1832,7 +1909,11 @@ priv fn Program.holds(p: Program, a: Atom, f: SourceFile, s: u64) -> bool {
         .UsedIn => p.is_used(a, f, s)
         .UsedOutside => p.is_used(a, f, s)
         .Uses => p.uses_name(a, f, s, e.next())
-        .Inferred => p.is_named(a, f, f.inferred_type(s))
+        .Inferred => {
+            let type = f.inferred_type(s)
+            // Mop's own words and names never match each other.
+            if type.starts_with("<") { a.term != NONE && type == "<${a.text}>" } else { a.term == NONE && p.is_named(a, f, type) }
+        }
         .Lines => a.allows(f.lines(s, a.enough()))
         .LineLength => a.allows(f.line_length(s, a.enough()))
         _ => false

@@ -63,6 +63,11 @@ pub struct TypeForm {
     pub all_of: Vec<TypeForm> = []
 }
 
+/// Whether there was a type to read. Some have no name.
+pub fn TypeForm.is_read(t: TypeForm) -> bool {
+    !t.name.is_empty() || t.words.contains("function-type") || t.words.contains("tuple")
+}
+
 /// Declares `e` with this type, unless it couldn't be read.
 pub fn Draft.set_type(mut e: Draft, t: TypeForm) {
     e.only_type("type", t)
@@ -74,7 +79,7 @@ pub fn Draft.set_type(mut e: Draft, t: TypeForm) {
 /// Makes `t` the only type `e` has as this part.
 pub fn Draft.only_type(mut e: Draft, part: str, t: TypeForm) {
     e.types = [one.clone() for one in e.types if one.0 != part]
-    if !t.name.is_empty() || !t.words.is_empty() {
+    if t.is_read() {
         e.types.push((part.clone(), t.clone()))
     }
 }

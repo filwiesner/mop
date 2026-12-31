@@ -474,7 +474,7 @@ fn SwiftParser.type_itself(mut p: SwiftParser) -> TypeForm {
         t.modifiers.push("repeat")
     } else {
         t = p.type_part(start)
-        if p.kind() == .And && !t.name.is_empty() && p.is_type_start(p.at + 1) {
+        if p.kind() == .And && t.is_read() && p.is_type_start(p.at + 1) {
             let all_of = p.parts_of(t, start)
             while p.kind() == .And && p.is_type_start(p.at + 1) {
                 p.advance()
