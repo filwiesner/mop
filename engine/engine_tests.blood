@@ -665,9 +665,9 @@ test "only words for types without a name go without quotes" {
     for verb in ["typed", "returns", "inferred"] {
         assert refused_when("when { Found $verb function-type }") == ""
         assert refused_when("when { not Found $verb nullable }").contains("a name goes in quotes: `\"nullable\"`")
-        assert refused_when("when { Found $verb \"function\" }").contains("goes without quotes: `Param typed function-type`")
+        assert refused_when("when { Found $verb \"function\" }").contains("goes without quotes: `Found $verb function-type`")
         assert refused_when("when { not Found $verb \"function-type\" }").contains("goes without quotes")
-        assert refused_when("when { any {\nFound $verb \"tuple\"\nFound $verb \"List\" } }").contains("goes without quotes: `Param typed tuple`")
+        assert refused_when("when { any {\nFound $verb \"tuple\"\nFound $verb \"List\" } }").contains("goes without quotes: `Found $verb tuple`")
         assert refused_when("when { Found $verb /^function$$/ }") == ""
         assert refused_when("when { Found $verb tuple }") == ""
         assert refused_when("when kotlin { not Found $verb tuple }") == "nothing is `tuple` in Kotlin"
@@ -698,7 +698,7 @@ test "a matcher passes words and names on" {
         assert passed_on("Found $name /^L/") == "c"
         assert passed_on("Found $name lambda").contains("a name goes in quotes")
         assert passed_on("Found $name tuple") == "nothing is `tuple` in Kotlin"
-        assert passed_on("Found $name \"function\"").contains("goes without quotes")
+        assert passed_on("Found $name \"function\"").contains("goes without quotes: `Found $name function-type`")
     }
 }
 
@@ -710,6 +710,68 @@ test "a type isn't named function, but a function can be" {
     assert passed_on("Found named \"function\"") == ""
     assert passed_on("Found has type Type\nType named /^function$$/") == ""
     assert passed_on("Found has annotation Note\nNote named \"function\"") == ""
+}
+
+test "what a call or reference is on can be named function" {
+    let code = "fun a() { function.b(); tuple.c }"
+    assert passed_on("Found is call\nFound has receiver Rec\nRec named \"function\"") == ""
+    assert passed_on("Found has receiver Rec\nRec named \"tuple\"") == ""
+    assert reported("Found is call\nFound has receiver Rec\nRec named \"function\"", code)? == "function.b"
+    assert reported("Found is reference\nFound has receiver Rec\nRec named \"tuple\"", code)? == "tuple.c"
+}
+
+test "kinds go to matchers without quotes" {
+    let code = "fun a() { b(c()) }"
+    assert reported("Found takes call Any", code)? == "b"
+    assert refused_when("when { Found takes \"call\" Any }") == "`call` is a kind, so it goes without quotes: `Found takes call Any`"
+    assert refused_when("when { not Found takes \"call\" Any }").contains("goes without quotes")
+    assert refused_when("when { Found takes /call/ Any }") == "this has to be one kind, such as `call`, and not a regex: /call/"
+    assert refused_when("when { Found takes \"calls\" Any }").contains("isn't a kind")
+    assert refused_when("when { Found takes calls Any }").contains("isn't a kind")
+    for verb in ["has", "encloses", "contains", "contains-directly"] {
+        let matcher = "matcher team.k(Thing, kind) {\nreason \"r\"\nwhen { Thing $verb kind Any }\n}"
+        assert refusal_at(matcher, "Found team.k function") == ""
+        assert refusal_at(matcher, "Found team.k \"function\"") == "team.u:3: `function` is a kind, so it goes without quotes: `Found team.k function`"
+        assert refusal_at(matcher, "Found team.k /function/").contains("not a regex")
+    }
+}
+
+/// Where and why a matcher with this condition on its third line is refused, next to these other matchers.
+priv fn refusal_at(matchers: str, condition: str) -> str {
+    try {
+        let p = Program.link(parse_definitions("matcher team.u(Found) {\nreason \"r\"\nwhen { $condition }\n}\n$matchers")?)?
+        p.check_sense()?
+        ""
+    } catch {
+        BadDefinition { name, problem } => "$name:${problem.line}: ${problem.why}"
+        Problem { why, .. } => why.clone()
+        Stop { why } => why.clone()
+    }
+}
+
+test "mistakes are shown where they're written" {
+    let matchers = "matcher team.t(Thing, name) {\nreason \"r\"\nwhen { Thing typed name }\n}\nmatcher team.n(Thing, name) {\nreason \"r\"\nwhen {\nThing has type Type\nType named name\n}\n}\nmatcher team.k(Call, kind, Work) {\nreason \"r\"\nwhen { Call takes kind Work }\n}\nmatcher team.b(name, Thing, other) {\nreason \"r\"\nwhen {\nThing named other\nThing team.n name\n}\n}"
+    assert refusal_at(matchers, "Found team.t \"function\"").starts_with("team.u:3: `function-type` is mop's own word")
+    assert refusal_at(matchers, "Found team.t \"function\"").contains(": `Found team.t function-type`.")
+    assert refusal_at(matchers, "Found team.t lambda").starts_with("team.u:3: a name goes in quotes")
+    assert refusal_at(matchers, "Found team.k \"call\" Any") == "team.u:3: `call` is a kind, so it goes without quotes: `Found team.k call Any`"
+    assert refusal_at(matchers, "Found team.n \"tuple\"").contains(": `Found team.n tuple`.")
+    assert refusal_at(matchers, "team.b(\"function\", Found, /a/)").contains(": `team.b(function-type, Found, /a/)`.")
+    assert refusal_at(matchers, "Found returns \"function\"").contains(": `Found returns function-type`.")
+    assert refusal_at(matchers, "Found extends \"function\"").contains(": `Found extends function-type`.")
+    assert refusal_at(matchers, "Found annotated \"function\"") == ""
+    // Written in a matcher that takes other text.
+    assert refusal_at("matcher team.o(Thing, name) {\nreason \"r\"\nwhen {\nThing named name\nThing typed \"tuple\"\n}\n}", "Found team.o \"a\"").starts_with("team.o:9: ")
+}
+
+test "a file's name can't be one of mop's own words" {
+    let matcher = "matcher team.f(Thing, name) {\nreason \"r\"\nwhen {\nThing is function\nfile named name\n}\n}"
+    for word in ["function-type", "tuple"] {
+        assert refusal_at(matcher, "Found team.f $word").starts_with("team.u:3: this goes in quotes: `\"$word\"`")
+        assert refusal_at(matcher, "Found team.f \"$word\"") == ""
+    }
+    assert refusal_at(matcher, "Found team.f \"function\"") == ""
+    assert refusal_at(matcher.replace("file named name", "file path name"), "Found team.f tuple").contains("this goes in quotes")
 }
 
 test "accessors can be asked about" {

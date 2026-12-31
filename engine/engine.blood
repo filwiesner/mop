@@ -323,13 +323,15 @@ priv fn fill_uses(mut conditions: Vec<Condition>, all: Vec<Definition>, mut know
                         fail BadDefinition { name: d.name.clone(), problem: Problem { line, why: "matchers are used with too many different texts" } }
                     }
                     if !known.contains(name) {
+                        let given = [d.written_here(t, matcher, args, texts, gives_text, line) for t in 0..texts.len()]
                         let copy = all[k].clone()
                         copy.name = name.clone()
                         copy.texts = []
                         copy.is_copy = true
+                        copy.copy_of = matcher.clone()
                         for v in 0..copy.variants.len() {
                             let inner = copy.variants[v].conditions.clone()
-                            fill_texts(mut inner, texts, d, line)?
+                            fill_texts(mut inner, given)?
                             copy.variants[v].conditions = inner
                         }
                         known.insert(name.clone(), all.len() + added.len())
@@ -342,37 +344,72 @@ priv fn fill_uses(mut conditions: Vec<Condition>, all: Vec<Definition>, mut know
     }
 }
 
-priv fn fill_texts(mut conditions: Vec<Condition>, texts: Vec<Given>, d: Definition, line: u64) fails { BadDefinition } {
+/// Text number `which` given to a matcher, with where it's written, unless that's known from another matcher that
+/// passed it on.
+priv fn Definition.written_here(d: Definition, which: u64, matcher: str, args: Vec<u64>, texts: Vec<Given>, gives_text: Vec<bool>, line: u64) -> Given {
+    let out = texts[which].clone()
+    if !out.by.is_empty() {
+        return out
+    }
+    out.by = if d.is_copy { d.copy_of.clone() } else { d.name.clone() }
+    out.line = line
+    // Without a variable in front, it can't be written like a verb.
+    let is_call = gives_text[0]
+    let text = if is_call { "${plain(matcher)}(" } else { "" }
+    let (v, t): (u64, u64) = (0, 0)
+    for i in 0..gives_text.len() {
+        if i > 0 {
+            text.push(if is_call { ", " } else if i == 1 { " ${plain(matcher)} " } else { " " })
+        }
+        if !gives_text[i] {
+            text.push(d.variables[args[v]])
+            v += 1
+            continue
+        }
+        if t == which {
+            out.before = std.mem.take(mut text)
+        } else {
+            let one = texts[t]
+            text.push(if one.is_word { one.text.clone() } else if one.is_regex { "/${one.text}/" } else { "\"${one.text}\"" })
+        }
+        t += 1
+    }
+    out.after = if is_call { "$text)" } else { text }
+    out
+}
+
+priv fn fill_texts(mut conditions: Vec<Condition>, texts: Vec<Given>) fails { BadDefinition } {
     for i in 0..conditions.len() {
         conditions[i] = match conditions[i].clone() {
             .Test(a) => {
                 let next = a.clone()
                 if next.hole != NONE {
-                    let why = next.fill(texts[next.hole])
+                    let given = texts[next.hole]
+                    let why = next.fill(given)
                     if !why.is_empty() {
-                        fail BadDefinition { name: d.name.clone(), problem: Problem { line, why } }
+                        fail BadDefinition { name: given.by.clone(), problem: Problem { line: given.line, why } }
                     }
                 }
                 .Test(next)
             }
             .Not(inner) => {
                 let next = inner.clone()
-                fill_texts(mut next, texts, d, line)?
+                fill_texts(mut next, texts)?
                 .Not(next)
             }
             .Any(inner) => {
                 let next = inner.clone()
-                fill_texts(mut next, texts, d, line)?
+                fill_texts(mut next, texts)?
                 .Any(next)
             }
             .All(inner) => {
                 let next = inner.clone()
-                fill_texts(mut next, texts, d, line)?
+                fill_texts(mut next, texts)?
                 .All(next)
             }
             .AtLeast { count, variable, inside, line: at } => {
                 let next = inside.clone()
-                fill_texts(mut next, texts, d, line)?
+                fill_texts(mut next, texts)?
                 .AtLeast { count, variable, inside: next, line: at }
             }
             .Use { matcher, args, texts: own, gives_text, line: at } => .Use { matcher, args, texts: [if t.hole == NONE { t.clone() } else { texts[t.hole].clone() } for t in own], gives_text, line: at }

@@ -22,7 +22,8 @@ const VALUES: str = " argument default branch condition subject value operand "
 
 // These are asked for with every condition, so they're worked out while building.
 const ANY_KIND: Marks = kinds(KINDS)
-const TYPE_FORMS: Marks = kinds(FORMS)
+/// What's always a type. The receiver of a call or reference is code, which can be called `function`.
+const ONLY_TYPES: Marks = kinds(FORMS).without(kinds(" receiver "))
 /// What code can be in, at any depth.
 const ANY_CODE: Marks = FLOW_MARKS.either(kinds("$TYPES extension enum-entry function init deinit constructor parameter property call macro argument lambda "))
 
@@ -224,11 +225,16 @@ priv fn Sense.check_names(mut s: Sense, p: Program, d: u64, conditions: Vec<Cond
     for c in conditions {
         match c {
             .Test(a) => {
-                if a.verb == .Named && a.subject != NONE && a.object == NONE && a.hole == NONE && !a.is_regex && could[a.subject] != NO_MARKS && could[a.subject].without(TYPE_FORMS) == NO_MARKS {
+                if a.verb == .Named && a.subject != NONE && a.object == NONE && a.hole == NONE && !a.is_regex && could[a.subject] != NO_MARKS && could[a.subject].without(ONLY_TYPES) == NO_MARKS {
                     let one = p.definitions[d]
-                    let why = nameless_mistake(a.text, "${one.variables[a.subject]} is")
+                    let (name, line, why) = if a.given is .Some(kept) {
+                        let given = kept.get()
+                        (given.by.clone(), given.line, nameless_mistake(a.text, given.before, given.after))
+                    } else {
+                        (one.name.clone(), a.line, nameless_mistake(a.text, "${one.variables[a.subject]} is ", ""))
+                    }
                     if !why.is_empty() && s.problem is .None {
-                        s.problem = .Some(BadDefinition { name: one.name.clone(), problem: Problem { line: a.line, why } })
+                        s.problem = .Some(BadDefinition { name, problem: Problem { line, why } })
                     }
                 }
             }

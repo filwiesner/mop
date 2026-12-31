@@ -213,6 +213,8 @@ pub struct Atom {
     /// definitions are linked.
     pub number: u64 = NONE
     pub line: u64 = 0
+    /// What a matcher was given here, when types can't have that name.
+    pub given: Option<Box<Given>> = .None
 }
 
 /// Text given to a matcher: `"Modifier"` in `Param typed "Modifier"`.
@@ -223,6 +225,12 @@ pub struct Given {
     pub is_word: bool = false
     /// Which of the surrounding matcher's own texts this passes on, or `NONE`.
     pub hole: u64 = NONE
+    /// The definition and line where it's written, however many matchers passed it on since.
+    pub by: str = ""
+    pub line: u64 = 0
+    /// What's before and after it in that condition, for a hint.
+    pub before: str = ""
+    pub after: str = ""
 }
 
 pub enum Condition {
@@ -347,6 +355,8 @@ pub struct Definition {
     pub takes_text: Vec<bool> = []
     /// Written out from another definition, with its texts filled in.
     pub is_copy: bool = false
+    /// The name of that other definition.
+    pub copy_of: str = ""
     pub variants: Vec<Variant> = []
     pub origin: Origin
     pub report: Option<Report> = .None
@@ -945,7 +955,7 @@ priv fn Parser.one_condition(mut p: Parser, mut d: Definition) -> Condition fail
                 }
             } else {
                 p.pattern(mut a, d, line)?
-                let why = if a.verb == .Inferred && a.hole == NONE { a.fill(Given { text: a.text.clone(), is_regex: a.is_regex }) } else { "" }
+                let why = if a.verb == .Inferred && a.hole == NONE { a.fill(Given { text: a.text.clone(), is_regex: a.is_regex, before: "$first inferred " }) } else { "" }
                 if !why.is_empty() {
                     fail Problem { line, why }
                 }
@@ -1006,12 +1016,33 @@ pub fn Atom.fill(mut a: Atom, given: Given) -> str {
     a.hole = NONE
     if a.verb is .Has | .Encloses | .Contains | .ContainsDirectly {
         a.term = term(a.text)
-        return if is_listed(KINDS, a.text) { wrong_relation(a) } else { "`${a.text}` isn't a kind; `mop verbs` lists them" }
+        return if a.is_regex {
+            "this has to be one kind, such as `call`, and not a regex: /${a.text}/"
+        } else if !is_listed(KINDS, a.text) {
+            "`${a.text}` isn't a kind; `mop verbs` lists them"
+        } else if !given.is_word {
+            "`${a.text}` is a kind, so it goes without quotes: `${given.before}${a.text}${given.after}`"
+        } else {
+            wrong_relation(a)
+        }
     }
     if !given.is_word {
-        return if a.verb == .Inferred && !a.is_regex { nameless_mistake(a.text, "Param typed") } else { "" }
+        if a.is_regex || !is_listed(NAMELESS, own_word(a.text)) {
+            return ""
+        }
+        if a.verb == .Inferred {
+            return nameless_mistake(a.text, given.before, given.after)
+        }
+        // Whether this is about a type is only known with the conditions around it.
+        a.given = .Some(Box.new(given.clone()))
+        return ""
     }
-    if !(a.verb is .Named | .Inferred) || !is_listed(NAMELESS, a.text) {
+    // `file named` is about a file, which can't be a function type.
+    let takes_words = a.verb == .Inferred || (a.verb == .Named && a.subject != NONE)
+    if !takes_words {
+        return "this goes in quotes: `\"${a.text}\"`. It's compared with text here, not with one of mop's own words"
+    }
+    if !is_listed(NAMELESS, a.text) {
         return "a name goes in quotes: `\"${a.text}\"`. Without them, only `function-type` and `tuple` can be used here, for types that have no name"
     }
     a.term = term(a.text)
@@ -1021,10 +1052,18 @@ pub fn Atom.fill(mut a: Atom, given: Given) -> str {
     ""
 }
 
-/// Why a type isn't called this, or nothing when it can be. `before` goes in front of the right word in the hint.
-pub fn nameless_mistake(name: str, before: str) -> str {
-    let word = if name is "function" | "function-type" { "function-type" } else if name == "tuple" { "tuple" } else { return "" }
-    "`$word` is mop's own word for types that have no name, so it goes without quotes: `$before $word`. If a type is really called `$name`, use /^$name$$/"
+/// The word that was probably meant by this text in quotes. Function types used to be called `function`.
+pub fn own_word(text: str) -> str {
+    if text == "function" { "function-type" } else { text.clone() }
+}
+
+/// Why a type isn't called this, or nothing when it can be. `before` and `after` go around the right word in the hint.
+pub fn nameless_mistake(name: str, before: str, after: str) -> str {
+    let word = own_word(name)
+    if !is_listed(NAMELESS, word) {
+        return ""
+    }
+    "`$word` is mop's own word for types that have no name, so it goes without quotes: `$before$word$after`. If a type is really called `$name`, use /^$name$$/"
 }
 
 /// Reads `3`, `at-least 3` or `at-most 3`.
