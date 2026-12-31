@@ -219,6 +219,221 @@ test "shared rules that don't fit a project's own are left for later" {
     }
 }
 
+/// A rule and what uses it, in words that no mop knows.
+const FROM_THE_FUTURE: str = """
+    matcher team.new(Fun) {
+      reason "r"
+      needs mop "99.1"
+      when kotlin {
+        Fun glows => é'very'{
+          at 50% "}"
+        }
+      }
+    }
+
+    rule team.newest {
+      filed 2026-12-24
+      optional
+      needs mop "99.2"
+      whenever Fun ~ "unclosed
+      private matcher is
+      error at Fun "m"
+    }
+
+    matcher team.between(Fun) {
+      reason "r"
+      when {
+        not team.new(Fun)
+      }
+    }
+    """
+
+test "definitions that need a newer mop are skipped, with all that use them" {
+    let uses = definition("m", "is").replace("team.x", "team.uses").replace("Fun is function", "Fun is function\nteam.between(Fun)")
+    let follows = definition("m", "is").replace("team.x", "team.follows").replace("Fun is function", "Fun used-in team.new")
+    let all = parse_definitions("$FROM_THE_FUTURE$uses$follows${definition("m", "is")}")?
+    let p = link(all.clone())?
+    assert [d.name.clone() for d in p.authored()] == ["team.x"]
+    assert p.originals.len() == 6 && p.newer.len() == 5
+    for (name, version) in [("team.new", "99.1"), ("team.newest", "99.2"), ("team.between", "99.1"), ("team.uses", "99.1"), ("team.follows", "99.1")] {
+        assert (p.newer.lookup(name) ?? "") == version
+    }
+    assert all[1].is_optional && all[1].report is .Some(r) && r.severity == .Error
+    // A line about one of them isn't useless.
+    assert parse_config("rules a\nuse team.newest\nuse team.gone\n")?.useless(p) == ["team.gone"]
+    let why = try { let _ = search_program(p.originals, "team.between(Fun)", "")?; "" } catch { Stop { why, .. } => why }
+    assert why.contains("needs mop 99.1 or newer")
+    assert (try search_program(p.originals, "Fun is function", "")).is_ok()
+}
+
+test "a mop that's new enough reads all of a definition" {
+    for version in ["0.1", VERSION] {
+        let rule = definition("m", "is").replace("filed", "needs mop \"$version\"\nfiled")
+        assert link(parse_definitions(rule)?)?.newer.len() == 0
+        assert (try parse_definitions(rule.replace("when", "whenever"))).is_err()
+    }
+    let matcher = "matcher team.fn(Fun) {\nreason \"r\"\nneeds mop \"0.1\"\nwhen {\nFun is function\n}\n}\n"
+    assert (try parse_definitions(matcher)).is_ok()
+    // What isn't a version, says it twice or isn't about the whole definition skips nothing.
+    for wrong in [matcher.replace("0.1", "new"), matcher.replace("mop \"0.1\"", "swift \"6\""), matcher.replace("needs mop \"0.1\"\n", "").replace("Fun is", "needs mop \"99\"\nFun is"), matcher.replace("when", "needs mop \"0.1\"\nwhen")] {
+        assert (try parse_definitions(wrong)).is_err()
+    }
+}
+
+/// A rule with these blocks, and an example that each of them finds.
+priv fn with_blocks(blocks: str) -> str {
+    "rule team.x {\nfiled 2026-12-24\nreason \"r\"\n${blocks}info at Fun \"m\"\nkotlin {\nbad \"fun a() {}\"\n}\n}\n"
+}
+
+/// The names that the `when` blocks which version `mop` uses look for.
+priv fn used_blocks(text: str, mop: str) -> Vec<str> fails { Problem } {
+    let d = parse_for(text, mop)?[0].clone()
+    if !d.needs_mop.is_empty() {
+        return ["needs ${d.needs_mop}"]
+    }
+    let out: Vec<str> = []
+    for v in d.variants {
+        if v.conditions[0] is .Test(a) {
+            out.push(a.text.clone())
+        }
+    }
+    out
+}
+
+test "for each language, the newest blocks that fit are used" {
+    let text = with_blocks("""
+        when kotlin {
+          Fun named "a"
+        }
+        when needs mop "0.5" {
+          Fun named "any"
+        }
+        when kotlin needs mop "0.5.2" {
+          Fun named "c"
+        }
+        when kotlin {
+          Fun named "b"
+        }
+        when kotlin needs mop "0.5.2" {
+          Fun named "d"
+        }
+        when {
+          Fun named "old"
+        }
+        when kotlin needs mop "0.9" {
+          Fun => { glows }
+        }
+
+        """)
+    let cases: Vec<(str, Vec<str>)> = [
+        ("0.4", ["a", "b", "old"])
+        ("0.5", ["a", "any", "b"])
+        ("0.5.1", ["a", "any", "b"])
+        ("0.5.2", ["any", "c", "d"])
+        ("0.8", ["any", "c", "d"])
+    ]
+    for (mop, names) in cases {
+        assert used_blocks(text, mop)? == names
+    }
+    assert (try used_blocks(text, "0.9")).is_err()
+
+    // What's old isn't read either, so its words can go away.
+    let gone = text.replace("Fun named \"a\"", "Fun => gone")
+    assert (try used_blocks(gone, "0.5")).is_err()
+    assert used_blocks(gone, "0.6")? == ["any", "c", "d"]
+    // The first line of a block has to be right even when the rest isn't read.
+    for wrong in ["needs \"0.5\"", "needs mop \"new\"", "needs kotlin \"2.4\"", "needs mop"] {
+        assert (try used_blocks(text.replace("needs mop \"0.5\"", wrong), "0.6")).is_err()
+    }
+}
+
+test "without a block that fits for one language, the whole definition is skipped" {
+    let text = with_blocks("when swift {\nFun named \"a\"\n}\nwhen kotlin needs mop \"0.5\" {\nFun named \"b\"\n}\nwhen kotlin needs mop \"0.7\" {\nFun named \"c\"\n}\n")
+    assert used_blocks(text, "0.4")? == ["needs 0.5"]
+    assert used_blocks(text, "0.5")? == ["a", "b"]
+    // Otherwise this would find every Kotlin function.
+    let matcher = "matcher team.screen(Fun) {\nreason \"r\"\nwhen swift {\nFun is function\n}\nwhen kotlin needs mop \"99\" {\nFun is screen\n}\n}\n"
+    let p = link(parse_definitions("$matcher${with_blocks("when {\nFun is function\nnot team.screen(Fun)\n}\n")}")?)?
+    assert p.newer.len() == 2 && (p.newer.lookup("team.x") ?? "") == "99"
+}
+
+test "an older mop leaves out examples that are for a newer one" {
+    let text = with_blocks("when {\nFun is function\n}\n").replace("kotlin {", "kotlin needs mop \"0.5\" {\nbad \"val a = 1\"\ngood => \"b\"\n}\nkotlin {")
+    assert parse_for(text, "0.4")?[0].examples.len() == 1
+    assert (try parse_for(text, "0.5")).is_err()
+    assert parse_for(text.replace("=> ", ""), "0.5")?[0].examples.len() == 3
+    // Bad ones come first in each block, not over all of them.
+    let both = with_blocks("when {\nFun is function\n}\n").replace("\"fun a() {}\"\n}", "\"fun a() {}\"\ngood \"val a = 1\"\n}\nkotlin needs mop \"0.1\" {\nbad \"fun b() {}\"\n}")
+    assert (try check_example_order(parse_definitions(both)?)).is_ok()
+    // Every mop that uses the rule needs a bad one, and all of them say so.
+    let only_new = with_blocks("when {\nFun is function\n}\n").replace("kotlin {", "kotlin needs mop \"0.5\" {")
+    for mop in ["0.4", "0.5"] {
+        assert (try parse_for(only_new, mop)).is_err()
+        assert (try parse_for(only_new.replace("filed", "needs mop \"0.5\"\nfiled"), mop)).is_ok()
+    }
+}
+
+test "a block can't use a matcher that needs a newer mop than the block" {
+    let matcher = "matcher team.fn(Fun) {\nreason \"r\"\nneeds mop \"0.2\"\nwhen {\nFun is function\n}\n}\nmatcher team.between(Fun) {\nreason \"r\"\nwhen {\nteam.fn(Fun)\n}\n}\n"
+    let block = "when kotlin {\nFun is function\n}\nwhen kotlin needs mop \"0.1\" {\nteam.between(Fun)\n}\n"
+    // The rule, and whether what it says can't be right.
+    let cases: Vec<(str, bool)> = [
+        (with_blocks(block), true)
+        (with_blocks(block.replace("0.1", "0.2")), false)
+        (with_blocks("when {\nteam.between(Fun)\n}\n"), false)
+        (with_blocks("needs mop \"0.1\"\nwhen {\nteam.between(Fun)\n}\n"), true)
+        (with_blocks("needs mop \"0.2.1\"\nwhen {\nteam.between(Fun)\n}\n"), false)
+    ]
+    for (rule, is_wrong) in cases {
+        assert link(parse_definitions("$matcher$rule")?)?.wrong_versions().is_empty() != is_wrong
+    }
+}
+
+test "definitions are also tested the way older versions read them" {
+    let versions = older_versions(parse_definitions(with_blocks("when needs mop \"0.2\" {\nFun is function\n}\nwhen {\nFun is function\n}\nwhen needs mop \"0.1\" {\nFun is function\n}\nwhen needs mop \"99\" {\nFun is function\n}\n"))?)
+    assert versions == [("0", "0.1"), ("0.1", "0.2")]
+    assert older_versions(parse_definitions(definition("m", "is"))?).is_empty()
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("mop")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        // The old block misses the example, which only an older mop runs into.
+        let text = with_blocks("when kotlin {\nFun is class\n}\nwhen kotlin needs mop \"0.1\" {\nFun is function\n}\n")
+        std.sys.write_text(std.path.join(dir.path(), "a.mop"), text)?
+        assert (try compile(dir.path(), [])).is_ok()
+        assert (try compile_for(dir.path(), [], "0")).is_err()
+    }
+}
+
+test "every version of mop tests the rules itself, and keeps its own copy" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("mop")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let repo = std.path.join(portable(dir.path()), "repo")
+        let cache = std.path.join(dir.path(), "cache")
+        let url = if repo.starts_with("/") { "file://$repo" } else { "file:///$repo" }
+        let _ = git(["init", "-q", repo.clone()], 10, false)?
+        commit(repo, "$FROM_THE_FUTURE${definition("m", "is")}")?
+        let l = fetch_rules(url, cache, false)?
+        assert l.problem == "" && l.program.authored().len() == 1 && l.program.newer.len() == 3
+
+        let folder = std.path.join(cache, cache_name(url))
+        let own = copy_file(folder, "rules")
+        let good = copy_text(l.commit, l.program.originals)
+        assert std.sys.Fs.read_text(own)? == good
+        std.sys.Fs.remove_tree(repo)?
+        // After an update without a network, another version's copy works too, once it's tested.
+        for other in ["rules.mop", "rules-0.0.1.mop"] {
+            std.sys.Fs.remove(own)?
+            std.sys.write_text(std.path.join(folder, other), good)?
+            assert fetch_rules(url, cache, false)?.program.originals.len() == 4
+            assert std.sys.Fs.read_text(own)? == good
+            std.sys.write_text(std.path.join(folder, other), good.replace("bad \"fun a() {}\"", "bad \"val a = 1\""))?
+        }
+        std.sys.Fs.remove(own)?
+        assert own_copy(folder, "rules", url) is .None
+    }
+}
+
 test "versions are compared by their numbers" {
     assert is_at_least("2.4", "2.4") && is_at_least("2.10", "2.4") && is_at_least("2.4.1", "2.4") && is_at_least("3", "2.4")
     assert !is_at_least("2.3.21", "2.4") && !is_at_least("2", "2.4")

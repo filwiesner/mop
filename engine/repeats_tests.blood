@@ -6,7 +6,7 @@ priv fn matcher(head: str, conditions: str) -> str {
 
 /// Reads files that are each written as one text, called `0.mop`, `1.mop` and so on.
 priv fn read(texts: Vec<str>) -> Program fails { Stop } {
-    read_rules("team", [("team/$i.mop", texts[i].clone()) for i in 0..texts.len()], [])?
+    read_rules("team", [("team/$i.mop", texts[i].clone()) for i in 0..texts.len()], [], VERSION)?
 }
 
 test "private matchers belong to their file" {

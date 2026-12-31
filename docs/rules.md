@@ -542,6 +542,58 @@ matcher team.outside-callbacks(Outer, Call) {
 - `needs app` keeps a rule out of projects whose config says `library`.
 - `needs kotlin "2.4"` keeps a rule out of projects that use an older version. It knows `kotlin`, `swift`
   and `ios`, which is the oldest iOS the app supports.
+- `needs mop "0.3"` is for rules that use something an older `mop` doesn't know. [More below](#rules-for-a-newer-mop).
+
+### Rules for a newer mop
+
+When `mop` doesn't know a word in a rule, it refuses all rules in that repository. So when you use something new, say
+which version it came with. That can be the whole rule or matcher:
+
+```
+rule team.no-callbacks {
+  filed 2026-12-24
+  needs mop "0.5"
+  …
+}
+```
+
+Or only a block in it, so that older versions still have something to use:
+
+```
+rule team.no-callbacks {
+  filed 2026-12-24
+  reason "…"
+
+  when kotlin {
+    …
+  }
+  when kotlin needs mop "0.5" {
+    …
+  }
+  warning at Fun "…"
+
+  kotlin {
+    bad """…"""
+  }
+  kotlin needs mop "0.5" {
+    bad """…"""
+  }
+}
+```
+
+- **`when` blocks:** for each language, `mop` uses the ones with the newest version that it's new enough for, instead of
+  the older ones. Here 0.4 uses the first and 0.5 only the second. A `when { }` without a language is separate from
+  `when kotlin { }`, and both are used for Kotlin.
+- **Examples:** a newer `mop` tests the older ones too. Put those that only the new block gets right into a block with its
+  version, because an older `mop` refuses all rules when an example fails. At least one `bad` example has to be for every
+  version that uses the rule.
+- **What an older `mop` can't use**, it skips without reading it, and also everything that uses it. The other rules work.
+  If a rule or matcher has blocks for a language, but all of them are too new, it's skipped for every language.
+- **What it says:** `check` tells how many rules it left out, `mop list` which ones, and `mop test` what it couldn't test.
+- **`mop test` also reads the rules the way older versions do**, and fails if one of those would refuse them. It uses what
+  the current `mop` knows, so it can't tell when `needs mop` is missing. If people may still have an older version, test
+  with that one too.
+- `mop` 0.2.1 and older don't know `needs mop` itself, and refuse all rules when one has it.
 
 ## Trying a change
 

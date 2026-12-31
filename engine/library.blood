@@ -75,14 +75,14 @@ pub fn Config.severity(c: Config, d: Definition, own: Severity) -> Severity {
 
 /// The `use` lines that fit no rule, such as after one was renamed.
 pub fn Config.useless(c: Config, p: Program) -> Vec<str> {
-    [u.name.clone() for u in c.uses if !p.definitions.any({ d => d.report is .Some(_) && u.covers(d.name) })]
+    [u.name.clone() for u in c.uses if !p.originals.any({ d => d.report is .Some(_) && u.covers(d.name) })]
 }
 
 /// Turns on rules for one run, by their names or the first parts of those.
 pub fn Config.turn_on(mut c: Config, p: Program, names: Vec<str>) fails { Stop } {
     for name in names {
         let too = Choice { name: name.clone() }
-        if !p.definitions.any({ d => d.report is .Some(_) && too.covers(d.name) }) {
+        if !p.originals.any({ d => d.report is .Some(_) && too.covers(d.name) }) {
             fail Stop { why: "there's no rule called `$name` to turn on" }
         }
         c.uses.push(move too)
@@ -170,7 +170,7 @@ pub fn Config.check_authors(c: Config, root: str, definitions: Vec<Definition>) 
 pub fn check_example_order(definitions: Vec<Definition>) fails { Stop } {
     for d in definitions {
         for i in 1..d.examples.len() {
-            if d.examples[i].bad && !d.examples[i - 1].bad && d.examples[i].lang == d.examples[i - 1].lang {
+            if d.examples[i].bad && !d.examples[i - 1].bad && d.examples[i].lang == d.examples[i - 1].lang && d.examples[i].needs_mop == d.examples[i - 1].needs_mop {
                 fail Stop { why: "`${d.name}`: put its `bad` examples before the `good` ones" }
             }
         }
@@ -179,6 +179,11 @@ pub fn check_example_order(definitions: Vec<Definition>) fails { Stop } {
 
 /// Reads and tests every `.mop` file under `path`. They can use the definitions in `shared`.
 pub fn compile(path: str, shared: Vec<Definition>) -> Program needs { std.sys.Fs } fails { Stop } {
+    compile_for(path, shared, VERSION)?
+}
+
+/// The same with what version `mop` would use of them.
+pub fn compile_for(path: str, shared: Vec<Definition>, mop: str) -> Program needs { std.sys.Fs } fails { Stop } {
     let files: Vec<(str, str)> = []
     let w = walk.Walk.new(walk.Options.new([std.path.OsPath.from_str(path)]))
     while w.next() is .Some(e) {
@@ -197,13 +202,39 @@ pub fn compile(path: str, shared: Vec<Definition>) -> Program needs { std.sys.Fs
     if files.is_empty() {
         fail Stop { why: "there are no .mop files in $path" }
     }
-    let p = read_rules(portable(path), files, shared)?
+    let p = read_rules(portable(path), files, shared, mop)?
+    p.check_examples(shared.len())?
+    p
+}
+
+/// Fails when a condition can never be true or an example misbehaves, from definition `from` on.
+priv fn Program.check_examples(mut p: Program, from: u64) fails { Stop } {
     p.check_sense()?
-    let wrong = p.failing_examples(shared.len())
+    let wrong = p.failing_examples(from)
     if !wrong.is_empty() {
         fail Stop { why: std.text.join(wrong, "\n") }
     }
-    p
+}
+
+/// The versions to read these definitions as, to see what an older mop makes of them: one before the first they
+/// mention, and each one after which something changes. With each is the version where that ends.
+pub fn older_versions(all: Vec<Definition>) -> Vec<(str, str)> {
+    let known: Vec<str> = []
+    for d in all {
+        for v in d.versions {
+            if is_at_least(VERSION, v) && !known.any({ k => is_same_version(k, v) }) {
+                known.push(v.clone())
+            }
+        }
+    }
+    known.sort_by({ a, b => if is_same_version(a, b) { .Equal } else if is_at_least(a, b) { .Greater } else { .Less } })
+    let out: Vec<(str, str)> = []
+    let from = "0"
+    for v in known {
+        out.push((from, v.clone()))
+        from = v.clone()
+    }
+    out
 }
 
 /// The rules in a folder of a Git repository as they were at `version`, without testing them again. They can use
@@ -220,15 +251,15 @@ pub fn rules_at(folder: str, version: str, shared: Vec<Definition>) -> Program n
             files.push(("$version:$name", git(["-C", folder.clone(), "show", "$version:./$name"], 30, false)?))
         }
     }
-    read_rules("$version:", files, shared)?
+    read_rules("$version:", files, shared, VERSION)?
 }
 
 /// The definitions in `files`, which are names with their text and start with `folder`.
-priv fn read_rules(folder: str, files: Vec<(str, str)>, shared: Vec<Definition>) -> Program fails { Stop } {
+priv fn read_rules(folder: str, files: Vec<(str, str)>, shared: Vec<Definition>, mop: str) -> Program fails { Stop } {
     let all: Vec<Definition> = []
     for (file, text) in files {
         let found = try {
-            parse_definitions(text)?
+            parse_for(text, mop)?
         } catch {
             Problem { line, why } => fail Stop { why: "$file:$line: $why" }
         }
@@ -341,7 +372,7 @@ pub fn load_sources(root: str, sources: Vec<str>, cache: str, force: bool) -> (P
     }
     let why = ""
     let program = try {
-        put_together(root, sources, newest, "")?
+        put_together(root, sources, newest, "", VERSION)?
     } catch {
         Stop { why: reason, .. } => {
             why = reason.replace("$root/", "")
@@ -364,14 +395,14 @@ pub fn load_sources(root: str, sources: Vec<str>, cache: str, force: bool) -> (P
     }
     let kept: Vec<Library> = []
     for l in newest {
-        let .Some(k) = read_copy(kept_file(l.url, root, cache), l.url) else { fail Stop { why, is_in_project: true } }
+        let .Some(k) = own_copy(kept_folder(l.url, cache), cache_name(root), l.url) else { fail Stop { why, is_in_project: true } }
         if k.commit != l.commit {
             k.problem = "commit ${short(l.commit)} doesn't fit this project's own rules: $why"
         }
         kept.push(move k)
     }
     let older = try {
-        put_together(root, sources, kept, "")?
+        put_together(root, sources, kept, "", VERSION)?
     } catch {
         Stop { .. } => fail Stop { why, is_in_project: true }
     }
@@ -379,46 +410,81 @@ pub fn load_sources(root: str, sources: Vec<str>, cache: str, force: bool) -> (P
 }
 
 /// The rules of all `sources`. Those in the project's own folders are as they were at the Git version `at`, or as
-/// they are now without one.
-pub fn put_together(root: str, sources: Vec<str>, fetched: Vec<Library>, at: str) -> Program needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { Stop } {
+/// they are now without one, and read the way version `mop` does.
+pub fn put_together(root: str, sources: Vec<str>, fetched: Vec<Library>, at: str, mop: str) -> Program needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { Stop } {
     let program = Program.empty()
     for s in sources {
         let is_fetched = false
         for l in fetched {
             if l.url == s {
                 is_fetched = true
-                program = combine(program.authored(), l.program.authored())?
+                program = combine(program.originals, l.program.originals)?
             }
         }
         if !is_fetched {
             let folder = std.path.join(root, s)
-            program = if at.is_empty() { compile(folder, program.authored())? } else { rules_at(folder, at, program.authored())? }
+            program = if at.is_empty() { compile_for(folder, program.originals, mop)? } else { rules_at(folder, at, program.originals)? }
         }
     }
     program
 }
 
-priv fn kept_file(url: str, root: str, cache: str) -> str {
-    std.path.join(std.path.join(std.path.join(cache, cache_name(url)), "used-by"), "${cache_name(root)}.mop")
+priv fn kept_folder(url: str, cache: str) -> str {
+    std.path.join(std.path.join(cache, cache_name(url)), "used-by")
 }
 
 /// Remembers these as the last ones that worked together with the project's own rules.
 priv fn Library.keep_for(l: Library, root: str, cache: str) needs { std.sys.Fs } fails { std.sys.IoError } {
-    let file = kept_file(l.url, root, cache)
+    let folder = kept_folder(l.url, cache)
+    let file = copy_file(folder, cache_name(root))
     if read_copy(file, l.url) is .Some(k) && k.commit == l.commit {
         return
     }
-    std.sys.Fs.make_dir_all(std.path.join(std.path.join(cache, cache_name(l.url)), "used-by"))?
-    std.sys.Fs.write_atomic(file, std.bytes.of_str(copy_text(l.commit, l.program.authored())))?
+    std.sys.Fs.make_dir_all(folder)?
+    std.sys.Fs.write_atomic(file, std.bytes.of_str(copy_text(l.commit, l.program.originals)))?
 }
 
-/// All definitions in one text. Above each is the file it's from, for the private ones.
+/// All definitions in one text, also what this mop is too old for. Above each is the file it's from, for the private
+/// ones.
 priv fn copy_text(commit: str, definitions: Vec<Definition>) -> str {
     let text = "# $commit\n"
     for d in definitions {
         text.push("\n$FROM_FILE${d.file}\n${d.text}\n")
     }
     text
+}
+
+/// Every version of mop has its own copy, because each can use other parts of the rules and has to test those.
+priv fn copy_file(folder: str, name: str) -> str {
+    std.path.join(folder, "$name-$VERSION.mop")
+}
+
+/// This version's copy. Without one, such as after an update, it's the newest one from another version, if that passes
+/// its tests here too.
+priv fn own_copy(folder: str, name: str, url: str) -> Option<Library> needs { std.sys.Fs } {
+    let own = copy_file(folder, name)
+    if read_copy(own, url) is .Some(l) {
+        return .Some(l)
+    }
+    let others: Vec<(i64, str)> = []
+    for e in std.sys.Fs.list(folder) catch { _ => [] } {
+        let file = std.path.join(folder, e.name)
+        // Before 0.3, all versions shared one without a version in its name.
+        if file != own && (e.name == "$name.mop" || (e.name.starts_with("$name-") && e.name.ends_with(".mop"))) {
+            others.push((try { std.sys.Fs.stat(file)?.modified.ns } catch { _ => 0 }, file))
+        }
+    }
+    others.sort_by({ a, b => b.0.cmp(a.0) })
+    for (_, file) in others {
+        let .Some(l) = read_copy(file, url) else { continue }
+        if (try l.program.check_examples(0)).is_err() {
+            continue
+        }
+        // A sandbox may not allow it. Then it's tested again next time.
+        let _ = try std.sys.Fs.write_atomic(own, std.bytes.of_str(copy_text(l.commit, l.program.originals)))
+        return .Some(l)
+    }
+    .None
 }
 
 /// One program from definitions that were read separately.
@@ -458,7 +524,9 @@ priv fn link(move all: Vec<Definition>) -> Program fails { Stop } {
 /// What's wrong with each example that misbehaves, from definition `from` on.
 priv fn Program.failing_examples(mut p: Program, from: u64) -> Vec<str> {
     let out: Vec<str> = []
-    for i in from..p.authored().len() {
+    for k in from..p.originals.len() {
+        // One that needs a newer mop can't be tried.
+        let .Some(i) = p.find(p.originals[k].name) else { continue }
         for r in p.try_examples(i) {
             if !r.why.is_empty() {
                 let kind = if r.example.bad { "bad" } else { "good" }
@@ -522,16 +590,16 @@ pub fn newest_commit(address: str, folder: str, interactive: bool) -> str needs 
 /// the copy stays in use. Ones pinned to a commit never change, so they're only fetched once.
 pub fn fetch_rules(url: str, cache: str, force: bool) -> Library needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process } fails { Stop, std.sys.IoError, std.Malformed } {
     let dir = std.path.join(cache, cache_name(url))
-    let file = std.path.join(dir, "rules.mop")
-    let copy = read_copy(file, url)
+    let copy = own_copy(dir, "rules", url)
     let problem = ""
     try {
         std.sys.Fs.make_dir_all(dir)?
         if copy is .None || (pin_of(url).1.is_empty() && (force || is_due(dir))) {
             look_for_newer(url, dir, force)?
-            copy = read_copy(file, url)
+            copy = own_copy(dir, "rules", url)
         }
-        problem = std.sys.Fs.read_text(looked_file(dir))?
+        // Pinned rules that came from another version's copy were never looked for.
+        problem = if copy is .Some(_) && !std.sys.Fs.exists(looked_file(dir))? { "" } else { std.sys.Fs.read_text(looked_file(dir))? }
     } catch {
         // Agents often run in a sandbox that can only write to the project.
         std.sys.IoError { .. } => problem = "can't write to $cache; run `mop update` outside the sandbox"
@@ -545,7 +613,7 @@ pub fn fetch_rules(url: str, cache: str, force: bool) -> Library needs { std.sys
 priv fn look_for_newer(url: str, dir: str, force: bool) needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process } fails { std.sys.IoError } {
     std.sys.Fs.with_lock(std.path.join(dir, "lock"), .Exclusive) {
         // Another check may have done it while this one waited.
-        if force || read_copy(std.path.join(dir, "rules.mop"), url) is .None || is_due(dir) {
+        if force || read_copy(copy_file(dir, "rules"), url) is .None || is_due(dir) {
             let problem = try {
                 refresh(url, dir, force)?
                 ""
@@ -605,7 +673,7 @@ priv fn read_copy(file: str, url: str) -> Option<Library> needs { std.sys.Fs } {
 priv fn refresh(url: str, dir: str, interactive: bool) needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { Stop, std.sys.IoError } {
     let (address, pinned) = pin_of(url)
     let commit = if pinned.is_empty() { newest_commit(address, dir, interactive)? } else { pinned.clone() }
-    if read_copy(std.path.join(dir, "rules.mop"), url) is .Some(copy) && copy.commit == commit {
+    if read_copy(copy_file(dir, "rules"), url) is .Some(copy) && copy.commit == commit {
         return
     }
     let draft = std.path.join(dir, "draft")
@@ -628,7 +696,7 @@ priv fn refresh(url: str, dir: str, interactive: bool) needs { std.sys.Fs, std.s
     } catch {
         Stop { why } => fail Stop { why: "commit ${short(commit)} doesn't work here: ${why.replace("$draft/", "")}" }
     }
-    std.sys.Fs.write_atomic(std.path.join(dir, "rules.mop"), std.bytes.of_str(copy_text(commit, p.authored())))?
+    std.sys.Fs.write_atomic(copy_file(dir, "rules"), std.bytes.of_str(copy_text(commit, p.originals)))?
     std.sys.Fs.remove_tree(draft)?
 }
 

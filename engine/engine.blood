@@ -5,7 +5,10 @@ pub struct Program {
     /// What was linked, then mop's own words, then copies of matchers with their texts filled in.
     pub definitions: Vec<Definition>
     /// What was linked, as it was written.
-    priv originals: Vec<Definition>
+    /// These can be linked again with others.
+    pub originals: Vec<Definition>
+    /// The definitions this mop is too old for, and the version each one needs. They aren't in `definitions`.
+    pub newer: Map<str, str>
     priv by_name: Map<str, u64>
     /// The outline of each definition, or `NONE` when what it finds doesn't depend on other files.
     priv outlines: Vec<u64>
@@ -104,6 +107,10 @@ pub struct BadDefinition {
 
 pub fn Program.link(move definitions: Vec<Definition>) -> Program fails { BadDefinition } {
     let originals = definitions.clone()
+    let newer = too_new(originals)
+    if newer.len() > 0 {
+        definitions.retain({ d => !newer.contains(d.name) })
+    }
     definitions.append_move(own_words())
     fill_in(mut definitions)?
     let patterns: Vec<regex.Matcher> = []
@@ -129,7 +136,7 @@ pub fn Program.link(move definitions: Vec<Definition>) -> Program fails { BadDef
     }
     let asks = definitions.any({ d => asks_for_uses(d) })
     let outlines = [by_name.lookup(outline_of(d.name)) ?? NONE for d in definitions]
-    let p = Program { definitions, originals, patterns, by_name, outlines, found: Map.new(), places: Set.new(), numbers: Map.new(), packages: [], uses: Uses {}, follows: [], asks_for_uses: asks, unsure: Set.new(), gave_up_in: Set.new() }
+    let p = Program { definitions, originals, newer, patterns, by_name, outlines, found: Map.new(), places: Set.new(), numbers: Map.new(), packages: [], uses: Uses {}, follows: [], asks_for_uses: asks, unsure: Set.new(), gave_up_in: Set.new() }
     p.follows = p.followed()
     for d in p.definitions {
         if !d.texts.is_empty() {
@@ -170,9 +177,81 @@ pub fn Program.link(move definitions: Vec<Definition>) -> Program fails { BadDef
     p
 }
 
-/// The definitions this was linked from, which can be linked again with others.
+/// The definitions this was linked from, without those that need a newer mop.
 pub fn Program.authored(p: Program) -> Vec<Definition> {
-    p.originals.clone()
+    [d.clone() for d in p.originals if !p.newer.contains(d.name)]
+}
+
+/// The definitions that need a newer mop, or use one that does, and the version each of them needs.
+priv fn too_new(all: Vec<Definition>) -> Map<str, str> {
+    let out: Map<str, str> = Map.new()
+    for d in all {
+        if !d.needs_mop.is_empty() {
+            out.insert(d.name.clone(), d.needs_mop.clone())
+        }
+    }
+    let grew = out.len() > 0
+    while grew {
+        grew = false
+        for d in all {
+            let needed = out.lookup(d.name) ?? ""
+            for name in d.names() {
+                if out.lookup(name) is .Some(version) && !is_at_least(needed, version) {
+                    needed = version
+                    out.insert(d.name.clone(), needed.clone())
+                    grew = true
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Mistakes in the versions of mop that these definitions say they need: a block for 0.5 that uses a matcher for 0.6
+/// can't work with 0.5.
+pub fn Program.wrong_versions(p: Program) -> Vec<str> {
+    let oldest: Map<str, str> = Map.new()
+    for d in p.originals {
+        if !d.oldest_mop.is_empty() {
+            oldest.insert(d.name.clone(), d.oldest_mop.clone())
+        }
+    }
+    let grew = oldest.len() > 0
+    while grew {
+        grew = false
+        for d in p.originals {
+            for v in d.variants {
+                // Older ones use another block.
+                if !v.is_oldest {
+                    continue
+                }
+                for name in v.names() {
+                    let own = oldest.lookup(d.name) ?? ""
+                    let needed = oldest.lookup(name) ?? ""
+                    if !is_at_least(own, needed) {
+                        oldest.insert(d.name.clone(), needed)
+                        grew = true
+                    }
+                }
+            }
+        }
+    }
+    let out: Vec<str> = []
+    for d in p.originals {
+        for v in d.variants {
+            let stated = newest(d.stated_mop, v.needs_mop)
+            if stated.is_empty() {
+                continue
+            }
+            for name in v.names() {
+                let needed = oldest.lookup(name) ?? ""
+                if !is_at_least(stated, needed) {
+                    out.push("${d.place}: `${plain(d.name)}` says that mop $stated is enough, but it uses `${plain(name)}`, which needs $needed")
+                }
+            }
+        }
+    }
+    out
 }
 
 /// Compiles the regexes in some conditions, each only once, and numbers the conditions.
@@ -1013,7 +1092,7 @@ priv fn Program.calls_a(p: Program, name: str, f: SourceFile, c: u64) -> bool {
 }
 
 pub fn Program.empty() -> Program {
-    Program { definitions: [], originals: [], patterns: [], by_name: Map.new(), outlines: [], found: Map.new(), places: Set.new(), numbers: Map.new(), packages: [], uses: Uses {}, follows: [], asks_for_uses: false, unsure: Set.new(), gave_up_in: Set.new() }
+    Program { definitions: [], originals: [], newer: Map.new(), patterns: [], by_name: Map.new(), outlines: [], found: Map.new(), places: Set.new(), numbers: Map.new(), packages: [], uses: Uses {}, follows: [], asks_for_uses: false, unsure: Set.new(), gave_up_in: Set.new() }
 }
 
 pub fn Program.find(p: Program, name: str) -> Option<u64> {
@@ -1185,6 +1264,14 @@ pub fn Definition.uses(d: Definition) -> Vec<str> {
     for v in d.variants {
         used_rules(v.conditions, mut out)
     }
+    out
+}
+
+/// The matchers a block uses, also those after `calls`, `used-in` and `used-outside`.
+priv fn Variant.names(v: Variant) -> Vec<str> {
+    let out: Vec<str> = []
+    used_rules(v.conditions, mut out)
+    followed_rules(v.conditions, mut out)
     out
 }
 
