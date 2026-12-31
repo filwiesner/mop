@@ -655,6 +655,15 @@ pub fn SourceFile.declared_name(f: SourceFile, written: str) -> str {
     last
 }
 
+/// Every name that what's written as `written` can have where it's declared: its own, and those that imports gave another
+/// one.
+pub fn SourceFile.names_behind(f: SourceFile, written: str) -> Vec<str> {
+    let last = last_segment(written)
+    let out = [last_segment(i.path) for i in f.aliases if i.name == last]
+    out.push(last)
+    out
+}
+
 /// Whether the file imports `prefix` or anything below it.
 pub fn SourceFile.has_import(f: SourceFile, prefix: str) -> bool {
     if f.snippet {

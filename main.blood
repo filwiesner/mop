@@ -67,7 +67,7 @@ pub struct Args {
 }
 
 priv fn parse_args(raw: Vec<str>) -> Args fails { Stop } {
-    let flags: Vec<str> = ["--json", "--strict", "--all", "--project", "--changed"]
+    let flags: Vec<str> = ["--json", "--strict", "--all", "--project", "--changed", "--calls"]
     let valued: Vec<str> = ["--rules", "--by", "--reason", "--since", "--show"]
     let out = Args { words: [], options: Map.new() }
     let i: u64 = 0
@@ -358,8 +358,11 @@ priv fn update(a: Args) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, st
     0
 }
 
-priv fn facts(a: Args) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { Stop, std.sys.IoError } {
+priv fn facts(a: Args) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { Stop, std.sys.IoError, std.Malformed } {
     let place = a.locate(a.word(1, "a path")?)?
+    if a.has("--calls") {
+        return called_functions(place)?
+    }
     for full in source_paths(place) {
         let rel = std.path.relative(place.root, full)
         let .Some(lang) = Lang.from_path(full) else { continue }
@@ -381,6 +384,39 @@ priv fn facts(a: Args) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { Stop, s
             say("$rel\t$line:$column\tnot-fully-checked\n")?
         }
         say(f.describe())?
+    }
+    0
+}
+
+/// Prints which function each call is to, for comparing that with what the compilers say.
+priv fn called_functions(place: Place) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { Stop, std.sys.IoError, std.Malformed } {
+    let p = only_own_words()?
+    p.follow_all_calls()
+    let files: Vec<SourceFile> = []
+    for full in source_paths(place) {
+        if Lang.from_path(full) is .Some(lang) {
+            files.push(read_code(lang, std.path.relative(place.root, full), read_file(full)?, false))
+        }
+    }
+    p.learn(files)
+    for f in files {
+        let answers = Answers.new()
+        for c in 0..f.entities.len() {
+            if f.entities[c].kind() != CALL {
+                continue
+            }
+            let to = match p.resolve(f, c, mut answers) {
+                .To(target) => {
+                    let g = files[target.file()]
+                    let (line, column) = position(g.src, g.entities[target.entity()].at())
+                    "${g.path} $line:$column"
+                }
+                .Ambiguous => "ambiguous"
+                .Unknown => "unknown"
+            }
+            let (line, column) = position(f.src, f.entities[c].at())
+            say("${f.path}\t$line:$column\t${last_segment(f.entities[c].name)}\t$to\n")?
+        }
     }
     0
 }

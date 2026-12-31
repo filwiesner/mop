@@ -453,20 +453,22 @@ nothing. A wrong answer is a bug, and a missing one usually isn't. It goes by:
   `Editor.edit()` is a `static` function, or one in an `object` or companion.
 - **What it takes:** the number of arguments, their labels, defaults, `vararg` or `...`, and lambdas at the end. Between
   texts, numbers and truth values, types count too, so `show("a")` isn't a call to `show(count: Int)`.
-- **What can be seen:** `private`, and in Kotlin packages and imports. A variable, parameter or local function that's
-  closer goes first. A Kotlin local function counts from where it's declared, and a Swift one in all of its block. What's in a
+- **What can be seen:** `private`, and in Kotlin packages and imports, also with `as`. Members go before what's
+  imported. A variable, parameter or local function that's closer goes first. A Kotlin local function counts from where it's
+  declared, and a Swift one in all of its block. What's in a
   `private extension` is private too.
 
 **When it isn't clear, `Call calls Helper` isn't true for any function.** `mop` doesn't pick the most likely one. That happens when:
 
-- two functions fit, such as overloads that only differ in types like `Stop` and `Route`, a protocol's function and its default
-  in an extension, `expect` and `actual`, or the same function in two targets
+- two functions fit, such as overloads that only differ in types like `Stop` and `Route`, also when one of them is inherited, a
+  protocol's function and its default in an extension, `expect` and `actual`, or the same function in two targets
 - the type of what it's called on isn't known, as in `repository.stops().show()`, or several types have its name
 - it's in a Kotlin lambda that may have another `this`, as in `with(model) { edit() }` or `val block: Editor.() -> Unit = { edit() }`.
   `mop` knows the lambdas of the project's own functions, of common library functions such as `forEach`, `launch` and `Column`, and
   those for `onClick` and other parameters that start with `on`. In any other, only local functions are clear
 - Kotlin code before it checks the type of what it's called on, as in `if (a is Row) a.edit()`
 - it's in an anonymous object, and something else in the project has a function with that name
+- the type is written with a `typealias`, or both the type and its optional have the function, as with `fun Row?.edit()`
 - it's `super.edit()`, or the parser lost track in the file
 
 So `not` is also true for calls that aren't clear. When a rule reports something because a function *doesn't* do something, name

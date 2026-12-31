@@ -3,11 +3,18 @@ namespace mop
 // Which conditions can be about functions in other files, and the order to try them in. All of it is worked out once,
 // before anything is checked.
 
+/// Each way in which a matcher is used for what can be in another file makes a copy, and copies can make more, which
+/// multiplies.
+const MOST_WAYS: u64 = 2000
+
 /// Definitions while that's worked out. Matchers come after the ones they use, so each is looked at once.
 priv struct Order {
     all: Vec<Definition>
     /// By name. Copies are added to it.
     numbers: Map<str, u64>
+    copies: u64
+    /// The name of the definition whose conditions are being arranged.
+    now: str
     /// The conditions of each variant as they were written, for more copies.
     written: Vec<Vec<Vec<Condition>>>
     /// For each parameter, whether it's never a function.
@@ -89,7 +96,7 @@ priv fn follow_functions(mut all: Vec<Definition>) -> Following fails { BadDefin
         return Following {}
     }
     let out = Following {}
-    let l = Order { all: std.mem.take(mut all), numbers, written: [], never_functions: [], away: [] }
+    let l = Order { all: std.mem.take(mut all), numbers, copies: 0, now: "", written: [], never_functions: [], away: [] }
     // Most rules call nothing like that, so only the matchers of those that do matter here.
     let is_asked_about = [d.variants.any({ v => any_test(v.conditions, .Invokes) }) for d in l.all]
     for i in 0..order.len() {
@@ -133,7 +140,8 @@ priv fn follow_functions(mut all: Vec<Definition>) -> Following fails { BadDefin
         for k in 0..l.all.len() {
             for v in 0..l.all[k].variants.len() {
                 let conditions = l.written[k][v].clone()
-                l.all[k].variants[v].conditions = l.arranged(conditions, [], [])
+                l.now = l.all[k].name.clone()
+                l.all[k].variants[v].conditions = l.arranged(conditions, [], [])?
             }
         }
     }
@@ -212,7 +220,14 @@ priv fn Order.with_functions(l: Order, conditions: Vec<Condition>, others: Vec<u
             }
             .Use { .. } => c.clone()
             .Not(inner) => .Not(l.with_functions(inner, known))
-            .Any(inner) => .Any(l.with_functions(inner, known))
+            .Any(inner) => {
+                // What one alternative says about a variable isn't so in the others.
+                let each: Vec<Condition> = []
+                for i in inner {
+                    each.append_move(l.with_functions([i.clone()], known))
+                }
+                .Any(each)
+            }
             .All(inner) => .All(l.with_functions(inner, known))
             .AtLeast { count, variable, inside, line } => .AtLeast { count, variable, inside: l.with_functions(inside, known), line }
         })
@@ -306,7 +321,7 @@ priv fn Order.sides(l: Order, conditions: Vec<Condition>, known: Vec<u64>, away:
 /// The same conditions in an order that goes from what's found already and from calls to their functions, and from there to
 /// what that's connected to. What's named on its own is only looked for in the file that's being checked, so `Helper is
 /// function` has to come later. All of them have to be true, so the order doesn't change anything else.
-priv fn Order.arranged(mut l: Order, conditions: Vec<Condition>, known: Vec<u64>, away: Vec<u64>) -> Vec<Condition> {
+priv fn Order.arranged(mut l: Order, conditions: Vec<Condition>, known: Vec<u64>, away: Vec<u64>) -> Vec<Condition> fails { BadDefinition } {
     let (start, later) = l.sides(conditions, known, away)
     let order: Vec<Condition> = []
     if later.is_empty() {
@@ -335,7 +350,7 @@ priv fn Order.arranged(mut l: Order, conditions: Vec<Condition>, known: Vec<u64>
     let found = known.clone()
     let out: Vec<Condition> = []
     for c in order {
-        out.push(if c is .Test(a) && a.verb == .CallsDeclared { .Test(a.only_named(order)) } else { l.arranged_inside(c, found, all_away) })
+        out.push(if c is .Test(a) && a.verb == .CallsDeclared { .Test(a.only_named(order)) } else { l.arranged_inside(c, found, all_away)? })
         if c.can_find() {
             found.append_move(c.variables())
         }
@@ -368,23 +383,23 @@ priv fn Order.is_next(l: Order, c: Condition, left: Vec<Condition>, found: Vec<u
     (if callers.is_empty() { about } else { callers }).any({ v => found.contains(v) })
 }
 
-priv fn Order.arranged_inside(mut l: Order, c: Condition, known: Vec<u64>, away: Vec<u64>) -> Condition {
+priv fn Order.arranged_inside(mut l: Order, c: Condition, known: Vec<u64>, away: Vec<u64>) -> Condition fails { BadDefinition } {
     match c {
         .Test(_) => c.clone()
-        .Not(inner) => .Not(l.arranged(inner, known, away))
-        .All(inner) => .All(l.arranged(inner, known, away))
+        .Not(inner) => .Not(l.arranged(inner, known, away)?)
+        .All(inner) => .All(l.arranged(inner, known, away)?)
         .Any(inner) => {
             let out: Vec<Condition> = []
             for i in inner {
-                out.append_move(l.arranged([i.clone()], known, away))
+                out.append_move(l.arranged([i.clone()], known, away)?)
             }
             .Any(out)
         }
-        .AtLeast { count, variable, inside, line } => .AtLeast { count, variable, inside: l.arranged(inside, known, away), line }
+        .AtLeast { count, variable, inside, line } => .AtLeast { count, variable, inside: l.arranged(inside, known, away)?, line }
         .Use { matcher, args, texts, gives_text, line } => {
             let has = [i for i in 0..args.len() if known.contains(args[i])]
             let far = [i for i in has if away.contains(args[i])]
-            let name = if far.is_empty() { matcher.clone() } else { l.copy_for(matcher, has, far) }
+            let name = if far.is_empty() { matcher.clone() } else { l.copy_for(matcher, has, far, line)? }
             .Use { matcher: name, args: args.clone(), texts: texts.clone(), gives_text: gives_text.clone(), line }
         }
     }
@@ -392,7 +407,7 @@ priv fn Order.arranged_inside(mut l: Order, c: Condition, known: Vec<u64>, away:
 
 /// A copy of a matcher for when its parameters in `has` have a value already, and those in `far` can be in another file. It
 /// goes on from there, so that what else it names is looked for in that file.
-priv fn Order.copy_for(mut l: Order, matcher: str, has: Vec<u64>, far: Vec<u64>) -> str {
+priv fn Order.copy_for(mut l: Order, matcher: str, has: Vec<u64>, far: Vec<u64>, line: u64) -> str fails { BadDefinition } {
     let .Some(k) = l.numbers.lookup(matcher) else { return matcher.clone() }
     let name = matcher.clone()
     for i in has {
@@ -401,15 +416,21 @@ priv fn Order.copy_for(mut l: Order, matcher: str, has: Vec<u64>, far: Vec<u64>)
     if l.numbers.contains(name) {
         return name
     }
+    if l.copies >= MOST_WAYS {
+        fail BadDefinition { name: l.now.clone(), problem: Problem { line, why: "matchers that go through calls are used in too many different ways; give them fewer variables, or use fewer of them in each other" } }
+    }
+    l.copies += 1
     // Its own uses can add more copies, but matchers can't go around in a circle.
+    let user = std.mem.replace(mut l.now, matcher.clone())
     let copy = l.all[k].clone()
     copy.name = name.clone()
     copy.is_copy = true
     copy.examples = []
     for v in 0..copy.variants.len() {
         let conditions = l.written[k][v].clone()
-        copy.variants[v].conditions = l.arranged(conditions, has, far)
+        copy.variants[v].conditions = l.arranged(conditions, has, far)?
     }
+    l.now = user
     l.numbers.insert(name.clone(), l.all.len())
     l.written.push([])
     l.away.push(l.away[k].clone())

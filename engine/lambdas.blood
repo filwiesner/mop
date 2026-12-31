@@ -90,7 +90,7 @@ pub fn Search.is_given_plainly(s: Search, at: u64, label: str) -> bool {
         // On nothing, it's on `this`.
         return !f.has_part(at, RECEIVER)
     }
-    if s.p.calls.scopes.contains(key) || is_listed(CHANGES_THIS, name) {
+    if f.names_behind(f.entities[at].name).any({ n => s.p.calls.scopes.contains("kotlin $n") }) || is_listed(CHANGES_THIS, name) {
         return false
     }
     if is_listed(KEEPS_THIS, name) || s.can_be_to_project(at, key) {

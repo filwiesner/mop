@@ -435,3 +435,100 @@ test "matchers that use others twice don't take twice as long each time" {
     let p = Program.link(parse_definitions(text)?)?
     assert p.asks_for_calls && p.definitions.len() < 400
 }
+
+test "an import alias comes after members, and only stands for what's imported" {
+    let save = "package b\nfun save() = 2\nfun Model.store() = 3\nclass Model"
+    let model = "class Model {\n  fun edit() = 1\n  fun runIt() { edit(); this.edit() }\n}\nfun use(model: Model) { model.edit() }\nfun other() { edit() }"
+    let aliased = "import b.save as edit\n$model"
+    assert targets(.Kotlin, "edit", [aliased.clone(), save.clone()])? == "a3 a3 a3 b2"
+    // Naming the function finds the same.
+    let files: Vec<SourceFile> = [read_code(.Kotlin, "a.kt", aliased, false), read_code(.Kotlin, "b.kt", save.clone(), false)]
+    assert found_among("Found calls Target", "", files)? == "a:edit a:edit a:edit a:edit"
+    assert found_among("Found calls Target\nTarget named \"edit\"", "", files)? == "a:edit a:edit a:edit"
+    assert found_among("Found calls Target\nTarget named \"save\"", "", files)? == "a:edit"
+    assert found_among("Target is function\nTarget named \"edit\"\nCaller is function\nCaller uses Target\nCaller contains call Found\nFound calls Target", "", files)? == "a:edit a:edit a:edit"
+    // Extensions can have one too, and local functions go first.
+    assert targets(.Kotlin, "edit", ["import b.store as edit\nimport b.Model\nfun go(m: Model) { m.edit() }", save.clone()])? == "b3"
+    assert targets(.Kotlin, "edit", ["import b.save as edit\nfun go() { fun edit() = 4; edit() }", save.clone()])? == "a2"
+    // Several imports can give one name.
+    assert targets(.Kotlin, "edit", ["import b.save as edit\nimport c.store as edit\nfun go() { edit(); edit(1) }", save.clone(), "package c\nfun store(a: Int) {}"])? == "b2 c2"
+    assert targets(.Kotlin, "edit", ["import b.save as edit\nimport library.store as edit\nfun go() { edit() }", save.clone()])? == "-"
+    // A property that holds a function is a member as well.
+    assert targets(.Kotlin, "edit", ["import b.save as edit\nclass A : Base() { fun go() { edit() } }", save, "open class Base { val edit = { 1 } }"])? == "-"
+}
+
+test "what a type extends can have the overload that fits best" {
+    let swift = "class Base {\n  func show(_ x: String) {}\n}\n"
+    let kotlin = "open class Base {\n  open fun show(x: String) {}\n}\n"
+    for (mine, call, line) in [("func show(_ x: Any) {}", "show(\"hello\")", "-"), ("func show(_ x: Any) {}", "show(1)", "a5"), ("override func show(_ x: String) {}", "show(\"hello\")", "a5"), ("func show(_ x: Int) {}", "show(\"hello\")", "a2"), ("func show(at x: String) {}", "show(\"hello\")", "a2"), ("func show(_ x: String) -> Int { 1 }", "show(\"hello\")", "-")] {
+        for on in ["", "self."] {
+            assert targets(.Swift, "show", ["${swift}class Panel: Base {\n  $mine\n  func draw() { $on$call }\n}"])? == line
+        }
+    }
+    for (mine, call, line) in [("fun show(x: Any) {}", "show(\"hello\")", "-"), ("fun show(x: Any) {}", "show(1)", "a5"), ("override fun show(x: String) {}", "show(\"hello\")", "a5"), ("fun show(x: Int) {}", "show(\"hello\")", "a2")] {
+        for on in ["", "this."] {
+            assert targets(.Kotlin, "show", ["${kotlin}class Panel : Base() {\n  $mine\n  fun draw() { $on$call }\n}"])? == line
+        }
+    }
+    // A protocol's function is the one of the type, however that writes its types. One it adds itself is another.
+    let asks = "protocol Showing {\n  func show(_ x: Panel.Stop)\n}\n"
+    let panel = "class Panel: Showing {\n  struct Stop {}\n  func show(_ x: Stop) {}\n  func draw(s: Stop) { show(s) }\n}"
+    assert targets(.Swift, "show", ["$asks$panel"])? == "a6"
+    assert targets(.Swift, "show", ["$asks$panel\nextension Showing { func show(_ x: Any) {} }"])? == "-"
+    for (more, line) in [("<T: A>(_ x: T)", "a5"), ("<T: B>(_ x: T)", "-"), ("<T>(_ x: T) where T: A", "-")] {
+        assert targets(.Swift, "show", ["class Base {\n  func show<T: A>(_ x: T) {}\n}\nclass Panel: Base {\n  func show$more {}\n  func draw() { show(y) }\n}"])? == line
+    }
+    // Overriding can change how the types are written.
+    assert targets(.Kotlin, "show", ["open class Base<T> {\n  open fun show(x: T) {}\n}\nclass Panel : Base<Stop>() {\n  override fun show(x: Stop) {}\n  fun draw(s: Stop) { show(s) }\n}"])? == "a5"
+}
+
+test "each alternative of `any` says for itself what's a function" {
+    let files: Vec<SourceFile> = [read_code(.Swift, "a.swift", "func go() { edit(1); print(2) }", false), read_code(.Swift, "b.swift", "func edit(_ a: Int) {}", false)]
+    let both = "Found is call\nany {\nFound calls Target\nFound has argument Target\n}"
+    assert found_among(both, "", files)? == "a:edit a:print"
+    assert found_among("Found is call\nany {\nFound calls Target\nTarget contains call Found\n}\nTarget is function\nTarget named \"edit\"", "", files)? == "a:edit"
+    assert found_among("Found is call\nany {\nFound has argument Target\nFound calls Target\n}\nTarget named \"edit\"", "", files)? == "a:edit"
+    // What all of them say does count.
+    let block: Vec<SourceFile> = [read_code(.Swift, "a.swift", "func go(block: () -> Void) { block(); edit() }\nfunc edit() {}", false)]
+    assert found_among("Found is call\nany {\nall {\nFound calls Target\nTarget is parameter\n}\nall {\nTarget is parameter\nTarget named \"block\"\nFound calls Target\n}\n}", "", block)? == "a:block"
+}
+
+test "matchers can only be copied so often for what's in other files" {
+    // Each uses the one before it twice, with what it was given in another order. Four are functions that calls lead to, four
+    // are in the file that's being checked, and the others aren't known.
+    let names = ["V$i" for i in 0..14]
+    let given = std.text.join(names, ", ")
+    let turned = std.text.join([names[(i + 1) % 14].clone() for i in 0..14], ", ")
+    let swapped = std.text.join([names[if i < 2 { 1 - i } else { i }].clone() for i in 0..14], ", ")
+    let sizes: Vec<(u64, str)> = [(5, ""), (30, "t.m: matchers that go through calls are used in too many different ways; give them fewer variables, or use fewer of them in each other")]
+    for (most, wanted) in sizes {
+        let text = "matcher t.m0($given) {\nreason \"r\"\nwhen { V0 is function }\n}\n"
+        for i in 1..most {
+            text.push("matcher t.m$i($given) {\nreason \"r\"\nwhen {\nnot { t.m${i - 1}($turned) }\nnot { t.m${i - 1}($swapped) }\n}\n}\n")
+        }
+        text.push("matcher t.top(V0) {\nreason \"r\"\nwhen {\n")
+        for i in 1..5 {
+            text.push("V0 contains call V${i + 4}\nV${i + 4} calls V$i\n")
+        }
+        text.push("not { t.m${most - 1}($given) }\n}\n}\n")
+        let why = try { let _ = Program.link(parse_definitions(text)?)?; "" } catch {
+            BadDefinition { problem, name } => "${name[..3]}: ${problem.why}"
+            Problem { why, .. } => why
+        }
+        assert why == wanted
+    }
+}
+
+test "what's found by comparing with the compilers stays right" {
+    // An extension goes before what's in a companion.
+    assert targets(.Kotlin, "edit", ["class A {\n  fun go() { edit() }\n  companion object {\n    fun edit() = 1\n  }\n}\nfun A.edit() = 2"])? == "a7"
+    // `null` has functions too.
+    assert targets(.Kotlin, "edit", ["class A {\n  fun edit() = 1\n}\nfun A?.edit() = 2\nfun go(a: A?) { a.edit(); a?.edit() }"])? == "- a2"
+    assert targets(.Swift, "edit", ["struct A {\n  func edit() {}\n}\nextension Optional {\n  func edit() {}\n}\nfunc go(a: A?) { a.edit(); a?.edit() }"])? == "- a2"
+    // A type can have another name.
+    assert targets(.Swift, "edit", ["struct A {\n  func edit() {}\n}\ntypealias B = A\nextension B { func go() { edit() } }\nfunc edit() {}\nfunc go(b: B) { b.edit() }"])? == "- -"
+    // Only a class sees what's private in it.
+    for (lang, code) in [(Lang.Kotlin, "open class A {\n  private fun edit() = 1\n  fun go() { edit() }\n}\nclass B : A() { fun go2() { edit() } }\nfun edit() = 2"), (.Swift, "class A {\n  private func edit() {}\n  func go() { edit() }\n}\nclass B: A { func go2() { edit() } }\nfunc edit() {}")] {
+        assert targets(lang, "edit", [code.clone()])? == "a2 a6"
+    }
+}

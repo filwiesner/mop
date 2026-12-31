@@ -17,14 +17,22 @@ A parser turns tokens straight into the things rules can see, without a syntax t
 has those, and `languages/nesting.blood` puts operators in the right order. To add a language, add it to `Lang` and write
 one like `languages/swift/`.
 
-After changing a parser, build `mop` and compare it with the language's own on a few codebases. Both scripts list every
+After changing a parser, build `mop` and compare it with the language's own on a few codebases. These scripts list every
 difference between the two:
 
 - `languages/kotlin/compare/run.sh PATH` needs Java 17, and downloads the Kotlin compiler the first time.
 - `languages/swift/compare/run.sh PATH` needs a Mac with Xcode, which has Swift's parser.
 
-Some differences are fine, because the compilers' side also has to choose what to call things. When mop's reading is the
-right one, fix the script.
+After changing how `Call calls Helper` finds a function, compare that with the compilers too:
+
+- `languages/kotlin/compare/calls.sh` and `languages/swift/compare/calls.sh` need the same as the scripts above. They compile
+  the small projects in `calls/` next to them, and look at every call. They fail when `mop` says that a call is to another
+  function than the compiler does. Calls that `mop` leaves unresolved are listed, but they're fine.
+- To add a case, change one of those folders or add another one. Each is compiled on its own, so it has to compile.
+- `mop facts PATH --calls` prints which function each call is to, for a closer look.
+
+Some differences between the parsers are fine, because the compilers' side also has to choose what to call things. When mop's
+reading is the right one, fix the script.
 
 ## Building
 

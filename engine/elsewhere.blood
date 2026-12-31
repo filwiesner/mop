@@ -29,6 +29,12 @@ pub fn Program.run_only(mut p: Program, rules: Vec<u64>) {
     p.called_in = langs
 }
 
+/// Works out calls to functions without a rule that asks.
+pub fn Program.follow_all_calls(mut p: Program) {
+    p.asks_for_calls = true
+    p.called_in = [.Kotlin, .Swift]
+}
+
 /// Keeps a file, because rules need others to check it or because a call in one of those leads to it.
 pub fn Program.hold(mut p: Program, move f: SourceFile) {
     if p.numbers.lookup(f.path) is .Some(n) && !p.held.contains(n) {
@@ -121,7 +127,7 @@ pub fn Program.could_be_named(p: Program, a: Atom, f: SourceFile, c: u64) -> boo
     }
     let called = f.entities[c].name.clone()
     // `block.invoke()` is to `block`.
-    called.ends_with(".invoke") || p.text_matches(a, f.declared_name(called))
+    called.ends_with(".invoke") || f.names_behind(called).any({ n => p.text_matches(a, n) })
 }
 
 /// The function or variable that a call is to, when the call can be in another file.
@@ -206,7 +212,7 @@ priv fn Program.uses_from(p: Program, f: SourceFile, from: u64, to: u64, other: 
     let declared = other.entities[d.entity()]
     if declared.kind() == FUNCTION {
         for i in from..to {
-            if f.entities[i].kind() == CALL && f.declared_name(f.entities[i].name) == declared.name && p.resolved_in(f, i, mut answers) == .To(d) {
+            if f.entities[i].kind() == CALL && f.names_behind(f.entities[i].name).contains(declared.name) && p.resolved_in(f, i, mut answers) == .To(d) {
                 return true
             }
         }
@@ -247,7 +253,7 @@ priv fn Program.uses_from(p: Program, f: SourceFile, from: u64, to: u64, other: 
 }
 
 /// Whether type `t` is type `wanted`, or extends it.
-priv fn Calls.is_or_extends(k: Calls, t: u64, wanted: u64) -> bool {
+pub fn Calls.is_or_extends(k: Calls, t: u64, wanted: u64) -> bool {
     let all: Vec<u64> = [t]
     let i: u64 = 0
     while i < all.len() && i < MOST_PARENTS {
