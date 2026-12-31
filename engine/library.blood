@@ -631,9 +631,7 @@ priv fn read_copy(file: str, url: str) -> Option<Library> needs { std.sys.Fs } {
         let text = std.sys.Fs.read_text(file)?
         let first = text[..text.find("\n")?].clone()
         let definitions = definitions_in(text, url)?
-        .Some(Library { program: link(move definitions)?, url: url.clone(), commit: std.text.strip_prefix(first, "# ") ?? "" })
-    } catch {
-        _ => .None
+        Library { program: link(move definitions)?, url: url.clone(), commit: std.text.strip_prefix(first, "# ") ?? "" }
     }
 }
 
