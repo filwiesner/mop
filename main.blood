@@ -733,41 +733,65 @@ priv struct Tried<T> {
     targets: Map<u64, Resolution>
 }
 
-priv fn tried_with<T>(move result: T, move answers: Answers) -> Tried<T> {
+priv fn tried<T>(move result: T, move answers: Answers) -> Tried<T> {
     // What the calls are to is only for another try, and it's a lot for every file of a project.
     let targets = if answers.wanted.is_empty() { Map.new() } else { answers.targets }
     Tried { result, wanted: answers.wanted, targets }
 }
 
-/// Takes the results for the files in `left`, and says which ones have to be worked out again. Calls can lead to files that
-/// weren't kept, because most of a project isn't needed. Those are read once something asks about them.
-priv fn settle<T: std.Portable>(mut p: Program, root: str, left: Vec<u64>, move tried: Vec<Tried<T>>, mut out: Vec<Option<T>>) -> Vec<u64> needs { std.sys.Fs, std.tasks.Tasks } {
+/// Something that's worked out for several files, and the places of the ones it isn't known for yet.
+priv struct Results<T> {
+    all: Vec<Option<T>>
+    left: Vec<u64>
+}
+
+priv fn Results.new<T>(count: u64) -> Results<T> {
+    Results { all: [.None for _ in 0..count], left: [i for i in 0..count] }
+}
+
+/// Takes what came of each file in `left`. Calls can lead to files that `p` doesn't hold, because most of a project isn't
+/// needed. Those are read once something asks about them, and what asked stays in `left`.
+priv fn Results.take_in<T>(mut r: Results<T>, move round: Vec<Tried<T>>, mut p: Program, root: str) needs { std.sys.Fs, std.tasks.Tasks } {
     let wanted: Vec<u64> = []
     let again: Vec<u64> = []
     let at: u64 = 0
-    for one in move tried {
+    for one in move round {
         if one.wanted.is_empty() {
-            out[left[at]] = .Some(one.result)
+            r.all[r.left[at]] = .Some(one.result)
         } else {
             wanted.append_move(one.wanted)
-            again.push(left[at])
+            again.push(r.left[at])
             p.remember(one.targets)
         }
         at += 1
     }
+    r.left = again
     let paths = p.missing(wanted)
-    let read = std.tasks.for_n_bounded(paths.len(), FILES_AT_ONCE, { i => read_again(root, paths[i]) })
-    for r in move read {
-        if r is .Some(f) {
+    for read in move std.tasks.for_n_bounded(paths.len(), FILES_AT_ONCE, { i => read_again(root, paths[i]) }) {
+        if read is .Some(f) {
             p.hold(f)
         }
     }
-    again
 }
 
 priv fn read_again(root: str, path: str) -> Option<SourceFile> needs { std.sys.Fs } {
     let .Some(lang) = Lang.from_path(path) else { return .None }
     try { .Some(read_code(lang, path, read_file(std.path.join(root, path))?, false)) } catch { _ => .None }
+}
+
+/// The files to read for a place, and which of them were asked about. Calls can lead to others, which aren't reported on.
+priv fn paths_to_read(p: Program, place: Place) -> (Vec<str>, Set<str>) needs { std.sys.Fs } {
+    let wanted = source_paths(place)
+    let asked: Set<str> = Set.new()
+    for w in wanted {
+        let _ = asked.insert(w.clone())
+    }
+    if !p.needs_project() || place.path == place.root {
+        return (wanted, asked)
+    }
+    // Someone can ask about a file that Git ignores, for example.
+    let paths = source_paths(Place { root: place.root.clone(), path: place.root.clone(), more: wanted })
+    (paths, asked)
 }
 
 /// Everything that the rules find. With `is_saved`, it's for `.mop/ignore`, which needs anchors.
@@ -795,41 +819,29 @@ priv fn scan(move p: Program, place: Place, is_saved: bool) -> Scan needs { std.
             let _ = anchored.insert(r)
         }
     }
-    let wanted = source_paths(place)
-    // Calls can lead to files that weren't asked about. Those aren't reported on.
-    let is_followed = p.needs_project() && place.path != place.root
-    let paths = if is_followed { source_paths(Place { root: place.root.clone(), path: place.root.clone() }) } else { wanted.clone() }
-    let asked: Set<str> = Set.new()
-    for w in wanted {
-        let _ = asked.insert(w.clone())
-    }
-    if is_followed {
-        // Someone can ask about a file that Git ignores, for example.
-        let known: Set<str> = Set.new()
-        for f in paths {
-            let _ = known.insert(f.clone())
-        }
-        for w in wanted {
-            if !known.contains(w) {
-                paths.push(w.clone())
-            }
-        }
-    }
+    let (paths, asked) = paths_to_read(p, place)
     // Those that can find something in the files that were asked about while they check another one.
     let from_afar = [r for r in running if p.reports_elsewhere(r)]
     // Which rules run on each file that's read.
     let rules = [if !asked.contains(f) { from_afar.clone() } else if Lang.from_path(f) == .Some(.Kotlin) { kotlin.rules.clone() } else { swift.rules.clone() } for f in paths]
     let all = std.tasks.for_n_bounded(paths.len(), FILES_AT_ONCE, { i => read_source(p, place.root, paths[i], rules[i], anchored) })
     let read: Set<str> = Set.new()
+    // By the places of the files in `paths`.
     let found: Vec<Vec<Hit>> = []
     let glances: Vec<Glance> = Vec.with_capacity(paths.len())
     // The files that need others, and which ones they are.
     let files: Vec<SourceFile> = []
     let places: Vec<u64> = []
+    // The places of the files that something can be found in from others.
+    let reported: Map<str, u64> = Map.new()
     let skipped: Set<str> = Set.new()
     for r in move all {
-        if asked.contains(paths[found.len()]) {
+        let at = found.len()
+        if asked.contains(paths[at]) {
             out.files.push(r.path.clone())
+            if !from_afar.is_empty() {
+                reported.insert(r.path.clone(), at)
+            }
             if r.error_line > 0 {
                 out.partial.push(Partial { place: "${r.path}:${r.error_line}", why: r.error.clone() })
             } else {
@@ -849,7 +861,7 @@ priv fn scan(move p: Program, place: Place, is_saved: bool) -> Scan needs { std.
         }
         if r.file is .Some(f) {
             files.push(f)
-            places.push(found.len())
+            places.push(at)
         }
         if r.glance is .Some(one) {
             glances.push(one)
@@ -861,17 +873,15 @@ priv fn scan(move p: Program, place: Place, is_saved: bool) -> Scan needs { std.
         p.hold(f)
     }
     while p.next_to_find(mut learning) is .Some(matchers) {
-        let finds: Vec<Option<Vec<Option<Vec<Find>>>>> = [.None for _ in places]
-        let left = [i for i in 0..places.len()]
-        while !left.is_empty() {
-            let tried = std.tasks.for_n_bounded(left.len(), FILES_AT_ONCE, { i =>
+        let finds = Results.new<Vec<Option<Vec<Find>>>>(places.len())
+        while !finds.left.is_empty() {
+            let round = std.tasks.for_n_bounded(finds.left.len(), FILES_AT_ONCE, { i =>
                 let answers = Answers.new()
-                let result = p.finds_in(matchers, p.files[left[i]], mut answers)
-                tried_with(result, answers)
+                tried(p.finds_in(matchers, p.files[finds.left[i]], mut answers), answers)
             })
-            left = settle(mut p, place.root, left, move tried, mut finds)
+            finds.take_in(move round, mut p, place.root)
         }
-        p.take_in(mut learning, [f ?? [] for f in move finds])
+        p.take_in(mut learning, [f for one in move finds.all if one is .Some(f)])
     }
     for f in out.files {
         if p.gave_up_in.contains(f) && read.remove(f) {
@@ -883,59 +893,43 @@ priv fn scan(move p: Program, place: Place, is_saved: bool) -> Scan needs { std.
             let _ = skipped.insert(p.definitions[i].name.clone())
         }
     }
-    let place_of_path: Map<str, u64> = Map.new()
-    for i in 0..paths.len() {
-        // What's found in other files isn't reported.
-        if asked.contains(paths[i]) {
-            place_of_path.insert(std.path.relative(place.root, paths[i]), i)
-        }
-    }
-    let others: Vec<Option<(Vec<Hit>, bool)>> = [.None for _ in places]
-    let left = [i for i in 0..places.len()]
-    while !left.is_empty() {
-        let tried = std.tasks.for_n_bounded(left.len(), FILES_AT_ONCE, { i =>
+    let others = Results.new<(Vec<Hit>, bool)>(places.len())
+    while !others.left.is_empty() {
+        let round = std.tasks.for_n_bounded(others.left.len(), FILES_AT_ONCE, { i =>
+            let k = others.left[i]
             let answers = Answers.new()
-            let hits = hits_in(p, [r for r in rules[places[left[i]]] if p.takes_others(r) && p.can_tell(r)], anchored, p.files[left[i]], mut answers)
-            tried_with((hits, answers.is_partial), answers)
+            let hits = hits_in(p, [r for r in rules[places[k]] if p.takes_others(r) && p.can_tell(r)], anchored, p.files[k], mut answers)
+            tried((hits, answers.is_partial), answers)
         })
-        left = settle(mut p, place.root, left, move tried, mut others)
+        others.take_in(move round, mut p, place.root)
     }
     // Calls from several files can lead to the same function.
     let seen: Set<(u64, u64, u64)> = Set.new()
     let at: u64 = 0
-    for one in move others {
+    for one in move others.all {
         let (hits, is_partial) = one ?? ([], false)
-        let path = p.files[at].path.clone()
+        let path: view str = p.files[at].path
         if is_partial && read.remove(path) {
             out.partial.push(Partial { place: "$path:1", why: TOO_MANY })
         }
-        for h in move hits {
-            // Only these rules run on files that weren't asked about, or can find the same from several.
-            let is_afar = p.reports_elsewhere(h.order)
-            let home = if !is_afar || h.path == path { places[at] } else { place_of_path.lookup(h.path) ?? NONE }
-            if !is_afar || (home != NONE && asked.contains(paths[home]) && seen.insert((h.order, home, h.entity))) {
-                found[home].push(move h)
+        if from_afar.is_empty() {
+            found[places[at]].append_move(hits)
+        } else {
+            for h in move hits {
+                if !from_afar.contains(h.order) {
+                    found[places[at]].push(move h)
+                } else if reported.lookup(h.path) is .Some(home) && seen.insert((h.order, home, h.entity)) {
+                    found[home].push(move h)
+                }
             }
         }
         at += 1
     }
-    for i in 0..found.len() {
-        if found[i].len() > 1 {
-            found[i].sort_by({ a, b => a.order.cmp(b.order) })
-        }
-    }
-    let used: Vec<bool> = [false for _ in ignores]
     for hits in move found {
-        for h in move hits {
-            for k in 0..ignores.len() {
-                if ignores[k].covers(h.rule, h.path, h.anchor) {
-                    h.ignored = true
-                    used[k] = true
-                }
-            }
-            out.hits.push(move h)
-        }
+        hits.sort_by({ a, b => a.order.cmp(b.order) })
+        out.hits.append_move(hits)
     }
+    let used = mark_ignored(mut out.hits, ignores)
     for k in 0..ignores.len() {
         // Only what was fully read can show that an entry isn't needed.
         let file = ignores[k].path.clone()
@@ -946,6 +940,20 @@ priv fn scan(move p: Program, place: Place, is_saved: bool) -> Scan needs { std.
         }
     }
     out
+}
+
+/// Marks what the ignores cover, and says which of them cover something.
+priv fn mark_ignored(mut hits: Vec<Hit>, ignores: Vec<Ignore>) -> Vec<bool> {
+    let used = [false for _ in ignores]
+    for h in mut hits {
+        for k in 0..ignores.len() {
+            if ignores[k].covers(h.rule, h.path, h.anchor) {
+                h.ignored = true
+                used[k] = true
+            }
+        }
+    }
+    used
 }
 
 /// Leaves out what `--changed` or `--since` does, and says how many files are left.
