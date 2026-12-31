@@ -96,8 +96,14 @@ priv fn definition(message: str, verb: str) -> str {
     "rule team.x {\nauthor \"a\"\nfiled 2026-12-24\nreason \"r\"\nwhen {\nFun $verb function\n}\ninfo at Fun \"$message\"\nkotlin {\nbad \"fun a() {}\"\n}\n}\n"
 }
 
+/// Commits `text` as the only file with rules in `repo`.
 priv fn commit(repo: str, text: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { Stop, std.sys.IoError } {
-    std.sys.write_text(std.path.join(repo, "a.mop"), text)?
+    std.sys.Fs.make_dir_all(std.path.join(repo, "mop-rules"))?
+    std.sys.write_text(std.path.join(std.path.join(repo, "mop-rules"), "a.mop"), text)?
+    commit_all(repo)?
+}
+
+priv fn commit_all(repo: str) needs { std.sys.Env, std.sys.Process } fails { Stop } {
     let _ = git(["-C", repo.clone(), "add", "."], 10, false)?
     let _ = git(["-C", repo.clone(), "-c", "user.name=a", "-c", "user.email=a@example.com", "-c", "commit.gpgsign=false", "commit", "-qm", "x"], 10, false)?
 }
@@ -127,12 +133,59 @@ test "rules come from Git, and ones that don't work are never used" {
         commit(repo, definition("three", "is-surely"))?
         let kept = fetch_rules(url, cache, 0)?
         assert kept.commit == second.commit
-        assert kept.problem.contains("a.mop:6: unknown verb")
+        assert kept.problem.contains("mop-rules/a.mop:6: unknown verb")
         assert !fetch_rules(url, cache, DAY_NS)?.problem.is_empty()
 
         commit(repo, definition("four", "is"))?
         let fixed = fetch_rules(url, cache, 0)?
         assert fixed.problem == "" && fixed.program.definitions[0].text.contains("four")
+    }
+}
+
+test "only the mop-rules folder of a repository is shared" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("mop")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let repo = std.path.join(portable(dir.path()), "repo")
+        let cache = std.path.join(dir.path(), "cache")
+        let url = if repo.starts_with("/") { "file://$repo" } else { "file:///$repo" }
+        let _ = git(["init", "-q", repo.clone()], 10, false)?
+        let _ = git(["-C", repo.clone(), "config", "uploadpack.allowFilter", "true"], 10, false)?
+        std.sys.Fs.make_dir_all(std.path.join(repo, "docs"))?
+        std.sys.write_text(std.path.join(std.path.join(repo, "docs"), "b.mop"), definition("other", "is").replace("team.x", "team.other"))?
+        commit(repo, definition("one", "is"))?
+        let head = newest_commit(url, portable(dir.path()), false)?
+        // An older mop has already downloaded every file at this commit.
+        let old = definition("one", "is")
+        old.push(definition("other", "is").replace("team.x", "team.other"))
+        for source in [url.clone(), "$url at $head"] {
+            let folder = std.path.join(cache, cache_name(source))
+            std.sys.Fs.make_dir_all(folder)?
+            std.sys.write_text(std.path.join(folder, "rules.mop"), "# $head\n$old")?
+            std.sys.write_text(looked_file(folder), "")?
+            let clean = fetch_rules(source, cache, NEVER)?
+            assert clean.commit == head && clean.program.authored().len() == 1
+        }
+        let first = fetch_rules(url, cache, DAY_NS)?
+        assert first.problem == "" && first.program.authored().len() == 1
+        assert first.program.authored()[0].name == "team.x"
+
+        // Without the folder, the last rules that worked stay.
+        std.sys.Fs.remove_tree(std.path.join(repo, "mop-rules"))?
+        commit_all(repo)?
+        let kept = fetch_rules(url, cache, 0)?
+        assert kept.commit == first.commit && kept.program.authored().len() == 1
+        assert kept.problem.contains("has no `mop-rules` folder")
+
+        let missing = newest_commit(url, portable(dir.path()), false)?
+        let why = try {
+            let _ = fetch_rules("$url at $missing", cache, DAY_NS)?
+            ""
+        } catch {
+            Stop { why, .. } => why
+            e => fail e
+        }
+        assert why.contains("Pin the rules to a newer commit")
     }
 }
 
@@ -151,7 +204,7 @@ test "rules that are never looked for only change when asked" {
 
         // Not even when another version of mop did the last look.
         commit(repo, definition("two", "is"))?
-        std.sys.Fs.remove_tree(looked_file(std.path.join(cache, cache_name(url))))?
+        std.sys.Fs.remove_tree(looked_file(repository_cache(cache, url)))?
         let same = fetch_rules(url, cache, NEVER)?
         assert same.commit == first.commit && same.problem == ""
         assert fetch_rules(url, cache, 0)?.program.definitions[0].text.contains("two")
@@ -242,6 +295,12 @@ test "shared rules that don't fit a project's own are left for later" {
         let own = definition("own", "is").replace("Fun is function", "team.fn(Fun)")
         std.sys.write_text(std.path.join(std.path.join(root, "own"), "own.mop"), own)?
         let sources: Vec<str> = [url.clone(), "own"]
+        // The same commit in the old per-project cache included an unrelated rule.
+        let old = std.path.join(std.path.join(cache, cache_name(url)), "used-by")
+        std.sys.Fs.make_dir_all(old)?
+        let head = newest_commit(url, portable(dir.path()), false)?
+        let extra = definition("other", "is").replace("team.x", "bench.extra")
+        std.sys.write_text(std.path.join(old, "${cache_name(root)}.mop"), "# $head\n$function$extra")?
         let (_, first) = load_sources(root, sources, cache, DAY_NS)?
         assert first[0].problem == ""
 

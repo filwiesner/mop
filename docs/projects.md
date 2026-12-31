@@ -5,7 +5,7 @@ What is only `info` never fails it. It exits 2 when it couldn't run.
 
 ## Choosing rules
 
-The rules in [`rules/`](../rules) are general ones for Kotlin, Compose, Swift and SwiftUI. A team can keep its own
+The rules in [`mop-rules/`](../mop-rules) are general ones for Kotlin, Compose, Swift and SwiftUI. A team can keep its own
 in another Git repository. Merging a pull request in either is the approval, and publishes the rule. Each
 project says which rules it uses in `.mop/config`:
 
@@ -14,8 +14,12 @@ rules https://github.com/filwiesner/mop.git
 rules git@github.com:team/rules.git
 ```
 
+A repository shares what's in its top-level `mop-rules` folder. `mop` ignores `.mop` files anywhere else in it, so those
+can be for tests or examples. It checks out only that folder. When the Git server supports partial clones,
+it also skips downloading the contents of files outside it.
+
 `check` fetches each repository's default branch with your own Git access, tests every rule against
-its examples, and keeps a copy in `~/.cache/mop` (or `$XDG_CACHE_HOME/mop`). It looks for newer rules
+its examples, and keeps a copy in `~/.cache/mop/mop-rules` (or `$XDG_CACHE_HOME/mop/mop-rules`). It looks for newer rules
 once a day; `mop update` looks right away. When the newest ones can't be fetched or don't
 work, it says so and keeps using the last ones that did. That includes shared rules that no longer fit the
 project's own, because both define the same name or a matcher the project uses is gone.
@@ -35,9 +39,10 @@ Agents do what rules say, so only use repositories where you trust everyone who 
 they arrive, pin a repository to a commit. That's a good idea for rules from outside your team:
 
 ```
-rules https://github.com/filwiesner/mop.git at fa2acda7449c26c3306e63cc2e4f7e3e96476cd0
+rules https://github.com/filwiesner/mop.git at <full-commit-hash>
 ```
 
+Replace `<full-commit-hash>` with a commit that has a `mop-rules` folder.
 The rules then only change when that line does. `mop update` says when there are newer ones and prints the new line.
 The commit has to be a whole one from the default branch, because tags and branches can move.
 [Security](../SECURITY.md#what-rules-can-do) has more about what rules can and can't do.

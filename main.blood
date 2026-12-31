@@ -45,6 +45,7 @@ const USAGE: str = """
       rules git@github.com:team/rules.git
       rules .mop/rules
 
+    A repository shares what's in its `mop-rules` folder.
     New rules in a repository arrive within a day, or as often as a line such as `update-hours 6` says.
     With `update-hours 0`, they only arrive with `mop update`.
     `rules ADDRESS at COMMIT` stays at one commit instead, and `mop update` says when there are newer ones.

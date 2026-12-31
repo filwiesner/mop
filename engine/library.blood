@@ -2,6 +2,8 @@ namespace mop
 
 /// Where a project says which rules it uses.
 pub const CONFIG_FILE: str = ".mop/config"
+/// Where a repository has the rules it shares. Other `.mop` files in it can be for tests or examples.
+const RULES_FOLDER: str = "mop-rules"
 
 const HOUR_NS: i64 = 3_600_000_000_000
 /// How old a look for newer rules can get before the next one, unless the config says.
@@ -414,8 +416,13 @@ pub fn put_together(root: str, sources: Vec<str>, fetched: Vec<Library>, at: str
     program
 }
 
+/// Older versions cached every rule in the repository, even for the same commit.
+priv fn repository_cache(cache: str, url: str) -> str {
+    std.path.join(std.path.join(cache, RULES_FOLDER), cache_name(url))
+}
+
 priv fn kept_file(url: str, root: str, cache: str) -> str {
-    std.path.join(std.path.join(std.path.join(cache, cache_name(url)), "used-by"), "${cache_name(root)}.mop")
+    std.path.join(std.path.join(repository_cache(cache, url), "used-by"), "${cache_name(root)}.mop")
 }
 
 /// Remembers these as the last ones that worked together with the project's own rules.
@@ -424,7 +431,7 @@ priv fn Library.keep_for(l: Library, root: str, cache: str) needs { std.sys.Fs }
     if read_copy(file, l.url) is .Some(k) && k.commit == l.commit {
         return
     }
-    std.sys.Fs.make_dir_all(std.path.join(std.path.join(cache, cache_name(l.url)), "used-by"))?
+    std.sys.Fs.make_dir_all(std.path.join(repository_cache(cache, l.url), "used-by"))?
     std.sys.Fs.write_atomic(file, std.bytes.of_str(copy_text(l.commit, l.program.authored())))?
 }
 
@@ -533,12 +540,12 @@ pub fn newest_commit(address: str, folder: str, interactive: bool) -> str needs 
     commit
 }
 
-/// The rules in a Git repository, through a tested copy in `cache`. Looks for newer ones when the
+/// The rules in a repository's `mop-rules` folder, through a tested copy in `cache`. Looks for newer ones when the
 /// last look was `max_age` nanoseconds ago, so always with 0, and only when there's no copy with `NEVER`.
 /// If those can't be fetched or don't work, the copy stays in use. Ones pinned to a commit never change,
 /// so they're only fetched once.
 pub fn fetch_rules(url: str, cache: str, max_age: i64) -> Library needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process } fails { Stop, std.sys.IoError, std.Malformed } {
-    let dir = std.path.join(cache, cache_name(url))
+    let dir = repository_cache(cache, url)
     let file = std.path.join(dir, "rules.mop")
     let copy = read_copy(file, url)
     let problem = ""
@@ -548,8 +555,8 @@ pub fn fetch_rules(url: str, cache: str, max_age: i64) -> Library needs { std.sy
             look_for_newer(url, dir, max_age)?
             copy = read_copy(file, url)
         }
-        // With `NEVER`, this version of mop may not have looked yet.
-        if max_age != NEVER || std.sys.Fs.exists(looked_file(dir))? {
+        // With `NEVER` or a pin, this version of mop may not have looked yet.
+        if std.sys.Fs.exists(looked_file(dir))? {
             problem = std.sys.Fs.read_text(looked_file(dir))?
         }
     } catch {
@@ -640,19 +647,31 @@ priv fn refresh(url: str, dir: str, interactive: bool) needs { std.sys.Fs, std.s
     if std.sys.Fs.exists(draft)? {
         std.sys.Fs.remove_tree(draft)?
     }
+    // Ask for file contents only on checkout. For a pin we need the default branch's history to verify it.
+    let clone: Vec<str> = ["-C", dir.clone(), "clone", "--quiet", "--no-checkout", "--filter=blob:none", "--single-branch", "--no-tags"]
     if pinned.is_empty() {
-        let _ = git(["-C", dir.clone(), "-c", "core.autocrlf=false", "clone", "--quiet", "--depth", "1", "--", address.clone(), draft.clone()], 120, interactive)?
-    } else {
-        let _ = git(["-C", dir.clone(), "clone", "--quiet", "--no-checkout", "--", address.clone(), draft.clone()], 120, interactive)?
+        clone.append_move(["--depth", "1"])
+    }
+    clone.append_move(["--", address.clone(), draft.clone()])
+    let _ = git(clone, 120, interactive)?
+    if !pinned.is_empty() {
         // GitHub also gives out commits from forks, which anyone can make.
         let is_on_branch: Option<str> = try git(["-C", draft.clone(), "merge-base", "--is-ancestor", commit.clone(), "HEAD"], 30, false)
         if is_on_branch is .None {
             fail Stop { why: "commit $commit isn't on the repository's default branch" }
         }
-        let _ = git(["-C", draft.clone(), "-c", "core.autocrlf=false", "checkout", "--quiet", "--detach", commit.clone()], 60, false)?
     }
+    let entry = git(["-C", draft.clone(), "ls-tree", "-d", commit.clone(), "--", RULES_FOLDER], 30, false)?
+    if !entry.starts_with("040000 tree ") {
+        let hint = if pinned.is_empty() { "" } else { ". Pin the rules to a newer commit that has one" }
+        fail Stop { why: "commit ${short(commit)} has no `$RULES_FOLDER` folder, and mop only looks for shared rules there$hint" }
+    }
+    // Cone mode would also include every file at the root. A sparse checkout fetches the files together.
+    let _ = git(["-C", draft.clone(), "sparse-checkout", "set", "--no-cone", "/$RULES_FOLDER/"], 30, false)?
+    let _ = git(["-C", draft.clone(), "-c", "core.autocrlf=false", "checkout", "--quiet", "--detach", commit.clone()], 120, interactive)?
+    let folder = std.path.join(draft, RULES_FOLDER)
     let p = try {
-        compile(draft, [])?
+        compile(folder, [])?
     } catch {
         Stop { why } => fail Stop { why: "commit ${short(commit)} doesn't work here: ${why.replace("$draft/", "")}" }
     }
