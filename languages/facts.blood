@@ -486,57 +486,80 @@ pub fn SourceFile.block_of(f: SourceFile, e: u64) -> u64 {
 
 /// Code as it's written: an argument's or default's value, or a name with what's before it.
 pub fn SourceFile.written(f: SourceFile, e: u64) -> str {
-    let one = f.entities[e]
-    if TEXT_MARKS.has(one.kind()) {
-        comment_text(f.src[one.from.to_u64()..one.to.to_u64()].clone())
-    } else if one.to > 0 {
-        f.src[one.from.to_u64()..one.to.to_u64()].trim()
+    let code = f.code_of(e)
+    if TEXT_MARKS.has(f.entities[e].kind()) { comment_text(code) } else { code.trim() }
+}
+
+/// What `written` is about, with the space around it and the `//` and `*` of comments.
+priv fn SourceFile.code_of(f: SourceFile, e: u64) -> view str {
+    let one: view Entity = f.entities[e]
+    if one.to > 0 {
+        f.src[one.from.to_u64()..one.to.to_u64()]
     } else if one.kind() == RESULT {
         // It's left out, as in `fun a() { }`.
         ""
     } else {
-        one.name.trim()
+        one.name
     }
 }
 
 /// How a message shows the code of `e`: what `written` compares, on one line. Without that it's all of its code, as for
 /// a lambda, or the name of a result that's left out.
 pub fn SourceFile.shown_code(f: SourceFile, e: u64) -> str {
-    let code = f.written(e)
-    if code.is_empty() {
-        let (from, to) = f.extent(e)
-        code = f.src[from..to].clone()
+    let shown = Preview {}
+    let code = f.code_of(e)
+    if TEXT_MARKS.has(f.entities[e].kind()) {
+        let end = comment_end(code)
+        let at: u64 = 0
+        while at < end && !shown.is_cut {
+            shown.add_line(next_comment_line(code[..end], mut at))
+        }
+    } else {
+        shown.add_line(code)
     }
-    let line = start_of_line(code)
-    if line.is_empty() { f.entities[e].name.clone() } else { line }
+    if shown.text.is_empty() {
+        let (from, to) = f.extent(e)
+        shown.add_line(f.src[from..to])
+    }
+    if shown.text.is_empty() { f.entities[e].name.clone() } else { shown.text }
 }
 
-/// Code on one line, up to `MOST_SHOWN` characters. It stops there, because the code can be a whole class.
-priv fn start_of_line(code: str) -> str {
-    let out = ""
-    let n: u64 = 0
-    let is_apart = false
-    for i in 0..code.len() {
+/// Code on one line, up to `MOST_SHOWN` characters. The code can be a whole class, so it's never copied as a whole.
+priv struct Preview {
+    text: str = ""
+    /// How many characters it has.
+    n: u64 = 0
+    is_cut: bool = false
+}
+
+/// Adds code after a space. Any other space in it becomes a single one too.
+priv fn Preview.add_line(mut p: Preview, code: str) {
+    let is_apart = p.n > 0
+    let i: u64 = 0
+    while i < code.len() {
         let b = code.byte(i)
         if b == ' ' || (b >= 9 && b <= 13) {
-            is_apart = n > 0
-        } else if code.is_char_boundary(i) {
-            n += if is_apart { 2 } else { 1 }
-            if n > MOST_SHOWN {
-                return "$out…"
-            }
-            if is_apart {
-                out.push(" ")
-                is_apart = false
-            }
-            let end = i + 1
-            while !code.is_char_boundary(end) {
-                end += 1
-            }
-            out.push(code[i..end])
+            is_apart = p.n > 0
+            i += 1
+            continue
         }
+        p.n += if is_apart { 2 } else { 1 }
+        if p.n > MOST_SHOWN {
+            p.text.push("…")
+            p.is_cut = true
+            return
+        }
+        if is_apart {
+            p.text.push(" ")
+            is_apart = false
+        }
+        let end = i + 1
+        while !code.is_char_boundary(end) {
+            end += 1
+        }
+        p.text.push(code[i..end])
+        i = end
     }
-    out
 }
 
 /// Where all of `e` starts and ends. A declaration or call starts at its name.

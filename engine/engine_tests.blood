@@ -821,6 +821,12 @@ test "messages show code up to 60 characters" {
     let long = std.text.join(["ž" for _ in 0..60], "")
     assert messages(.Kotlin, wait, "{Found}", "fun a() { delay($long + 1); delay(\"$long\") }")? == "$long…\n\"${long[..118]}…"
     assert messages(.Kotlin, wait, "{Found written}", "fun a() { delay(b = \"${long[..116]}\") }")? == "\"${long[..116]}\""
+    // What closes a comment doesn't count, and neither does the space around it.
+    assert messages(.Kotlin, "Found is comment", "{Found}", "/* $long\n **/\nval a = 1")? == long
+    assert messages(.Kotlin, "Found is comment", "{Found}", "// $long\n// b\nval a = 1")? == "$long…"
+    assert messages(.Kotlin, "Found is comment", "{Found}", "/*\n * b\t c\n *\n * d */\nval a = 1")? == "b c d"
+    // Space inside a text is shortened too.
+    assert messages(.Kotlin, wait, "{Found}", "fun a() { delay(\"b   c\") }")? == "\"b c\""
 }
 
 test "what only a message uses isn't forgotten" {

@@ -541,7 +541,10 @@ warning at Time "`{Call}({Time written})` doesn't say which unit it is"
 - What has no name, such as a comment, a condition or an argument without a label, always shows its code.
 - `written` is the same as in conditions. For a call or declaration that's only its name: `scope.launch` for
   `scope.launch { }`.
-- Code is put on one line, and cut after 60 characters.
+- Code is put on one line, and cut after 60 characters. Any space or line break in it becomes a single space, also inside
+  quotes: `"a   b"` is shown as `"a b"`.
+- Messages can end up in CI logs and in front of coding agents. A rule about passwords or keys in code shouldn't show
+  them: leave out `{Value written}`, and `{Value}` when it can be something without a name.
 - Other braces stay as they are, as in `= remember { ... }`. So does a name that the rule doesn't have, or one that
   isn't always found.
 

@@ -976,3 +976,36 @@ test "comments and documentation in Swift" {
     }
     assert std.text.join(branches, " ") == "i0 L0 m0 t1 u0 v1"
 }
+
+test "comments end before what closes them" {
+    let cases = [
+        ("", ""), ("//", ""), ("///", ""), ("/**/", ""), ("/***/", ""), ("/****/", ""), ("/* */", ""), ("/** */", ""),
+        ("/* a */", "a"), ("/** a **/", "a"), ("/**\n * a\n *\n * b\n */", "a\n\nb"), ("/*\n * a\n **/", "a"),
+        ("// a */\n//", "a"), ("//*/", ""), ("// a\r\n// b\r\n", "a\nb"), ("/* a * */", "a *"), ("* a\n * b", "* a\nb"),
+        ("/* ž */", "ž"), ("/*\n\n\n*/", "")
+    ]
+    for (code, text) in cases {
+        assert comment_text(code) == text
+    }
+}
+
+/// Fails when showing the code copies all of it, because what's shown is short enough to need no memory of its own.
+@budget(max_heap_allocs: 0)
+priv fn shown_without_copies(f: SourceFile, e: u64) -> str {
+    f.shown_code(e)
+}
+
+priv fn first(f: SourceFile, kind: str) -> u64 {
+    let (from, _) = f.places(term(kind))
+    f.at_place(from)
+}
+
+test "showing code doesn't copy all of it" {
+    let space = std.text.join(["  \n" for _ in 0..10_000], "")
+    let lambda = read_kotlin("a.kt", "val a = b {${space}c()$space}", false).finish()
+    assert shown_without_copies(lambda, first(lambda, "lambda")) == "{ c() }"
+    let argument = read_kotlin("a.kt", "val a = b(c +${space}d)", false).finish()
+    assert shown_without_copies(argument, first(argument, "argument")) == "c + d"
+    let comment = read_kotlin("a.kt", "/*${space}* a$space* b$space*/\nval a = 1", false).finish()
+    assert shown_without_copies(comment, first(comment, "comment")) == "a b"
+}
