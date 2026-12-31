@@ -219,6 +219,98 @@ test "shared rules that don't fit a project's own are left for later" {
     }
 }
 
+/// A rule and what uses it, in words that no mop knows.
+const FROM_THE_FUTURE: str = """
+    matcher team.new(Fun) {
+      reason "r"
+      needs mop "99.1"
+      when kotlin {
+        Fun glows => é'very'{
+          at 50% "}"
+        }
+      }
+    }
+
+    rule team.newest {
+      filed 2026-12-24
+      optional
+      needs mop "99.2"
+      whenever Fun ~ "unclosed
+      error at Fun "m"
+    }
+
+    matcher team.between(Fun) {
+      reason "r"
+      when {
+        not team.new(Fun)
+      }
+    }
+    """
+
+test "definitions that need a newer mop are skipped, with all that use them" {
+    let uses = definition("m", "is").replace("team.x", "team.uses").replace("Fun is function", "Fun is function\nteam.between(Fun)")
+    let follows = definition("m", "is").replace("team.x", "team.follows").replace("Fun is function", "Fun used-in team.new")
+    let all = parse_definitions("$FROM_THE_FUTURE$uses$follows${definition("m", "is")}")?
+    let p = link(all.clone())?
+    assert [d.name.clone() for d in p.authored()] == ["team.x"]
+    assert p.all_authored().len() == 6 && p.newer.len() == 5
+    for (name, version) in [("team.new", "99.1"), ("team.newest", "99.2"), ("team.between", "99.1"), ("team.uses", "99.1"), ("team.follows", "99.1")] {
+        assert (p.newer.lookup(name) ?? "") == version
+    }
+    assert all[1].is_optional && all[1].report is .Some(r) && r.severity == .Error
+    // A line about one of them isn't useless.
+    assert parse_config("rules a\nuse team.newest\nuse team.gone\n")?.useless(p) == ["team.gone"]
+    let why = try { let _ = search_program(p.all_authored(), "team.between(Fun)", "")?; "" } catch { Stop { why, .. } => why }
+    assert why.contains("needs mop 99.1 or newer")
+    assert (try search_program(p.all_authored(), "Fun is function", "")).is_ok()
+}
+
+test "a mop that's new enough reads all of a definition" {
+    for version in ["0.1", VERSION] {
+        let rule = definition("m", "is").replace("filed", "needs mop \"$version\"\nfiled")
+        assert link(parse_definitions(rule)?)?.newer.len() == 0
+        assert (try parse_definitions(rule.replace("when", "whenever"))).is_err()
+    }
+    let matcher = "matcher team.fn(Fun) {\nreason \"r\"\nneeds mop \"0.1\"\nwhen {\nFun is function\n}\n}\n"
+    assert (try parse_definitions(matcher)).is_ok()
+    // What isn't a version, or isn't about the whole definition, skips nothing.
+    for wrong in [matcher.replace("0.1", "new"), matcher.replace("mop \"0.1\"", "swift \"6\""), matcher.replace("needs mop \"0.1\"\n", "").replace("Fun is", "needs mop \"99\"\nFun is")] {
+        assert (try parse_definitions(wrong)).is_err()
+    }
+}
+
+test "a newer mop fetches the rules again that an older one left out" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("mop")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let repo = std.path.join(portable(dir.path()), "repo")
+        let cache = std.path.join(dir.path(), "cache")
+        let url = if repo.starts_with("/") { "file://$repo" } else { "file:///$repo" }
+        let _ = git(["init", "-q", repo.clone()], 10, false)?
+        let private_one = "private matcher odd(Fun) {\nneeds mop \"99\"\n}\n"
+        commit(repo, "$FROM_THE_FUTURE$private_one${definition("m", "is")}")?
+        let l = fetch_rules(url, cache, false)?
+        assert l.problem == "" && l.program.authored().len() == 1 && l.program.newer.len() == 4 && !l.has_untested()
+        assert l.program.newer.contains("odd in a.mop of $url")
+
+        // What an older mop would have left behind, for a rule that this one knows.
+        let rule = definition("m", "is").replace("team.x", "team.y").replace("filed", "needs mop \"$VERSION\"\nfiled")
+        commit(repo, "$rule${definition("m", "is")}")?
+        let head = newest_commit(url, portable(dir.path()), false)?
+        let old = parse_for("$rule${definition("m", "is")}", "0.0.1")?
+        for source in [url.clone(), "$url at $head"] {
+            let folder = std.path.join(cache, cache_name(source))
+            let file = std.path.join(folder, "rules.mop")
+            std.sys.Fs.make_dir_all(folder)?
+            std.sys.write_text(file, copy_text(head, old))?
+            let copy = read_copy(file, source)
+            assert copy is .Some(c) && c.commit == head && c.has_untested() && c.program.authored().len() == 1
+            let full = fetch_rules(source, cache, true)?
+            assert full.problem == "" && full.program.authored().len() == 2 && !full.has_untested()
+        }
+    }
+}
+
 test "versions are compared by their numbers" {
     assert is_at_least("2.4", "2.4") && is_at_least("2.10", "2.4") && is_at_least("2.4.1", "2.4") && is_at_least("3", "2.4")
     assert !is_at_least("2.3.21", "2.4") && !is_at_least("2", "2.4")

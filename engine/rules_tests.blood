@@ -3,7 +3,10 @@ namespace mop
 test "every shipped rule gets its own examples right" {
     provide { std.sys.Host } {
         let rules: u64 = 0
-        for d in compile("rules", [])?.definitions {
+        let p = compile("rules", [])?
+        // When this fails, `VERSION` still has to be raised to the one that comes with the words they use.
+        assert p.newer.len() == 0
+        for d in p.definitions {
             if d.report is .Some(_) {
                 rules += 1
             }

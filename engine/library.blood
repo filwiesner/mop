@@ -75,14 +75,16 @@ pub fn Config.severity(c: Config, d: Definition, own: Severity) -> Severity {
 
 /// The `use` lines that fit no rule, such as after one was renamed.
 pub fn Config.useless(c: Config, p: Program) -> Vec<str> {
-    [u.name.clone() for u in c.uses if !p.definitions.any({ d => d.report is .Some(_) && u.covers(d.name) })]
+    let all = p.all_authored()
+    [u.name.clone() for u in c.uses if !all.any({ d => d.report is .Some(_) && u.covers(d.name) })]
 }
 
 /// Turns on rules for one run, by their names or the first parts of those.
 pub fn Config.turn_on(mut c: Config, p: Program, names: Vec<str>) fails { Stop } {
+    let all = p.all_authored()
     for name in names {
         let too = Choice { name: name.clone() }
-        if !p.definitions.any({ d => d.report is .Some(_) && too.covers(d.name) }) {
+        if !all.any({ d => d.report is .Some(_) && too.covers(d.name) }) {
             fail Stop { why: "there's no rule called `$name` to turn on" }
         }
         c.uses.push(move too)
@@ -387,12 +389,12 @@ pub fn put_together(root: str, sources: Vec<str>, fetched: Vec<Library>, at: str
         for l in fetched {
             if l.url == s {
                 is_fetched = true
-                program = combine(program.authored(), l.program.authored())?
+                program = combine(program.all_authored(), l.program.all_authored())?
             }
         }
         if !is_fetched {
             let folder = std.path.join(root, s)
-            program = if at.is_empty() { compile(folder, program.authored())? } else { rules_at(folder, at, program.authored())? }
+            program = if at.is_empty() { compile(folder, program.all_authored())? } else { rules_at(folder, at, program.all_authored())? }
         }
     }
     program
@@ -405,20 +407,33 @@ priv fn kept_file(url: str, root: str, cache: str) -> str {
 /// Remembers these as the last ones that worked together with the project's own rules.
 priv fn Library.keep_for(l: Library, root: str, cache: str) needs { std.sys.Fs } fails { std.sys.IoError } {
     let file = kept_file(l.url, root, cache)
-    if read_copy(file, l.url) is .Some(k) && k.commit == l.commit {
+    if read_copy(file, l.url) is .Some(k) && k.commit == l.commit && !k.has_untested() {
         return
     }
     std.sys.Fs.make_dir_all(std.path.join(std.path.join(cache, cache_name(l.url)), "used-by"))?
-    std.sys.Fs.write_atomic(file, std.bytes.of_str(copy_text(l.commit, l.program.authored())))?
+    std.sys.Fs.write_atomic(file, std.bytes.of_str(copy_text(l.commit, l.program.all_authored())))?
 }
 
-/// All definitions in one text. Above each is the file it's from, for the private ones.
+/// All definitions in one text. Above each is the file it's from, for the private ones. Those that need a newer mop
+/// come first, as comments: nobody has tested them yet, so a newer one can't just use them from here.
 priv fn copy_text(commit: str, definitions: Vec<Definition>) -> str {
-    let text = "# $commit\n"
+    let (newer, text) = ("", "")
     for d in definitions {
-        text.push("\n$FROM_FILE${d.file}\n${d.text}\n")
+        let one = "$FROM_FILE${d.file}\n${d.text}\n"
+        if d.needs_mop.is_empty() {
+            text.push("\n$one")
+        } else {
+            for l in one.lines() {
+                newer.push("$UNTESTED$l\n")
+            }
+        }
     }
-    text
+    "# $commit\n$newer$text"
+}
+
+/// Whether some of its rules were left out for an older mop, and this one is new enough for them.
+pub fn Library.has_untested(l: Library) -> bool {
+    l.program.all_authored().any({ d => !d.needs_mop.is_empty() && is_at_least(VERSION, d.needs_mop) })
 }
 
 /// One program from definitions that were read separately.
@@ -458,7 +473,10 @@ priv fn link(move all: Vec<Definition>) -> Program fails { Stop } {
 /// What's wrong with each example that misbehaves, from definition `from` on.
 priv fn Program.failing_examples(mut p: Program, from: u64) -> Vec<str> {
     let out: Vec<str> = []
-    for i in from..p.authored().len() {
+    let all = p.all_authored()
+    for k in from..all.len() {
+        // One that needs a newer mop can't be tried.
+        let .Some(i) = p.find(all[k].name) else { continue }
         for r in p.try_examples(i) {
             if !r.why.is_empty() {
                 let kind = if r.example.bad { "bad" } else { "good" }
@@ -519,7 +537,8 @@ pub fn newest_commit(address: str, folder: str, interactive: bool) -> str needs 
 
 /// The rules in a Git repository, through a tested copy in `cache`. Looks for newer ones when the
 /// last look was over an hour ago, or always with `force`. If those can't be fetched or don't work,
-/// the copy stays in use. Ones pinned to a commit never change, so they're only fetched once.
+/// the copy stays in use. Ones pinned to a commit never change, so they're only fetched again when a newer mop can
+/// use more of them.
 pub fn fetch_rules(url: str, cache: str, force: bool) -> Library needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process } fails { Stop, std.sys.IoError, std.Malformed } {
     let dir = std.path.join(cache, cache_name(url))
     let file = std.path.join(dir, "rules.mop")
@@ -527,7 +546,8 @@ pub fn fetch_rules(url: str, cache: str, force: bool) -> Library needs { std.sys
     let problem = ""
     try {
         std.sys.Fs.make_dir_all(dir)?
-        if copy is .None || (pin_of(url).1.is_empty() && (force || is_due(dir))) {
+        let can_change = pin_of(url).1.is_empty() || (copy is .Some(c) && c.has_untested())
+        if copy is .None || (can_change && (force || is_due(dir))) {
             look_for_newer(url, dir, force)?
             copy = read_copy(file, url)
         }
@@ -576,18 +596,36 @@ priv fn is_due(dir: str) -> bool needs { std.sys.Fs, std.sys.Clock } {
 }
 
 const FROM_FILE: str = "# from "
+const UNTESTED: str = "#| "
 
 /// The definitions in a copy of the rules from `url`.
 priv fn definitions_in(text: str, url: str) -> Vec<Definition> fails { Problem } {
-    let definitions = parse_definitions(text)?
     let lines = [l.clone() for l in text.lines()]
+    let newer = ""
+    for i in 1..lines.len() {
+        if !lines[i].starts_with(UNTESTED) {
+            break
+        }
+        newer.push("${lines[i][UNTESTED.len()..]}\n")
+    }
+    let definitions = with_files(parse_definitions(text)?, lines)
+    // Any version is newer than 0, so none of these are read, also when this mop could.
+    definitions.append_move(with_files(parse_for(newer, "0")?, [l.clone() for l in newer.lines()]))
     for i in 0..definitions.len() {
         definitions[i].place = url.clone()
-        // Lines count from 1, so this is the one above.
-        definitions[i].file = std.text.strip_prefix(lines[std.num.max(definitions[i].line, 2) - 2], FROM_FILE) ?? ""
     }
     keep_private(mut definitions, url)
     definitions
+}
+
+/// The definitions with the file that the line above each one names.
+priv fn with_files(definitions: Vec<Definition>, lines: Vec<str>) -> Vec<Definition> {
+    let out = definitions.clone()
+    for i in 0..out.len() {
+        // Lines count from 1.
+        out[i].file = (std.text.strip_prefix(lines[std.num.max(out[i].line, 2) - 2], FROM_FILE) ?? "").clone()
+    }
+    out
 }
 
 /// The tested copy, unless there is none or this version of mop can't read it.
@@ -605,7 +643,7 @@ priv fn read_copy(file: str, url: str) -> Option<Library> needs { std.sys.Fs } {
 priv fn refresh(url: str, dir: str, interactive: bool) needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { Stop, std.sys.IoError } {
     let (address, pinned) = pin_of(url)
     let commit = if pinned.is_empty() { newest_commit(address, dir, interactive)? } else { pinned.clone() }
-    if read_copy(std.path.join(dir, "rules.mop"), url) is .Some(copy) && copy.commit == commit {
+    if read_copy(std.path.join(dir, "rules.mop"), url) is .Some(copy) && copy.commit == commit && !copy.has_untested() {
         return
     }
     let draft = std.path.join(dir, "draft")
@@ -628,7 +666,7 @@ priv fn refresh(url: str, dir: str, interactive: bool) needs { std.sys.Fs, std.s
     } catch {
         Stop { why } => fail Stop { why: "commit ${short(commit)} doesn't work here: ${why.replace("$draft/", "")}" }
     }
-    std.sys.Fs.write_atomic(std.path.join(dir, "rules.mop"), std.bytes.of_str(copy_text(commit, p.authored())))?
+    std.sys.Fs.write_atomic(std.path.join(dir, "rules.mop"), std.bytes.of_str(copy_text(commit, p.all_authored())))?
     std.sys.Fs.remove_tree(draft)?
 }
 

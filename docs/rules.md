@@ -542,6 +542,25 @@ matcher team.outside-callbacks(Outer, Call) {
 - `needs app` keeps a rule out of projects whose config says `library`.
 - `needs kotlin "2.4"` keeps a rule out of projects that use an older version. It knows `kotlin`, `swift`
   and `ios`, which is the oldest iOS the app supports.
+- `needs mop "0.3"` is for rules that use something an older `mop` doesn't know. [More below](#rules-for-a-newer-mop).
+
+### Rules for a newer mop
+
+When `mop` doesn't know a word in a rule, it refuses all rules in that repository. So when you use something new, say
+which version it came with. Matchers can say it too:
+
+```
+rule team.no-callbacks {
+  filed 2026-12-24
+  needs mop "0.3"
+  …
+}
+```
+
+- An older `mop` skips that rule or matcher without reading the rest of it, and everything that uses it. The others work.
+- `check` says how many rules it left out, `mop list` which ones, and `mop test` which ones it couldn't test.
+- `mop test` can't tell when `needs mop` is missing. If people may still have an older version, test with that one too.
+- `mop` 0.2.1 and older don't know `needs mop` itself, and refuse all rules when one has it.
 
 ## Trying a change
 

@@ -50,6 +50,8 @@ kotlin 2.3
 ios 16
 ```
 
+Rules can also need a newer `mop` than yours. Those are skipped, and `check` says how many there are.
+
 Some rules are off until a project asks for them. `mop list` shows which. Most are in one of three groups:
 
 - `style` is a matter of taste. The code does the same either way.

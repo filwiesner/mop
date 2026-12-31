@@ -182,12 +182,13 @@ priv fn run_command(a: Args) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdi
     } else if command == "list" {
         let place = a.locate(".")?
         let config = project_config(place.root)?
-        for d in a.rules(place)?.authored() {
+        let p = a.rules(place)?
+        for d in p.all_authored() {
             if d.is_private {
                 continue
             }
             let kind = if d.report is .Some(r) { config.severity(d, r.severity).name() } else { "matcher" }
-            let note = if config.runs(d) { "" } else if d.is_optional { "  (off, until `use ${d.name}`)" } else { "  (off in a library)" }
+            let note = if p.newer.lookup(d.name) is .Some(version) { "  (off, needs mop $version or newer)" } else if config.runs(d) { "" } else if d.is_optional { "  (off, until `use ${d.name}`)" } else { "  (off in a library)" }
             say("$kind${std.text.repeat(" ", 9 - kind.len())}${d.name}$note\n")?
         }
         0
@@ -307,6 +308,22 @@ priv fn say_clashes(move p: Program, tested: Vec<Definition>) needs { std.sys.St
     }
 }
 
+/// Which of these weren't tested because this mop is too old for them.
+priv fn say_untested(p: Program, all: Vec<Definition>) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    for d in all {
+        if p.newer.lookup(d.name) is .Some(version) {
+            say("${d.place}: `${plain(d.name)}` wasn't tested, because it needs mop $version or newer and this is $VERSION\n")?
+        }
+    }
+}
+
+/// Fails when this mop is too old for the rule or matcher called `name`.
+priv fn Program.check_not_newer(p: Program, name: str) fails { Stop } {
+    if p.newer.lookup(name) is .Some(version) {
+        fail Stop { why: "`$name` needs mop $version or newer, and this is $VERSION" }
+    }
+}
+
 /// Tests a project's own rules together with the shared ones they build on, or a folder on its own.
 priv fn test_rules(a: Args) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Process } fails { Stop, std.sys.IoError, std.Malformed } {
     let path = if a.words.len() > 1 { a.words[1].clone() } else { "." }
@@ -321,6 +338,7 @@ priv fn test_rules(a: Args) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio
             let p = a.rules(place)?
             config.check_authors(place.root, p.authored())?
             let own = p.authored().filter({ d => !config.sources.contains(d.place) })
+            say_untested(p, p.all_authored().filter({ d => !config.sources.contains(d.place) }))?
             check_example_order(own.clone())?
             say_clashes(p.clone(), own)?
             say("${p.authored().len()} definitions work\n")?
@@ -329,6 +347,7 @@ priv fn test_rules(a: Args) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio
     }
     let p = compile(path, [])?
     check_example_order(p.authored())?
+    say_untested(p, p.all_authored())?
     say_clashes(p.clone(), p.authored())?
     say("${p.authored().len()} definitions work\n")?
     0
@@ -396,6 +415,7 @@ priv fn show(a: Args) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.
     let place = a.locate(".")?
     let has_rules = a.has("--rules") || std.sys.Fs.exists(std.path.join(place.root, CONFIG_FILE))?
     let p = if has_rules { a.rules(place)? } else { only_own_words()? }
+    p.check_not_newer(name)?
     let .Some(k) = p.find(name) else {
         let is_word = is_listed(KINDS, name) || is_listed(WORDS, name)
         let is_private = p.definitions.any({ d => d.is_private && plain(d.name) == name })
@@ -497,6 +517,9 @@ priv struct Scan {
     useless: Vec<str>
     /// Versions that rules need to know and the project doesn't state, such as `kotlin`.
     unstated: Vec<str>
+    /// Rules that would run in this project if mop was newer, and the newest version one of them needs.
+    newer: Vec<str>
+    newest_needed: str
 }
 
 priv fn is_folder(path: str) -> bool needs { std.sys.Fs } {
@@ -677,7 +700,7 @@ priv fn scan(move p: Program, place: Place) -> Scan needs { std.sys.Fs, std.task
             p.definitions[i].report = .Some(move changed)
         }
     }
-    let out = Scan { place: place.clone(), files: [], hits: [], partial: [], stale: [], useless, unstated: [] }
+    let out = Scan { place: place.clone(), files: [], hits: [], partial: [], stale: [], useless, unstated: [], newer: [], newest_needed: "" }
     let wanted = source_paths(place)
     // Calls can lead to files that weren't asked about. Those aren't reported on.
     let is_followed = p.needs_project() && place.path != place.root
@@ -710,6 +733,16 @@ priv fn scan(move p: Program, place: Place) -> Scan needs { std.sys.Fs, std.task
     let files: Vec<SourceFile> = []
     let places: Vec<u64> = []
     let skipped: Set<str> = Set.new()
+    for d in p.all_authored() {
+        let .Some(version) = p.newer.lookup(d.name) else { continue }
+        let _ = skipped.insert(d.name.clone())
+        if d.report is .Some(_) && config.runs(d) {
+            out.newer.push(d.name.clone())
+            if !is_at_least(out.newest_needed, version) {
+                out.newest_needed = version
+            }
+        }
+    }
     for r in move all {
         if asked.contains(paths[found.len()]) {
             out.files.push(r.path.clone())
@@ -849,12 +882,12 @@ priv fn find(a: Args) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.
 /// The matchers a search can use. It still works when the project's can't be read.
 priv fn Args.matchers(a: Args, place: Place) -> Vec<Definition> needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Process } fails { Stop, std.sys.IoError, std.Malformed } {
     if a.has("--rules") {
-        return a.rules(place)?.authored()
+        return a.rules(place)?.all_authored()
     }
     if !(std.sys.Fs.exists(std.path.join(place.root, CONFIG_FILE)) ?? false) {
         return []
     }
-    try { a.rules(place)?.authored() } catch {
+    try { a.rules(place)?.all_authored() } catch {
         Stop { why, .. } => {
             warn("mop: searching without this project's matchers: $why")
             []
@@ -908,6 +941,10 @@ priv fn check(a: Args) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std
         }
         for u in s.unstated {
             say("$CONFIG_FILE: some rules only run when this says which version of $u the project uses, as in `$u ${if u == "kotlin" { "2.3" } else if u == "swift" { "6.2" } else { "16" }}`\n")?
+        }
+        if !s.newer.is_empty() {
+            let (rules, need) = if s.newer.len() == 1 { ("1 rule", "it needs") } else { ("${s.newer.len()} rules", "they need") }
+            say("$rules didn't run, because $need mop ${s.newest_needed} or newer and this is $VERSION; `mop list` shows which\n")?
         }
         say("$checked: ${s.hits.len() - ignored} findings, $ignored ignored, ${s.partial.len()} not fully checked\n")?
     }
@@ -989,6 +1026,7 @@ priv fn json_report(s: Scan, hits: Vec<Hit>, ignored: u64) -> str {
     json_list(mut out, "notFullyChecked", [p.place.clone() for p in s.partial])
     json_list(mut out, "unneededIgnores", s.stale)
     json_list(mut out, "unstatedVersions", s.unstated)
+    json_list(mut out, "needNewerMop", s.newer)
     out.push_str("\"findings\":[")
     for i in 0..hits.len() {
         let h = hits[i]
@@ -1056,6 +1094,7 @@ priv fn ignore(a: Args) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, st
     let reason = sign(a.need("--reason")?, a.need("--by")?)
     let place = a.locate(path)?
     let p = a.rules(place)?
+    p.check_not_newer(rule)?
     let .Some(k) = p.find(rule) else { fail Stop { why: "there is no rule called `$rule`" } }
     if p.definitions[k].report is .None {
         fail Stop { why: "`$rule` is a matcher; only rules report anything to ignore" }

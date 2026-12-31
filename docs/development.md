@@ -33,6 +33,10 @@ blood build mop.main -o ./mop     # needs Blood 0.0.26 and Clang 16+
 blood test
 ```
 
+When you add something that rules can use, raise the version in `package.blood` and `main.blood` to the next one if
+that hasn't happened since the last release. Rules that use it say `needs mop` with that version, and your build would
+skip them otherwise. For the shared rules, there's a test that none are skipped.
+
 To release, set the same version in `package.blood` and `main.blood`, build for each system, and attach
 the binaries to a GitHub release, each in an archive with `LICENSE` and `THIRD-PARTY.txt`. When the
 version of Blood changes, copy its `THIRD-PARTY-NOTICES.md` into `THIRD-PARTY.txt`. There's no CI, so this is done by hand:

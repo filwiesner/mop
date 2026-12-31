@@ -78,6 +78,9 @@ pub fn search_program(known: Vec<Definition>, text: str, show: str) -> Program f
     let all = matchers.clone()
     all.push(search.clone())
     let p = link(all)?
+    if p.newer.lookup(SEARCH) is .Some(version) {
+        fail Stop { why: "these conditions use a matcher that needs mop $version or newer, and this is $VERSION" }
+    }
     p.check_sense()?
     // Without the other matchers, fewer files have to be kept.
     let needed = p.behind(SEARCH)

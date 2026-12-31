@@ -349,6 +349,8 @@ pub struct Definition {
     pub report: Option<Report> = .None
     pub examples: Vec<Example> = []
     pub needs: Vec<Need> = []
+    /// The version of mop it needs, when this one is older. Little else is known about it then.
+    pub needs_mop: str = ""
     /// Whether only its own file can use it. Its name then ends with that file, after a space.
     pub is_private: bool = false
     /// The file it's from, inside the folder or repository with the rules.
@@ -378,6 +380,8 @@ priv enum TokenKind {
     Regex
     Punct
     Newline
+    /// Something that can't be read. `text` says why. It's only a mistake if this mop has to understand it.
+    Stray
     End
 }
 
@@ -451,7 +455,8 @@ priv fn tokenize(src: str) -> Vec<Token> fails { Problem } {
                 at += 1
             }
             if at >= src.len() || src.byte(at) != c {
-                fail Problem { line, why: "this quoted text or regex isn't closed on its line" }
+                out.push(Token { kind: .Stray, text: "this quoted text or regex isn't closed on its line", line, start, end: at })
+                continue
             }
             text.push(src[from..at])
             at += 1
@@ -465,7 +470,12 @@ priv fn tokenize(src: str) -> Vec<Token> fails { Problem } {
             at += 1
             out.push(Token { kind: .Punct, text: src[start..at].clone(), line, start, end: at })
         } else {
-            fail Problem { line, why: "unexpected character `${src[at..src.floor_char_boundary(at + 4)]}`" }
+            let why = "unexpected character `${src[at..src.floor_char_boundary(at + 4)]}`"
+            at += 1
+            while !src.is_char_boundary(at) {
+                at += 1
+            }
+            out.push(Token { kind: .Stray, text: why, line, start, end: at })
         }
     }
     out.push(Token { kind: .End, text: "", line, start: at, end: at })
@@ -506,6 +516,11 @@ priv fn dedent(s: str) -> str {
 
 /// Parses every definition in `src`. `check_program` then checks them against each other.
 pub fn parse_definitions(src: str) -> Vec<Definition> fails { Problem } {
+    parse_for(src, VERSION)?
+}
+
+/// Parses them as version `mop` does, which leaves those that need a newer one unread.
+pub fn parse_for(src: str, mop: str) -> Vec<Definition> fails { Problem } {
     let p = Parser { src: src.clone(), tokens: tokenize(src)?, at: 0 }
     for i in 2..p.tokens.len() {
         if p.tokens[i - 2].text == "private" && p.tokens[i - 1].text == "matcher" && p.tokens[i].kind == .Word {
@@ -515,10 +530,55 @@ pub fn parse_definitions(src: str) -> Vec<Definition> fails { Problem } {
     let out: Vec<Definition> = []
     p.skip_newlines()
     while p.kind() != .End {
-        out.push(p.definition()?)
+        out.push(p.newer_definition(mop) ?? p.definition()?)
         p.skip_newlines()
     }
     out
+}
+
+/// Skips the definition that starts here if it needs a newer mop than version `mop`, and returns what can be said
+/// about it. The rest can have words and characters that only the newer one knows.
+priv fn Parser.newer_definition(mut p: Parser, mop: str) -> Option<Definition> {
+    let is_private = p.is_word("private")
+    let at = if is_private { p.at + 1 } else { p.at }
+    if at + 1 >= p.tokens.len() || !(p.tokens[at].text is "matcher" | "rule") || p.tokens[at + 1].kind != .Word {
+        return .None
+    }
+    let d = Definition { name: p.tokens[at + 1].text.clone(), line: p.line(), is_private, origin: Origin {} }
+    if p.tokens[at].text == "rule" {
+        d.report = .Some(Report { severity: .Warning, at: 0, message: "" })
+    }
+    let depth: u64 = 0
+    for i in at + 2..p.tokens.len() {
+        let t = p.tokens[i]
+        if t.kind == .Punct && t.text == "{" {
+            depth += 1
+        } else if t.kind == .Punct && t.text == "}" {
+            if depth <= 1 {
+                if depth == 0 || d.needs_mop.is_empty() {
+                    return .None
+                }
+                d.text = p.src[p.tokens[p.at].start..t.end].clone()
+                p.at = i + 1
+                return .Some(d)
+            }
+            depth -= 1
+        } else if depth == 1 && t.kind == .Word && (p.tokens[i - 1].kind == .Newline || p.tokens[i - 1].text == "{") {
+            if t.text == "optional" {
+                d.is_optional = true
+            } else if t.text == "needs" && p.tokens[i + 1].text == "app" {
+                d.is_for_apps = true
+            } else if t.text == "needs" && p.tokens[i + 1].text == "mop" && p.tokens[i + 2].kind == .Text {
+                let version = p.tokens[i + 2].text.clone()
+                if is_version(version) && !is_at_least(mop, version) && !is_at_least(d.needs_mop, version) {
+                    d.needs_mop = version
+                }
+            } else if d.report is .Some(_) && Severity.from_name(t.text) is .Some(severity) {
+                d.report = .Some(Report { severity, at: 0, message: "" })
+            }
+        }
+    }
+    .None
 }
 
 /// What the conditions given to `mop find` are called.
@@ -562,6 +622,9 @@ priv fn Parser.skip_newlines(mut p: Parser) {
 
 priv fn Parser.refuse(p: Parser, wanted: str) fails { Problem } {
     let t = p.tokens[p.at].text.clone()
+    if p.kind() == .Stray {
+        fail Problem { line: p.line(), why: t }
+    }
     let found = if p.kind() == .Newline { "the end of the line" } else if p.kind() == .End { "the end of the file" } else { "`$t`" }
     fail Problem { line: p.line(), why: "expected $wanted, found $found" }
 }
@@ -743,20 +806,26 @@ priv fn Parser.clause(mut p: Parser, mut d: Definition, rule: bool) fails { Prob
         d.origin.source = p.take(.Text, "a quoted link")?
     } else if rule && word == "optional" {
         d.is_optional = true
-    } else if rule && word == "needs" {
-        let target = p.take(.Word, "`app`, `kotlin`, `swift` or `ios`")?
+    } else if word == "needs" {
+        let target = p.take(.Word, if rule { "`app`, `kotlin`, `swift`, `ios` or `mop`" } else { "`mop`" })?
+        if !rule && target != "mop" {
+            fail Problem { line, why: "only rules can need `$target`; a matcher can only say `needs mop`" }
+        }
         if target == "app" {
             d.is_for_apps = true
             return
         }
-        if !VERSIONED.contains(" $target ") {
-            fail Problem { line, why: "`needs` knows app, kotlin, swift and ios, not `$target`" }
+        if target != "mop" && !VERSIONED.contains(" $target ") {
+            fail Problem { line, why: "`needs` knows app, kotlin, swift, ios and mop, not `$target`" }
         }
         let version = p.take(.Text, "a quoted version")?
         if !is_version(version) {
             fail Problem { line, why: "`$version` isn't a version like 2.4" }
         }
-        d.needs.push(Need { target, version })
+        // This mop is new enough, or the definition would have been skipped.
+        if target != "mop" {
+            d.needs.push(Need { target, version })
+        }
     } else if word == "when" {
         let lang: Option<Lang> = .None
         if p.kind() == .Word {
