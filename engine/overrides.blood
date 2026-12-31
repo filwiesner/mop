@@ -1,0 +1,141 @@
+namespace mop
+
+// Which function a type replaces with its own, and what that inherits from it.
+
+/// Whether function `a` replaces `b`, which is in something that its type extends. Otherwise both are there, and the
+/// compiler takes the one that fits best.
+pub fn Search.hides(s: Search, a: u64, b: u64) -> bool {
+    let one = s.same[a]
+    let other = s.same[b]
+    let (.Type(below), .Type(above)) = (one.on, other.on) else { return false }
+    if below == above || !s.is_like(one, other) || !s.p.calls.with_parents(below).contains(above) {
+        return false
+    }
+    let from = s.overridden(one)
+    if from.is_certain && from.all.contains(b) {
+        return true
+    }
+    if other.is_asked_for && !s.p.calls.types[below].facts.is_protocol {
+        return true
+    }
+    if one.rest != other.rest {
+        return false
+    }
+    one.takes_same(other)
+}
+
+/// What a function overrides.
+priv struct Overridden {
+    /// Functions that it could be, as places in `Search.same`.
+    all: Vec<u64> = []
+    /// Whether it's certain that it's those.
+    is_certain: bool = false
+    /// Whether there can be others, because its type extends something that isn't in the project.
+    has_unknown: bool = false
+}
+
+/// What function `one` overrides. That's all it replaces: others that its type inherits are still there.
+pub fn Search.overridden(s: Search, one: Signature) -> Overridden {
+    let .Type(home) = one.on else { return Overridden {} }
+    if !one.is_override {
+        return Overridden { is_certain: true }
+    }
+    let types = s.p.calls.types
+    let above = s.p.calls.with_parents(home)
+    let has_unknown = above.any({ t => (t != home && types[t].file == NONE) || types[t].parents.contains(.Unclear) })
+    let like = [i for i in 0..s.same.len() if s.same[i].on is .Type(t) && t != home && types[t].file != NONE && above.contains(t) && s.same[i].receiver.is_empty() && !s.same[i].is_own && s.is_like(one, s.same[i])]
+    let same = [i for i in like if one.takes_same(s.same[i])]
+    if !same.is_empty() {
+        return Overridden { all: same, is_certain: true, has_unknown }
+    }
+    // The types can be written in another way: `Stop` for `Route.Stop`, or `String` for `T`. That's clear when there's nothing
+    // else it could be, and for `T` that needs everything it extends.
+    let shortened = [i for i in like if one.takes_shortened(s.same[i])]
+    let is_shortened = !shortened.is_empty()
+    let all = if is_shortened { shortened } else { like }
+    let is_certain = (is_shortened || !has_unknown) && !all.is_empty() && all.all({ i => s.same[i].takes_same(s.same[all[0]]) })
+    Overridden { all, is_certain, has_unknown }
+}
+
+/// Whether two functions have the same types, as they're written.
+priv fn Signature.takes_same(a: Signature, b: Signature) -> bool {
+    if a.takes.len() != b.takes.len() {
+        return false
+    }
+    for i in 0..a.takes.len() {
+        if a.takes[i].type != b.takes[i].type {
+            return false
+        }
+    }
+    true
+}
+
+/// The same, but `Stop` and `Route.Stop` count as one type.
+priv fn Signature.takes_shortened(a: Signature, b: Signature) -> bool {
+    if a.takes.len() != b.takes.len() {
+        return false
+    }
+    for i in 0..a.takes.len() {
+        let one = a.takes[i].type
+        let other = b.takes[i].type
+        if one != other && !one.ends_with(".$other") && !other.ends_with(".$one") {
+            return false
+        }
+    }
+    true
+}
+
+/// Whether the call can be to a function.
+@derive(Copy, Eq)
+priv enum Fit {
+    Yes
+    /// Only if it has defaults that aren't in the project, or that it may not have.
+    Maybe
+    No
+}
+
+/// Whether the call can be to a function that takes this.
+pub fn Search.fits(s: Search, one: Signature) -> bool {
+    if s.f.lang == .Kotlin { s.given.fits_kotlin(one.takes) } else { s.given.fits_swift(one.takes) }
+}
+
+/// A Kotlin function has the defaults of the one that it overrides, and can't write them itself.
+pub fn Search.fit(s: Search, one: Signature) -> Fit {
+    if s.fits(one) {
+        return .Yes
+    }
+    if s.f.lang != .Kotlin || !one.is_override {
+        return .No
+    }
+    let from = s.overridden(one)
+    let takes = one.takes.clone()
+    if from.is_certain {
+        for i in 0..takes.len() {
+            takes[i].has_default = takes[i].has_default || from.all.any({ n => s.same[n].takes[i].has_default })
+        }
+        if s.given.fits_kotlin(takes) {
+            return .Yes
+        }
+        // The first one of all has every default there is.
+        if !from.has_unknown || from.all.any({ n => !s.same[n].is_override }) {
+            return .No
+        }
+    }
+    for i in 0..takes.len() {
+        takes[i].has_default = true
+    }
+    if s.given.fits_kotlin(takes) { .Maybe } else { .No }
+}
+
+/// Whether two functions take as much, with the same labels in Swift.
+priv fn Search.is_like(s: Search, a: Signature, b: Signature) -> bool {
+    if a.takes.len() != b.takes.len() {
+        return false
+    }
+    for i in 0..a.takes.len() {
+        if s.f.lang == .Swift && a.takes[i].label != b.takes[i].label {
+            return false
+        }
+    }
+    true
+}

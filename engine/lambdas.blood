@@ -40,7 +40,7 @@ pub fn Search.has_other_this(s: Search) -> bool {
 }
 
 /// Whether everything with the name is in a type around the call, or in nothing.
-pub fn Search.is_all_around(s: Search) -> bool {
+priv fn Search.is_all_around(s: Search) -> bool {
     let homes: Vec<On> = [.Nothing]
     for o in s.f.owners(s.c) {
         if HOME_MARKS.has(s.f.entities[o].kind()) {
@@ -51,7 +51,7 @@ pub fn Search.is_all_around(s: Search) -> bool {
 }
 
 /// Whether `this` in lambda `l` is the one around it.
-pub fn Search.keeps_this(s: Search, l: u64) -> bool {
+priv fn Search.keeps_this(s: Search, l: u64) -> bool {
     let f = s.f
     let user = f.entities[l].inside()
     if user == NONE {
@@ -82,7 +82,7 @@ priv fn SourceFile.is_plain_type(f: SourceFile, type: u64) -> bool {
 }
 
 /// Whether a lambda keeps `this` when it's given to call `at`, for the parameter called `label` if that's written.
-pub fn Search.is_given_plainly(s: Search, at: u64, label: str) -> bool {
+priv fn Search.is_given_plainly(s: Search, at: u64, label: str) -> bool {
     let f = s.f
     let name = f.declared_name(f.entities[at].name)
     if name is "run" | "runCatching" {

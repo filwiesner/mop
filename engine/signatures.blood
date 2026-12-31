@@ -1,0 +1,298 @@
+namespace mop
+
+// What a file tells others about its functions and types, so that calls in them can be followed.
+
+/// Kinds that mean the same as `this`, inside of a type.
+const HOME_MARKS: Marks = TYPE_MARKS.with(EXTENSION)
+
+/// Types that a text, number or truth value can be told apart by.
+const TEXTS: str = " String Character Char Substring CharSequence "
+const NUMBERS: str = " Int Int8 Int16 Int32 Int64 UInt UInt8 UInt16 UInt32 UInt64 Long Short Byte ULong UShort UByte Float Double CGFloat Decimal "
+const TRUTHS: str = " Bool Boolean "
+
+/// What a text, number or truth value can be told apart by.
+@derive(Copy, Eq)
+pub enum Value {
+    Text
+    Number
+    Truth
+    Other
+}
+
+/// What a file tells others about its functions and types.
+pub struct FileCalls {
+    types: Vec<TypeFacts> = []
+    /// With their names.
+    functions: Vec<(str, Signature)> = []
+    /// Properties that aren't local, and the type they're in, or `NONE`. They can hold a function.
+    properties: Vec<(str, u64)> = []
+    /// Functions around the place where the parser lost track. Some may be missing from `functions`.
+    unread: Vec<str> = []
+    /// Names of type aliases, and of Swift's associated types.
+    aliases: Vec<str> = []
+    imports: Vec<Import> = []
+}
+
+/// A type or a Swift extension.
+pub struct TypeFacts {
+    entity: u64
+    /// With the types around it: `Outer.Inner`.
+    path: str
+    parents: Vec<str> = []
+    /// Its type parameters, which Swift's extensions can use too.
+    parameters: Vec<str> = []
+    is_extension: bool = false
+    is_protocol: bool = false
+    /// Other files can't see it.
+    is_hidden: bool = false
+    is_object: bool = false
+    /// The entity of the class a companion is in, or `NONE`.
+    companion_of: u64 = NONE
+}
+
+pub struct Signature {
+    file: u64 = NONE
+    entity: u64
+    takes: Vec<Taken> = []
+    /// Its type parameters, and what a Swift function gives, as they're written. Two that take the same can differ in it.
+    rest: str = ""
+    /// A Swift protocol asks for it, so each type has its own.
+    is_asked_for: bool = false
+    is_override: bool = false
+    /// Kotlin's `expect`, which has an `actual` one for each platform.
+    is_expected: bool = false
+    /// The type or extension it's declared in, or `NONE`.
+    home: u64 = NONE
+    /// What a Kotlin extension is on, as it's written.
+    receiver: str = ""
+    on: On = .Nothing
+    /// It's on `Row?`, or in Swift's `extension Optional`.
+    is_for_nothing: bool = false
+    is_static: bool = false
+    /// Other files can't see it.
+    is_hidden: bool = false
+    /// Only the type it's in can see it.
+    is_own: bool = false
+    is_local: bool = false
+    /// Can't be placed: a member of an anonymous object, or an extension that's a member too.
+    is_odd: bool = false
+    /// It takes a lambda with another `this`.
+    gives_scope: bool = false
+}
+
+/// A parameter, as a call sees it.
+pub struct Taken {
+    label: str
+    /// As it's written.
+    type: str
+    value: Value
+    has_default: bool
+    is_repeated: bool
+}
+
+priv fn SourceFile.is_private(f: SourceFile, e: u64) -> bool {
+    f.has_modifier(e, "private") || f.has_modifier(e, "fileprivate")
+}
+
+/// Whether Swift code says that `e` belongs to a type and not to its objects.
+pub fn SourceFile.is_static(f: SourceFile, e: u64) -> bool {
+    f.lang == .Swift && (f.has_modifier(e, "static") || (f.entities[e].kind() == FUNCTION && f.has_modifier(e, "class")))
+}
+
+/// Whether other files can't see `e`, because of its own modifier or one around it. Swift's `private extension` makes
+/// everything in it private that doesn't say something else.
+pub fn SourceFile.is_unseen(f: SourceFile, e: u64) -> bool {
+    let at = e
+    while at != NONE {
+        if f.is_private(at) {
+            return true
+        }
+        let home = f.entities[at].parent()
+        if home != NONE && f.entities[home].kind() == EXTENSION && ["internal", "package", "public", "open"].any({ m => f.has_modifier(at, m) }) {
+            // What an extension is on has its own say, but that can be in another file.
+            home = f.entities[home].parent()
+        }
+        at = home
+    }
+    false
+}
+
+/// The closest type or extension around `e`, or `NONE`.
+pub fn SourceFile.home_of(f: SourceFile, e: u64) -> u64 {
+    let at = f.entities[e].parent()
+    while at != NONE && !HOME_MARKS.has(f.entities[at].kind()) {
+        at = f.entities[at].parent()
+    }
+    at
+}
+
+/// The path of the type or extension `e`: `Outer.Inner`.
+pub fn SourceFile.type_path(f: SourceFile, e: u64) -> str {
+    let out = f.entities[e].name.clone()
+    let at = f.entities[e].parent()
+    while at != NONE {
+        if HOME_MARKS.has(f.entities[at].kind()) {
+            out = "${f.entities[at].name}.$out"
+        }
+        at = f.entities[at].parent()
+    }
+    out
+}
+
+/// What this file tells others.
+priv fn calls_in(f: SourceFile) -> FileCalls {
+    let out = FileCalls { imports: f.imports.clone(), aliases: f.type_aliases.clone() }
+    if f.error_at is .Some(_) {
+        out.unread = declared_words(f.src, if f.lang == .Kotlin { "fun" } else { "func" })
+        out.aliases.append_move(declared_words(f.src, "typealias"))
+    }
+    for e in 0..f.entities.len() {
+        let one = f.entities[e]
+        let kind = one.kind()
+        if HOME_MARKS.has(kind) {
+            let parents: Vec<str> = []
+            let parameters: Vec<str> = []
+            let i = e + 1
+            while i < one.next() {
+                let part = f.entities[i]
+                if part.inside() == e && part.kind() == TYPE_PARAMETER {
+                    parameters.push(part.name.clone())
+                } else if part.inside() == e && part.kind() == SUPERTYPE {
+                    parents.push(part.name.clone())
+                }
+                i = f.beside(i)
+            }
+            out.types.push(TypeFacts {
+                entity: e
+                path: f.type_path(e)
+                parents
+                parameters
+                is_extension: kind == EXTENSION
+                is_protocol: kind == term("protocol")
+                is_hidden: f.is_unseen(e)
+                is_object: kind == OBJECT
+                companion_of: if f.has_modifier(e, "companion") { one.parent() } else { NONE }
+            })
+        } else if kind == FUNCTION {
+            out.functions.push((one.name.clone(), f.signature(e)))
+        } else if one.is(PROPERTY) && !one.is(LOCAL) {
+            out.properties.push((one.name.clone(), one.parent()))
+        }
+    }
+    out
+}
+
+/// The next thing that's in the same thing as `e`, without going through what's in `e`.
+priv fn SourceFile.beside(f: SourceFile, e: u64) -> u64 {
+    std.num.max(f.entities[e].next(), e + 1)
+}
+
+priv fn SourceFile.signature(f: SourceFile, e: u64) -> Signature {
+    let one = f.entities[e]
+    let home = one.parent()
+    let is_member = home != NONE && HOME_MARKS.has(f.entities[home].kind())
+    let out = Signature {
+        entity: e
+        home: if is_member { home } else { NONE }
+        is_static: f.is_static(e)
+        is_hidden: f.is_unseen(e)
+        is_for_nothing: is_member && f.entities[home].kind() == EXTENSION && f.entities[home].name == "Optional"
+        is_own: is_member && f.has_modifier(e, "private")
+        is_local: one.is(LOCAL)
+        is_override: f.has_modifier(e, "override")
+        is_expected: f.has_modifier(e, "expect")
+        is_asked_for: is_member && f.entities[home].kind() == term("protocol")
+        rest: if f.lang == .Swift && f.has_modifier(e, "async") { "async" } else { "" }
+    }
+    let any_type: Vec<str> = []
+    let i = e + 1
+    while i < one.next() {
+        let part = f.entities[i]
+        if part.inside() == e {
+            if part.kind() == RECEIVER {
+                out.receiver = part.name.clone()
+                out.is_for_nothing = f.written(i).ends_with("?")
+            } else if part.kind() == TYPE_PARAMETER {
+                any_type.push(part.name.clone())
+                out.rest.push(" <${f.written(i)}")
+            } else if part.kind() == PARAMETER {
+                out.takes.push(f.taken(i))
+                let type = f.part_of(i, TYPE)
+                out.gives_scope = out.gives_scope || (type != NONE && f.has_part(type, RECEIVER))
+            } else if part.kind() == RESULT && f.lang == .Swift {
+                out.rest.push(" -> ${f.written(i)}")
+            }
+        }
+        i = f.beside(i)
+    }
+    // `fun <T> T.edit()` is on anything.
+    if !any_type.is_empty() {
+        // `where T: A` isn't part of anything.
+        let body = f.part_of(e, BODY)
+        let header = f.src[one.at()..if body == NONE { f.src.len() } else { f.entities[body].at() }]
+        let at = header.find("where") ?? NONE
+        if at != NONE && (body != NONE || !header[..at].contains("\n")) {
+            out.rest.push(header[at..].trim())
+        }
+    }
+    out.is_odd = (home != NONE && !is_member && !out.is_local) || (!out.receiver.is_empty() && home != NONE) || any_type.contains(out.receiver)
+    out
+}
+
+priv fn SourceFile.taken(f: SourceFile, param: u64) -> Taken {
+    let type = f.part_of(param, TYPE)
+    Taken {
+        label: if f.lang == .Swift { f.label_of(param) } else { f.entities[param].name.clone() }
+        type: if type == NONE { "" } else { f.written(type) }
+        value: if type == NONE { .Other } else { value_of(f.entities[type].name) }
+        has_default: f.has_part(param, DEFAULT)
+        is_repeated: f.has_modifier(param, "vararg") || f.has_modifier(param, "...")
+    }
+}
+
+/// What a call writes in front of the value for this Swift parameter: `with` in `with size: Int`, and nothing for
+/// `_ size: Int`.
+priv fn SourceFile.label_of(f: SourceFile, param: u64) -> str {
+    let name = f.entities[param].name.clone()
+    let to = f.entities[param].at()
+    while to > 0 && (f.src.byte(to - 1) is '`' | ' ' | '\n' | '\t' | '\r') {
+        to -= 1
+    }
+    let from = to
+    while from > 0 && is_name_byte(f.src.byte(from - 1)) {
+        from -= 1
+    }
+    // `@ViewBuilder content: C` has an attribute there.
+    if from == to || (from > 0 && (f.src.byte(from - 1) is '@' | '.')) {
+        return name
+    }
+    if f.src[from..to] == "_" { "" } else { f.src[from..to].clone() }
+}
+
+priv fn is_name_byte(c: u8) -> bool {
+    std.text.is_ascii_alnum(c) || c == '_' || c >= 128
+}
+
+/// The names between each `word` and the `(` after it.
+priv fn declared_words(src: str, word: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let from: u64 = 0
+    loop {
+        let at = src.find_from(word, from) catch { std.NotFound { .. } => return out }
+        from = at + word.len()
+        if from >= src.len() || (at > 0 && is_name_byte(src.byte(at - 1))) || is_name_byte(src.byte(from)) {
+            continue
+        }
+        let to = from
+        while to < src.len() && !(src.byte(to) is '(' | '\n' | '{') {
+            to += 1
+        }
+        for name in names_in(src[from..to]) {
+            out.push(name.clone())
+        }
+    }
+}
+
+priv fn value_of(type: str) -> Value {
+    if is_listed(TEXTS, type) { .Text } else if is_listed(NUMBERS, type) { .Number } else if is_listed(TRUTHS, type) { .Truth } else { .Other }
+}
