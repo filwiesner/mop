@@ -192,7 +192,7 @@ test "a regex has to reach the last part of a name" {
         ("annotated /^FocusState\\./", "c"), ("annotated /State\\.B/", "c"), ("annotated /^State\\.Binding$$/", ""), ("annotated /^SwiftUI\\.FocusState$$/", "b"), ("typed /^D/", ""), ("typed /^D\\.E$$/", "c"), ("typed /^F\\.G$$/", "d")] {
         assert found_in_swift("Found is property\nFound $condition", swift)? == names
     }
-    for dot in ["\\.", "[.]", ".", "\\x2E", "[^a-z]", "\\W", "[!-0]", "[[:punct:]]", "\\D", "\\S"] {
+    for dot in ["\\.", "[.]", ".", "\\x2E", "[^a-z]", "\\W", "[!-0]", "[]!-0]", "[[:punct:]]", "\\D", "\\S"] {
         assert found_in_swift("Found is property\nFound annotated /^FocusState${dot}Binding$$/", swift)? == "c"
     }
     let kotlin = "fun a() { Log.d(1) }\nfun b() { app.Log.e(1) }\nfun c() { Log.x.y(1) }\nfun d() { hideButton.tap() }"

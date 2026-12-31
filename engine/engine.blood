@@ -200,6 +200,8 @@ priv fn may_match_dot(text: str) -> bool {
             if i == text.len() || !(text.byte(i) is 'w' | 'd' | 's') { return true }
         } else if c == '[' {
             i += 1
+            // A leading ']' belongs to the class, as in `[]!-0]`, which includes a dot.
+            if i < text.len() && text.byte(i) == ']' { return true }
             while i < text.len() && text.byte(i) != ']' {
                 let b = text.byte(i)
                 // Every ASCII letter and digit comes after '.', so ranges starting there are safe.
