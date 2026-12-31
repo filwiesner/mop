@@ -451,6 +451,10 @@ test "a focus binding leaves unrelated taps in this view and other views reporta
                     Text("Edit").onTapGesture { isEditing = true }
                     Text("Save").onTapGesture { save() }
                 }
+
+                private func save() {
+                    store.save(note)
+                }
             }
 
             struct Row: View {
@@ -609,6 +613,19 @@ test "Swift that rules leave alone" {
 
                 var body: some View {
                     Text(note).onTapGesture { isEditing = true }
+                }
+            }
+            """)
+            ("swiftui.button-for-taps", """
+            struct StopRow: View {
+                @FocusState private var isEditing: Bool
+
+                var body: some View {
+                    Text(note).onTapGesture { edit() }
+                }
+
+                private func edit() {
+                    isEditing = true
                 }
             }
             """)
