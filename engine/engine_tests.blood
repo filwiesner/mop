@@ -298,6 +298,11 @@ priv fn among_calls(conditions: str, calls: u64, reads: u64) -> str fails { Prob
         code.push("b(1)\n")
     }
     code.push("c(d)\n}\n")
+    looked_at(conditions, code, reads)?
+}
+
+/// The same for any code.
+priv fn looked_at(conditions: str, code: str, reads: u64) -> str fails { Problem, BadDefinition } {
     let f = kotlin_file("a.kt", code, false)
     let text = """
         rule x {
@@ -344,6 +349,54 @@ test "mop gives up on conditions that look at too much" {
     // The whole file for each call.
     assert among_calls("First is call\nnot First instead-of Later", 1000, 0)? == "1001, slow"
     assert among_calls("First is call\nnot First instead-of Later", 1000, MOST_READS - 1000000)? == "too much, slow"
+}
+
+/// A regex of 3000 instructions, which can need all of them for each byte.
+const SLOW_REGEX: str = "/(b|c|bc|cb|b c|c b){1,150}?[0-9]/"
+
+test "mop gives up on regexes that take too long" {
+    let left = MOST_READS - 1000000
+    // Each of them is short, but there are many.
+    for conditions in ["First calls $SLOW_REGEX", "First is call\nFirst calls $SLOW_REGEX", "First is function\nFirst uses $SLOW_REGEX", "First is call\nfile uses $SLOW_REGEX", "First is call\nfile path $SLOW_REGEX", "First is call\nfile named $SLOW_REGEX"] {
+        assert among_calls(conditions, 3000, left)?.starts_with("too much")
+    }
+    // One is long.
+    let long = std.text.repeat("bc", 5000)
+    for (conditions, code) in [
+        ("First is string\nFirst written $SLOW_REGEX", "val a = \"$long\"")
+        ("First is call\nFirst calls $SLOW_REGEX", "val a = $long()")
+        ("First is function\nFirst uses $SLOW_REGEX", "fun a() { $long() }")
+        ("First is property\nFirst inferred $SLOW_REGEX", "val a = B$long()")
+    ] {
+        assert looked_at(conditions, code, left)?.starts_with("too much")
+        // With less code or a simpler regex, it's fine.
+        assert looked_at(conditions, code.replace(long, "bcb1"), left)?.starts_with("1")
+        assert looked_at(conditions.replace(SLOW_REGEX, "/b.*c/"), code, left)?.starts_with("1")
+    }
+    // A regex that can match dots starts again after each one.
+    let chain = "val a = ${std.text.repeat("b.", 500)}b()"
+    assert looked_at("First is call\nFirst calls /c.d/", chain, MOST_READS - 20000)? == "too much, slow"
+    assert looked_at("First is call\nFirst calls /^b$/", chain, MOST_READS - 20000)?.starts_with("1")
+}
+
+test "only what a regex reads counts" {
+    // Nothing starts again after the dots in a text.
+    let code = "fun target() = 1\nval b = \"x\"\nfun f(x: String = \"${std.text.repeat(".", 16000)}\") {}"
+    assert looked_at("First named /^target.*/", code, 0)?.starts_with("1")
+    assert looked_at("First is property\nFirst inferred /./", code, 0)?.starts_with("1")
+}
+
+test "what `uses` found before mop gave up isn't kept" {
+    let f = kotlin_file("a.kt", "fun a() { ${std.text.repeat("bc", 5000)}(); b1() }", false)
+    let text = "rule x {\nfiled 2026-12-24\nreason \"r\"\nwhen {\nFirst is function\nFirst uses $SLOW_REGEX\n}\ninfo at First \"m\"\nkotlin { bad \"x\" }\n}"
+    let p = Program.link(parse_definitions(text)?)?
+    let answers = Answers.new()
+    answers.reads = MOST_READS - 1000000
+    let _ = p.solve_definition(p.definitions[0], f, [NONE], mut answers)
+    assert answers.gave_up
+    answers.gave_up = false
+    answers.reads = 0
+    assert p.solve_definition(p.definitions[0], f, [NONE], mut answers).len() == 1
 }
 
 test "a followed matcher can't negate the calls it follows" {

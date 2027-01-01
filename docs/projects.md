@@ -137,7 +137,7 @@ A rule about one library fits better in the [project's or team's own rules](rule
   or the like.
 - Whether something can be null is only known when it's written down. A rule about that misses
   `fun state() = saved` and `fun state(): Saved` with `typealias Saved = String?`. Nothing says so when that happens:
-  "not fully checked" is only about code that `mop` couldn't read, or where a rule had too many combinations to try.
+  "not fully checked" is only about code that `mop` couldn't read, or where a rule had too much to try.
 - Files with a part the parser didn't understand are listed as "not fully checked".
 - All branches of Swift's `#if` are read as if they were compiled together.
 - `--by` is taken on trust.

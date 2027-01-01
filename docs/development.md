@@ -38,7 +38,7 @@ reading is the right one, fix the script.
 ## Building
 
 ```sh
-blood build mop.main -o ./mop     # needs Blood 0.0.26 and Clang 16+
+blood build mop.main -o ./mop     # needs Blood 0.0.29 and Clang 16+
 blood test
 ```
 

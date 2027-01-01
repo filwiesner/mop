@@ -120,20 +120,20 @@ pub fn Answers.pass_on(mut a: Answers, mut to: Answers) {
 }
 
 /// Whether a call can be to a function with the name that a rule asks for, if it does.
-pub fn Program.could_be_named(p: Program, a: Atom, f: SourceFile, c: u64) -> bool {
+pub fn Program.could_be_named(p: Program, a: Atom, f: SourceFile, c: u64, mut answers: Answers) -> bool {
     if a.text.is_empty() {
         return true
     }
     let called = f.entities[c].name.clone()
     // `block.invoke()` is to `block`.
-    called.ends_with(".invoke") || f.names_behind(called).any({ n => p.text_matches(a, n) })
+    called.ends_with(".invoke") || f.names_behind(called).any({ n => p.text_matches(a, n, mut answers) })
 }
 
 /// The function or variable that a call is to, when the call can be in another file.
 priv fn Program.called_by(p: Program, a: Atom, f: SourceFile, c: u64, mut answers: Answers) -> u64 {
     let home = p.numbers.lookup(f.path) ?? NONE
     let (g, call) = p.at(f, c)
-    if g.entities[call].kind() != CALL || !p.could_be_named(a, g, call) {
+    if g.entities[call].kind() != CALL || !p.could_be_named(a, g, call, mut answers) {
         return NONE
     }
     let .Some(away) = elsewhere(c) else {

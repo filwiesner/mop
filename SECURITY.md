@@ -8,7 +8,8 @@ Only the latest release gets fixes.
 Rules come from the repositories in a project's `.mop/config`, and `mop` looks for new ones once a day, or as often as
 that file says. They only describe code. A rule can't run a program, write a file or use the network, and `mop` never
 runs anything from the repository it's in. Rules that nest too deeply or multiply too much are refused, or left out for
-a file when they'd take too long. The same goes for code that nests too deeply and for files over 50 MB.
+a file when they or their regexes would take too long. The same goes for code that nests too deeply and for files over
+50 MB.
 
 A few things are left for you to decide:
 
