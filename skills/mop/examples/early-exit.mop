@@ -1,0 +1,58 @@
+# Both alternatives find Exit. The rule can point to it through the matcher.
+private matcher exit(Loop, Exit) {
+  reason "An explicit return or throw inside a loop."
+
+  when swift {
+    any {
+      Loop contains return Exit
+      Loop contains throw Exit
+    }
+  }
+}
+
+# This also sees exits in nested closures and throws that are caught inside the loop.
+rule shop.import-every-row {
+  filed 2027-01-01
+  reason "One invalid row shouldn't stop the import of all the rows that follow."
+
+  when swift {
+    Fun is function
+    Fun named "importRows"
+    Fun contains loop Loop
+    exit(Loop, Exit)
+  }
+  warning at Exit "Record the failed row and continue with the next one"
+
+  swift {
+    bad """
+      func importRows() {
+          for row in rows {
+              guard row.valid else { return }
+              save(row)
+          }
+      }
+    """
+
+    bad """
+      func importRows() throws {
+          for row in rows {
+              if !row.valid { throw ImportError.invalid }
+              save(row)
+          }
+      }
+    """
+
+    good """
+      func importRows() {
+          guard ready else { return }
+          for row in rows {
+              guard row.valid else {
+                  recordFailure(row)
+                  continue
+              }
+              save(row)
+          }
+      }
+    """
+  }
+}

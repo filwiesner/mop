@@ -1,5 +1,5 @@
 ---
-name: mop-code-guidelines
+name: mop
 description: Work with mop, which checks Kotlin/Compose and Swift/SwiftUI code against a team's written guidelines. Use when mop or its Git hook reports a finding, when someone wants a code guideline, lint rule or review comment turned into a rule, when changing or testing .mop files or .mop/config, or when searching code by its structure with mop find.
 license: MIT
 compatibility: Needs the mop command, https://github.com/filwiesner/mop
@@ -36,8 +36,27 @@ repositories, and maybe a folder of its own. Agents draft rules, and a person ap
 
 ## Write or change a rule
 
-Read [references/writing-rules.md](references/writing-rules.md) first. It has a workflow, the language and the mistakes
-that are easy to make. You draft the rule and show what it finds. A person decides.
+Start with the [workflow](references/writing-rules.md#workflow). Look up the sections you need as you go:
+
+| Question | Where to look |
+|---|---|
+| How do I write a `.mop` file? | [Rule template](references/writing-rules.md#a-rule) and [conditions](references/writing-rules.md#conditions) |
+| Can I ask for this part? | [Parts by kind](references/writing-rules.md#what-has-which-parts), then `mop facts FILE` |
+| Can I tell which runs first? | [Order and branches](references/writing-rules.md#what-comes-first) |
+| Can I follow a call into another file? | [Matchers](references/writing-rules.md#matchers) and [limits](references/writing-rules.md#what-rules-cant-see) |
+| Why is the result wrong? | [Troubleshooting](references/troubleshooting.md) |
+
+**First draft:** `Fun has parameter Param` for a part, `Fun contains call Save` for code inside it. Always give the
+kind. Keep related conditions together in `not { … }`. Report at a name found outside `not`, `at-least` and `any`.
+When you use a name after `any`, make sure every alternative finds it.
+
+**Working examples** (run `mop test examples` from this skill's folder):
+
+- [Kotlin: a missing call](examples/missing-check.mop) — scope `not` to one function and test an unrelated call.
+- [Swift: two ways to exit](examples/early-exit.mop) — use a private matcher to report at either `return` or `throw`.
+
+Run `mop test` in the project, then check real code and a [scratch project](references/writing-rules.md#a-scratch-project).
+Show what the rule finds and which parts of the guideline it misses. A person decides.
 
 ## Choose what's checked
 
