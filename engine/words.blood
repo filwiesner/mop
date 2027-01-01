@@ -20,7 +20,7 @@ const WORDS_TEXT: str = """
     }
 
     matcher typed(Thing, name) {
-      reason "Has this type: it says so, or it's clear from the rest of the file, as in `val state = Foo()`."
+      reason "Has this type: it says so, or it's clear from the rest of the file, as in `val state = Foo()`. For types without a name there are the words `function-type` and `tuple`."
       when {
         any {
           all {
@@ -53,7 +53,7 @@ const WORDS_TEXT: str = """
     }
 
     matcher returns(Code, name) {
-      reason "Returns this type: it says so, or it's clear from the rest of the file, as in `fun load() = Foo()`. For something with a function type, what that returns."
+      reason "Returns this type: it says so, or it's clear from the rest of the file, as in `fun load() = Foo()`. For something with a function type, what that returns. Also takes `function-type` and `tuple`."
       when {
         any {
           all {

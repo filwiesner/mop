@@ -41,9 +41,11 @@ Otherwise ask all of this in one message, with what you'd suggest, and wait for 
    with a link in `~/.claude/skills` if they use Claude Code. In the project, you'll add `.mop/config` and a few lines
    to `AGENTS.md`, which everyone's agents will read.
 2. **Does the team have a repository with its own rules?** If so, you need its Git address.
-3. **Should new rules arrive on their own?** By default, a project uses new rules within an hour after they're
-   published. Pinned to a commit, they only change when someone changes the config. Suggest pinning the general rules,
-   and any other repository that the team doesn't control.
+3. **Should new rules arrive on their own?** By default, a project uses new rules within a day after they're
+   published. A line such as `update-hours 6` in the config changes that. With `update-hours 0`, this project only looks
+   with `mop update`, but still uses what another project on the computer got. Pinned to a commit, they only change when
+   someone changes the config.
+   Suggest pinning the general rules, and any other repository that the team doesn't control.
 4. **Which optional rules do they want?** Leave out the ones that don't fit the project.
    - `compose.collect-with-lifecycle`: `collectAsStateWithLifecycle` instead of `collectAsState`, so that collecting
      stops in the background. It's for Android apps with the `lifecycle-runtime-compose` library.
@@ -64,7 +66,7 @@ Otherwise ask all of this in one message, with what you'd suggest, and wait for 
 
 ## 3. Install the program and the skill
 
-Skip the program if `mop version` prints 0.2.1 or newer. If `mop` is installed but older, update it the way it
+Skip the program if `mop version` prints 0.2.2 or newer. If `mop` is installed but older, update it the way it
 was installed, so that there aren't two. Otherwise, if there's Homebrew on macOS or Linux:
 
 ```sh
@@ -162,7 +164,8 @@ Tell the person, briefly:
 - that the hook lets everything through when it can't find `mop`. Git apps and IDEs may have another `PATH` than the
   terminal.
 - how many findings each rule has, with an example of the most common ones. They can:
-  - **Leave them.** The hook and agents only look at changed code. This is a good start for most projects.
+  - **Leave them.** The hook and agents only report changed code. This is a good start for most projects.
   - **Turn a rule off** that doesn't suit the project: `mop ignore RULE --project --by WHO --reason WHY`
   - **Accept all that's there now** and keep the list empty from here on: `mop baseline . --by WHO`
+- that a change can make code elsewhere break a rule, which the hook doesn't report. `mop check .` in CI does.
 - how to try it: "Write a rule for this", next to some code they don't like.

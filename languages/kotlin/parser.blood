@@ -543,7 +543,7 @@ priv fn KotlinParser.type_itself(mut p: KotlinParser) -> TypeForm {
 
 /// Reads `(A, name: B) -> C`.
 priv fn KotlinParser.function_type(mut p: KotlinParser, mut t: TypeForm) {
-    t.name = "function"
+    t.words.push("function-type")
     let after = p.after_group(p.at)
     if after == NONE {
         p.skip_group()
@@ -699,6 +699,9 @@ priv fn KotlinParser.is_named_function(p: KotlinParser) -> bool {
 
 priv fn KotlinParser.type_alias(mut p: KotlinParser) {
     p.advance()
+    if p.kind() == .Name {
+        p.file.type_aliases.push(p.text(p.at))
+    }
     p.expect(.Name)
     p.skip_type_arguments_or_parameters()
     p.expect(.Assign)
@@ -750,7 +753,7 @@ priv fn KotlinParser.function(mut p: KotlinParser, move e: Draft, parent: u64, i
         p.type_of(me)
     }
     p.constraints(me)
-    if p.file.entities[me].type_name().is_empty() && p.kind() != .Assign {
+    if !p.file.entities[me].types.any({ t => t.0 == "type" }) && p.kind() != .Assign {
         p.file.entities[me].set_type(TypeForm { name: "Unit" })
     }
     p.own_body(me, me, me)

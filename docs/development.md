@@ -6,7 +6,7 @@
 |---|---|
 | `main.blood` | The command line |
 | `docs/` | These pages |
-| `rules/` | The general guidelines, and [how to change them](../rules/README.md) |
+| `mop-rules/` | The general guidelines, and [how to change them](../mop-rules/README.md) |
 | `engine/` | The rule language, matching, running examples, fetching them and ignoring findings |
 | `languages/` | What rules can see in a file: functions, parameters, calls and so on |
 | `languages/kotlin/` | Reading Kotlin with our own parser, and comparing it with the Kotlin compiler's |
@@ -17,19 +17,28 @@ A parser turns tokens straight into the things rules can see, without a syntax t
 has those, and `languages/nesting.blood` puts operators in the right order. To add a language, add it to `Lang` and write
 one like `languages/swift/`.
 
-After changing a parser, build `mop` and compare it with the language's own on a few codebases. Both scripts list every
+After changing a parser, build `mop` and compare it with the language's own on a few codebases. These scripts list every
 difference between the two:
 
 - `languages/kotlin/compare/run.sh PATH` needs Java 17, and downloads the Kotlin compiler the first time.
 - `languages/swift/compare/run.sh PATH` needs a Mac with Xcode, which has Swift's parser.
 
-Some differences are fine, because the compilers' side also has to choose what to call things. When mop's reading is the
-right one, fix the script.
+After changing how `Call calls Helper` finds a function, compare that with the compilers too:
+
+- `languages/kotlin/compare/calls.sh` and `languages/swift/compare/calls.sh` need the same as the scripts above. They
+  compile the small projects in `calls/` next to them, and fail when `mop` picks another function than the compiler.
+- Leaving a call unresolved is fine. `calls/unresolved.txt` lists those, and the scripts show what changed since. When
+  that's fine too, commit the new list.
+- To add a case, change one of those folders or add another one. Each has to compile on its own.
+- `mop facts PATH --calls` prints which function each call is to.
+
+Some differences between the parsers are fine, because the compilers' side also has to choose what to call things. When
+mop's reading is the right one, fix the script.
 
 ## Building
 
 ```sh
-blood build mop.main -o ./mop     # needs Blood 0.0.26 and Clang 16+
+blood build mop.main -o ./mop     # needs Blood 0.0.29 and Clang 16+
 blood test
 ```
 

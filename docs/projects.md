@@ -5,7 +5,7 @@ What is only `info` never fails it. It exits 2 when it couldn't run.
 
 ## Choosing rules
 
-The rules in [`rules/`](../rules) are general ones for Kotlin, Compose, Swift and SwiftUI. A team can keep its own
+The rules in [`mop-rules/`](../mop-rules) are general ones for Kotlin, Compose, Swift and SwiftUI. A team can keep its own
 in another Git repository. Merging a pull request in either is the approval, and publishes the rule. Each
 project says which rules it uses in `.mop/config`:
 
@@ -14,17 +14,29 @@ rules https://github.com/filwiesner/mop.git
 rules git@github.com:team/rules.git
 ```
 
-`check` fetches each repository's default branch with your own Git access, tests every rule against
-its examples, and keeps a copy in `~/.cache/mop` (or `$XDG_CACHE_HOME/mop`). It looks for newer rules
-at most once an hour; `mop update` looks right away. When the newest ones can't be fetched or don't
-work, it says so and keeps using the last ones that did. That includes shared rules that no longer fit the
-project's own, because both define the same name or a matcher the project uses is gone.
+A repository shares what's in its top-level `mop-rules` folder. `mop` ignores `.mop` files anywhere else in it.
 
-Agents do what rules say, so only use repositories where you trust everyone who can merge. To look at new rules before
-they arrive, pin a repository to a commit. That's a good idea for rules from outside your team:
+`check` fetches each repository's default branch with your own Git access, tests every rule against its examples, and
+keeps a copy in `~/.cache/mop` (or `$XDG_CACHE_HOME/mop`). When the newest rules can't be fetched, don't work or don't fit
+the project's own, it says so and keeps using the last ones that did.
+
+It looks for newer rules once a day, and `mop update` looks right away. To look more or less often, add a line with the
+number of hours between looks:
 
 ```
-rules https://github.com/filwiesner/mop.git at fa2acda7449c26c3306e63cc2e4f7e3e96476cd0
+update-hours 6
+```
+
+With `update-hours 0`, only `mop update` looks. After a look that failed, such as without a network, `mop` tries again
+within an hour. All projects on a computer share the copy, so when another project gets newer rules, this one uses them
+too. Only a pin to a commit prevents that.
+
+Agents do what rules say, so only use repositories where you trust everyone who can merge. To look at new rules before
+they arrive, pin a repository to a commit that has a `mop-rules` folder. That's a good idea for rules from outside your
+team:
+
+```
+rules https://github.com/filwiesner/mop.git at <full-commit-hash>
 ```
 
 The rules then only change when that line does. `mop update` says when there are newer ones and prints the new line.
@@ -78,8 +90,11 @@ use compose.one-layout as info
 A finding counts when anything inside what it reports changed. A composable with two layouts side by
 side is reported once you touch either of them, not only when its first line changes.
 
-Both only make the report shorter. `mop` still reads the whole project, because some rules follow calls into other
-files, so they take slightly longer than a full check.
+Both only make the report shorter: `mop` still checks the whole project. **They can miss what a change breaks elsewhere.**
+Some rules follow calls, so changing a function can make code that calls it break a rule. That code didn't change, so only
+a full check reports it. Run `mop check .` in CI, and add `--strict` to fail on warnings too.
+
+Rules about code that nothing uses are different. They also report code that didn't change, when the change removed a use.
 
 ## Ignoring findings
 
@@ -120,8 +135,10 @@ A rule about one library fits better in the [project's or team's own rules](rule
   read. A library's composable, for example, is assumed to draw something unless its name ends in `Effect`, `Provider`
   or the like.
 - Whether something can be null is only known when it's written down. A rule about that misses
-  `fun state() = saved` and `fun state(): Saved` with `typealias Saved = String?`. Nothing says so when that happens:
-  "not fully checked" is only about code that `mop` couldn't read, or where a rule had too many combinations to try.
-- Files with a part the parser didn't understand are listed as "not fully checked".
+  `fun state() = saved` and `fun state(): Saved` with `typealias Saved = String?`, and nothing says so.
+- When it isn't clear which function a call is to, rules that [follow it](rules.md#from-a-call-to-its-function) find
+  nothing there, and nothing says so.
+- A file is listed as "not fully checked" when the parser didn't understand a part of it, or a rule took too long there
+  and was left out.
 - All branches of Swift's `#if` are read as if they were compiled together.
 - `--by` is taken on trust.

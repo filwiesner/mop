@@ -23,11 +23,13 @@ of the project:
 mop install-hook
 ```
 
-It stops commits when `mop` finds an error or a warning in the changed code. It also stops
-them when the project's own rules, or anything else in `.mop`, can't be read, because nothing is checked then. Problems
-with fetching shared rules don't stop them. After updating `mop`, run `mop install-hook` again to get the newest hook.
-Worktrees share the hook, and it needs nothing from the branch except `.mop/config`. If there already is a
-`pre-commit` hook, it leaves that alone and prints what to add to it.
+It stops commits when `mop` finds an error or a warning in the changed code. It also stops them when the project's own
+rules, or anything else in `.mop`, can't be read, because nothing is checked then. Problems with fetching shared rules
+don't stop them. Worktrees share the hook. If there already is a `pre-commit` hook, it leaves that alone and prints what
+to add to it. After updating `mop`, run `mop install-hook` again to get the newest hook.
+
+Agents and the hook only see findings in changed code. A change can also make code elsewhere break a rule, so
+[run a full check in CI](projects.md#checking-new-code-only).
 
 Some agents run in a sandbox where `mop` can't fetch rules or save them. It then uses the copy it already
 has and says so. Run `mop update` once outside the sandbox to get one.

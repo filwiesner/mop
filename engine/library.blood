@@ -2,8 +2,16 @@ namespace mop
 
 /// Where a project says which rules it uses.
 pub const CONFIG_FILE: str = ".mop/config"
+/// Where a repository has the rules it shares. Other `.mop` files in it can be for tests or examples.
+const RULES_FOLDER: str = "mop-rules"
 
-const REFRESH_NS: i64 = 3_600_000_000_000
+const HOUR_NS: i64 = 3_600_000_000_000
+/// How old a look for newer rules can get before the next one, unless the config says.
+pub const DAY_NS: i64 = 24 * HOUR_NS
+/// Instead of an age, for only looking when `mop update` asks.
+pub const NEVER: i64 = std.i64.MAX
+/// A year.
+const MAX_UPDATE_HOURS: u64 = 8760
 const SECOND_NS: u64 = 1_000_000_000
 
 /// Something that stopped a command, in words for the person who ran it.
@@ -41,6 +49,8 @@ pub struct Config {
     pub is_library: bool = false
     /// Whether its own rules have to name the person to ask about them.
     pub needs_author: bool = false
+    /// How long to wait between looks for newer rules, from a line such as `update-hours 6`. `NEVER` for 0.
+    pub update_ns: Option<i64> = .None
 }
 
 /// A line such as `use compose.no-hashcode-key as warning`.
@@ -133,6 +143,14 @@ pub fn parse_config(text: str) -> Config fails { Problem } {
                 fail Problem { line, why: "`require` only knows `require author`, once" }
             }
             out.needs_author = true
+            continue
+        }
+        if name == "update-hours" {
+            let hours = std.num.parse_u64(value) ?? std.u64.MAX
+            if hours > MAX_UPDATE_HOURS || out.update_ns is .Some(_) {
+                fail Problem { line, why: "expected one line like `update-hours 6`, with a whole number from 1 to $MAX_UPDATE_HOURS, or 0 to only look with `mop update`" }
+            }
+            out.update_ns = .Some(if hours == 0 { NEVER } else { hours.to_i64() * HOUR_NS })
             continue
         }
         let words = std.text.split_whitespace(value)
@@ -329,12 +347,12 @@ pub fn is_address(source: str) -> bool {
 
 /// Everything a project's `sources` come to, and the Git repositories among them. A folder's rules
 /// can use those from the sources before it. When the newest shared rules don't fit the project's own,
-/// such as when both define the same name, it uses the last ones that did.
-pub fn load_sources(root: str, sources: Vec<str>, cache: str, force: bool) -> (Program, Vec<Library>) needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process } fails { Stop, std.sys.IoError, std.Malformed } {
+/// such as when both define the same name, it uses the last ones that did. `max_age` is for `fetch_rules`.
+pub fn load_sources(root: str, sources: Vec<str>, cache: str, max_age: i64) -> (Program, Vec<Library>) needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process } fails { Stop, std.sys.IoError, std.Malformed } {
     let newest: Vec<Library> = []
     for s in sources {
         if is_address(s) {
-            newest.push(fetch_rules(s, cache, force)?)
+            newest.push(fetch_rules(s, cache, max_age)?)
         } else if !(std.sys.Fs.exists(std.path.join(root, s)) ?? false) {
             fail Stop { why: "there's no folder with rules at ${std.path.join(root, s)}", is_in_project: true }
         }
@@ -398,8 +416,13 @@ pub fn put_together(root: str, sources: Vec<str>, fetched: Vec<Library>, at: str
     program
 }
 
+/// Older versions cached every rule in the repository, even for the same commit.
+priv fn repository_cache(cache: str, url: str) -> str {
+    std.path.join(std.path.join(cache, RULES_FOLDER), cache_name(url))
+}
+
 priv fn kept_file(url: str, root: str, cache: str) -> str {
-    std.path.join(std.path.join(std.path.join(cache, cache_name(url)), "used-by"), "${cache_name(root)}.mop")
+    std.path.join(std.path.join(repository_cache(cache, url), "used-by"), "${cache_name(root)}.mop")
 }
 
 /// Remembers these as the last ones that worked together with the project's own rules.
@@ -408,7 +431,7 @@ priv fn Library.keep_for(l: Library, root: str, cache: str) needs { std.sys.Fs }
     if read_copy(file, l.url) is .Some(k) && k.commit == l.commit {
         return
     }
-    std.sys.Fs.make_dir_all(std.path.join(std.path.join(cache, cache_name(l.url)), "used-by"))?
+    std.sys.Fs.make_dir_all(std.path.join(repository_cache(cache, l.url), "used-by"))?
     std.sys.Fs.write_atomic(file, std.bytes.of_str(copy_text(l.commit, l.program.authored())))?
 }
 
@@ -517,21 +540,25 @@ pub fn newest_commit(address: str, folder: str, interactive: bool) -> str needs 
     commit
 }
 
-/// The rules in a Git repository, through a tested copy in `cache`. Looks for newer ones when the
-/// last look was over an hour ago, or always with `force`. If those can't be fetched or don't work,
-/// the copy stays in use. Ones pinned to a commit never change, so they're only fetched once.
-pub fn fetch_rules(url: str, cache: str, force: bool) -> Library needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process } fails { Stop, std.sys.IoError, std.Malformed } {
-    let dir = std.path.join(cache, cache_name(url))
+/// The rules in a repository's `mop-rules` folder, through a tested copy in `cache`. Looks for newer ones when the
+/// last look was `max_age` nanoseconds ago, so always with 0, and only when there's no copy with `NEVER`.
+/// If those can't be fetched or don't work, the copy stays in use. Ones pinned to a commit never change,
+/// so they're only fetched once.
+pub fn fetch_rules(url: str, cache: str, max_age: i64) -> Library needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process } fails { Stop, std.sys.IoError, std.Malformed } {
+    let dir = repository_cache(cache, url)
     let file = std.path.join(dir, "rules.mop")
     let copy = read_copy(file, url)
     let problem = ""
     try {
         std.sys.Fs.make_dir_all(dir)?
-        if copy is .None || (pin_of(url).1.is_empty() && (force || is_due(dir))) {
-            look_for_newer(url, dir, force)?
+        if copy is .None || (pin_of(url).1.is_empty() && is_due(dir, max_age)) {
+            look_for_newer(url, dir, max_age)?
             copy = read_copy(file, url)
         }
-        problem = std.sys.Fs.read_text(looked_file(dir))?
+        // With `NEVER` or a pin, this version of mop may not have looked yet.
+        if std.sys.Fs.exists(looked_file(dir))? {
+            problem = std.sys.Fs.read_text(looked_file(dir))?
+        }
     } catch {
         // Agents often run in a sandbox that can only write to the project.
         std.sys.IoError { .. } => problem = "can't write to $cache; run `mop update` outside the sandbox"
@@ -542,12 +569,13 @@ pub fn fetch_rules(url: str, cache: str, force: bool) -> Library needs { std.sys
     library
 }
 
-priv fn look_for_newer(url: str, dir: str, force: bool) needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process } fails { std.sys.IoError } {
+priv fn look_for_newer(url: str, dir: str, max_age: i64) needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process } fails { std.sys.IoError } {
     std.sys.Fs.with_lock(std.path.join(dir, "lock"), .Exclusive) {
         // Another check may have done it while this one waited.
-        if force || read_copy(std.path.join(dir, "rules.mop"), url) is .None || is_due(dir) {
+        if read_copy(std.path.join(dir, "rules.mop"), url) is .None || is_due(dir, max_age) {
             let problem = try {
-                refresh(url, dir, force)?
+                // Only `mop update` looks no matter how long ago the last look was, and someone is there to type a password.
+                refresh(url, dir, max_age == 0)?
                 ""
             } catch {
                 Stop { why, .. } => why
@@ -565,14 +593,21 @@ priv fn looked_file(dir: str) -> str {
 }
 
 /// The file is written after every look, so its age says when that was.
-priv fn is_due(dir: str) -> bool needs { std.sys.Fs, std.sys.Clock } {
-    let looked = try {
-        std.sys.Fs.stat(looked_file(dir))?.modified.ns
+priv fn is_due(dir: str, max_age: i64) -> bool needs { std.sys.Fs, std.sys.Clock } {
+    if max_age == NEVER {
+        return false
+    }
+    let (looked, has_failed) = try {
+        (std.sys.Fs.stat(looked_file(dir))?.modified.ns, !std.sys.Fs.read_text(looked_file(dir))?.is_empty())
     } catch {
         _ => return true
     }
-    let age = std.sys.Clock.wall().ns - looked
-    age < 0 || age > REFRESH_NS
+    is_old(std.sys.Clock.wall().ns - looked, max_age, has_failed)
+}
+
+/// Whether to look again. After a look that failed, such as without a network, that's within an hour.
+priv fn is_old(age: i64, max_age: i64, has_failed: bool) -> bool {
+    age < 0 || age >= (if has_failed { std.num.min(max_age, HOUR_NS) } else { max_age })
 }
 
 const FROM_FILE: str = "# from "
@@ -596,9 +631,7 @@ priv fn read_copy(file: str, url: str) -> Option<Library> needs { std.sys.Fs } {
         let text = std.sys.Fs.read_text(file)?
         let first = text[..text.find("\n")?].clone()
         let definitions = definitions_in(text, url)?
-        .Some(Library { program: link(move definitions)?, url: url.clone(), commit: std.text.strip_prefix(first, "# ") ?? "" })
-    } catch {
-        _ => .None
+        Library { program: link(move definitions)?, url: url.clone(), commit: std.text.strip_prefix(first, "# ") ?? "" }
     }
 }
 
@@ -612,19 +645,31 @@ priv fn refresh(url: str, dir: str, interactive: bool) needs { std.sys.Fs, std.s
     if std.sys.Fs.exists(draft)? {
         std.sys.Fs.remove_tree(draft)?
     }
+    // Ask for file contents only on checkout. For a pin we need the default branch's history to verify it.
+    let clone: Vec<str> = ["-C", dir.clone(), "clone", "--quiet", "--no-checkout", "--filter=blob:none", "--single-branch", "--no-tags"]
     if pinned.is_empty() {
-        let _ = git(["-C", dir.clone(), "-c", "core.autocrlf=false", "clone", "--quiet", "--depth", "1", "--", address.clone(), draft.clone()], 120, interactive)?
-    } else {
-        let _ = git(["-C", dir.clone(), "clone", "--quiet", "--no-checkout", "--", address.clone(), draft.clone()], 120, interactive)?
+        clone.append_move(["--depth", "1"])
+    }
+    clone.append_move(["--", address.clone(), draft.clone()])
+    let _ = git(clone, 120, interactive)?
+    if !pinned.is_empty() {
         // GitHub also gives out commits from forks, which anyone can make.
         let is_on_branch: Option<str> = try git(["-C", draft.clone(), "merge-base", "--is-ancestor", commit.clone(), "HEAD"], 30, false)
         if is_on_branch is .None {
             fail Stop { why: "commit $commit isn't on the repository's default branch" }
         }
-        let _ = git(["-C", draft.clone(), "-c", "core.autocrlf=false", "checkout", "--quiet", "--detach", commit.clone()], 60, false)?
     }
+    let entry = git(["-C", draft.clone(), "ls-tree", "-d", commit.clone(), "--", RULES_FOLDER], 30, false)?
+    if !entry.starts_with("040000 tree ") {
+        let hint = if pinned.is_empty() { "" } else { ". Pin the rules to a newer commit that has one" }
+        fail Stop { why: "commit ${short(commit)} has no `$RULES_FOLDER` folder, and mop only looks for shared rules there$hint" }
+    }
+    // Cone mode would also include every file at the root. A sparse checkout fetches the files together.
+    let _ = git(["-C", draft.clone(), "sparse-checkout", "set", "--no-cone", "/$RULES_FOLDER/"], 30, false)?
+    let _ = git(["-C", draft.clone(), "-c", "core.autocrlf=false", "checkout", "--quiet", "--detach", commit.clone()], 120, interactive)?
+    let folder = std.path.join(draft, RULES_FOLDER)
     let p = try {
-        compile(draft, [])?
+        compile(folder, [])?
     } catch {
         Stop { why } => fail Stop { why: "commit ${short(commit)} doesn't work here: ${why.replace("$draft/", "")}" }
     }
