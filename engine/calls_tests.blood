@@ -355,9 +355,71 @@ test "a matcher goes on from a function in another file, also when it follows ca
     }
 }
 
+test "calls are followed through as many files as it takes, also through what's in between" {
+    let files: Vec<SourceFile> = [
+        read_code(.Swift, "a.swift", "func first() { middle() }\nfunc plain() { quiet() }", false)
+        read_code(.Swift, "b.swift", "func middle() { deep(); deep() }\nfunc deep() { log() }\nfunc log() { print() }\nfunc quiet() { silent() }\nfunc silent() {}", false)
+    ]
+    let uses = "matcher demo.body(Fun, Body) {\nreason \"r\"\nwhen { Fun has body Body }\n}"
+    for next in ["Next contains call Log", "Next has body Body\nBody contains call Log", "demo.body(Next, Body)\nBody contains call Log", "Next has body Body\nBody contains call Log\nBody lines 1"] {
+        let lines = "Fun contains call Call\nCall calls Next\n$next\nLog named \"log\"\nLog calls Last\nLast contains call Print"
+        let back = std.text.split(lines, "\n")
+        back.reverse()
+        for body in [lines.clone(), std.text.join([b.clone() for b in back], "\n")] {
+            let logs = "$uses\nmatcher demo.logs(Fun) {\nreason \"r\"\nwhen {\n$body\n}\n}"
+            let here = body.replace("Fun", "Helper")
+            for (conditions, more) in [("demo.logs(Helper)", logs), (here, uses.clone())] {
+                assert found_among("Found calls Helper\n$conditions", more, files)? == "a:middle"
+                assert found_among("Found calls Helper\nnot {\n$conditions\n}", more, files)? == "a:quiet b:deep b:deep b:log b:silent"
+                assert found_among("Found calls Helper\nat-least 2 Call {\nHelper contains call Call\n$conditions\n}", more, files)? == "a:middle"
+            }
+        }
+    }
+}
+
+test "what's in this file doesn't say where a function that uses it is" {
+    let files: Vec<SourceFile> = [
+        read_code(.Swift, "a.swift", "struct Editor {\n  @FocusState var isOn: Bool\n  func go() { isOn = false; edit(); idle() }\n}", false)
+        read_code(.Swift, "b.swift", "extension Editor {\n  func edit() { move { isOn = true } }\n  func idle() {}\n}", false)
+    ]
+    for lines in ["Helper uses Focus\nFound calls Helper", "Found calls Helper\nHelper uses Focus"] {
+        assert found_among("Type contains call Found\nType has property Focus\nFocus named \"isOn\"\n$lines", "", files)? == "a:edit"
+    }
+    for body in ["Inner uses Focus\nStep contains call Inner", "Step contains call Inner\nInner uses Focus"] {
+        assert found_among("Type contains call Found\nType has property Focus\nFocus named \"isOn\"\nFound calls Helper\ndemo.focuses(Helper, Focus)", "matcher demo.focuses(Step, Focus) {\nreason \"r\"\nwhen {\n$body\n}\n}", files)? == "a:edit"
+    }
+}
+
+test "functions that call each other are found wherever the calls lead" {
+    let files: Vec<SourceFile> = [
+        read_code(.Swift, "a.swift", "func one() { two() }\nfunc alone() { done() }", false)
+        read_code(.Swift, "b.swift", "func two() { one() }\nfunc done() {}", false)
+    ]
+    for lines in ["Found contains call There\nThere calls Other\nOther contains call Back\nBack calls Found", "Back calls Found\nOther contains call Back\nThere calls Other\nFound contains call There"] {
+        let found = found_among(lines, "", files)?
+        assert found.contains("a:one") && found.contains("b:two") && !found.contains("alone") && !found.contains("done")
+    }
+}
+
+test "names are checked in the order that they're written in" {
+    for (conditions, is_fine) in [
+        ("Found calls Helper\nnot Call has receiver On\nHelper contains call Call\nCall calls Next", false)
+        ("Found calls Helper\nat-least 2 On {\nCall has receiver On\n}\nHelper contains call Call\nCall calls Next", false)
+        ("Found calls Helper\nat-least 2 Call {\nHelper contains call Call\n}\nCall calls Next", false)
+        ("Found calls Helper\nHelper contains call Call\nnot Call has receiver On\nCall calls Next", true)
+        ("Found calls Helper\nHelper contains call Call\nat-least 2 On {\nCall has receiver On\n}\nCall calls Next", true)
+        ("Found contains call Call\nnot Call has receiver On\nCall calls Found", true)
+        ("Found contains call Call\nat-least 2 On {\nCall has receiver On\n}\nCall calls Found", true)
+    ] {
+        let linked = try Program.link(parse_definitions("rule x {\nfiled 2026-12-31\nreason \"r\"\nwhen {\n$conditions\n}\ninfo at Found \"m\"\nswift { bad \"x\" }\n}")?)
+        assert linked.is_ok() == is_fine
+    }
+}
+
 test "a `not` comes after what finds its variables, however calls are followed" {
-    let files: Vec<SourceFile> = [read_code(.Swift, "a.swift", "func go() { go() }\nfunc other() { self.other() }", false)]
-    assert found_among("Found contains call Call\nnot Call has receiver On\nCall calls Found", "", files)? == "a:go"
+    let files: Vec<SourceFile> = [read_code(.Swift, "a.swift", "func go() { go() }\nfunc other() { self.other() }\nfunc many(_ a: Int, _ b: Int) { many(1, 2) }", false)]
+    assert found_among("Found contains call Call\nnot Call has receiver On\nCall calls Found", "", files)? == "a:go a:many"
+    assert found_among("Found contains call Call\nat-least 2 Value {\nCall has argument Value\n}\nCall calls Found", "", files)? == "a:many"
 }
 
 test "a Swift extension passes on that it's private" {

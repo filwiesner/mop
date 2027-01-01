@@ -146,7 +146,7 @@ priv fn Order.find_away(mut l: Order, order: Vec<u64>) -> Set<u64> {
     for k in order {
         let found: Vec<u64> = []
         for v in l.all[k].variants {
-            let (_, later) = l.sides(v.conditions, [], [])
+            let (_, later) = here_and_away(l.links(v.conditions), [], [])
             found.append_move(later)
         }
         l.away[k] = [found.contains(i) for i in 0..l.all[k].params]
@@ -248,7 +248,7 @@ priv fn Order.away_in(l: Order, c: Condition) -> Vec<u64> {
             let .Some(k) = l.numbers.lookup(matcher) else { return [] }
             [args[i] for i in 0..args.len() if i < l.away[k].len() && l.away[k][i]]
         }
-        .All(inner) => l.sides(inner, [], []).1
+        .All(inner) => here_and_away(l.links(inner), [], []).1
         .Any(inner) => {
             let out: Vec<u64> = []
             for i in inner {
@@ -265,18 +265,50 @@ priv fn Condition.can_find(c: Condition) -> bool {
     !(c is .Not(_)) && !(c is .AtLeast { .. })
 }
 
-/// Adds everything that `conditions` connect to what's in `known`, apart from what's in `without`.
-priv fn connect(conditions: [Condition], mut known: Vec<u64>, without: Vec<u64>) {
+/// Whether everything that this is about has to be in one file. Two things can have the same name or code in different
+/// files, and code can use what's in another one. A matcher can ask that too.
+priv fn Condition.is_in_one_file(c: Condition) -> bool {
+    c is .Test(a) && !(a.verb is .Uses | .Named | .Written)
+}
+
+/// What one condition is about, worked out once for all the questions about the order.
+priv struct Link {
+    about: Vec<u64>
+    /// What calls lead to. The rest is where they come from.
+    given: Vec<u64>
+    can_find: bool
+    is_in_one_file: bool
+}
+
+priv fn Order.links(l: Order, conditions: Vec<Condition>) -> Vec<Link> {
+    [Link { about: c.variables(), given: l.away_in(c), can_find: c.can_find(), is_in_one_file: c.is_in_one_file() } for c in conditions]
+}
+
+/// Which links `connect` goes along.
+@derive(Copy, Eq)
+priv enum Along {
+    /// Those that stay in one file for sure, without what calls lead to.
+    OneFile
+    /// From one thing to another that it's said to be connected to, but not through a call.
+    Near
+    /// Those, and from calls to their functions.
+    Calls
+    /// Everything, in any direction.
+    All
+}
+
+/// Adds everything that `links` connect to what's in `known`, apart from what's in `without`.
+priv fn connect(links: [Link], along: Along, mut known: Vec<u64>, without: Vec<u64>) {
     let grew = true
     while grew {
         grew = false
-        for c in conditions {
-            let about = c.variables()
-            if !c.can_find() || !about.any({ v => known.contains(v) }) {
+        for one in links {
+            let is_left_out = !one.can_find || (along == .OneFile && (!one.is_in_one_file || !one.given.is_empty()))
+            if is_left_out || !one.about.any({ v => known.contains(v) && (along == .All || !one.given.contains(v)) }) {
                 continue
             }
-            for v in about {
-                if !known.contains(v) && !without.contains(v) {
+            for v in one.about {
+                if !known.contains(v) && !without.contains(v) && (along is .Calls | .All || !one.given.contains(v)) {
                     known.push(v)
                     grew = true
                 }
@@ -285,45 +317,59 @@ priv fn connect(conditions: [Condition], mut known: Vec<u64>, without: Vec<u64>)
     }
 }
 
-/// The variables on the side of the calls in some conditions, and those on the side of the functions that they're to, which
-/// can be in another file. Both are empty when nothing can be. Before these conditions, what's in `known` has a value
-/// already, and what's in `away` can be in another file.
-priv fn Order.sides(l: Order, conditions: Vec<Condition>, known: Vec<u64>, away: Vec<u64>) -> (Vec<u64>, Vec<u64>) {
-    let given = [l.away_in(c) for c in conditions]
-    let functions = [v for v in variables_of(conditions) if away.contains(v)]
-    for g in given {
-        functions.append_move(g.clone())
+/// The variables in the file that's being checked, and those that can be in another one because a call leads there, however
+/// many steps it takes. Both are empty when nothing can be. Before these conditions, what's in `known` has a value already,
+/// and what's in `away` can be in another file.
+priv fn here_and_away(links: Vec<Link>, known: Vec<u64>, away: Vec<u64>) -> (Vec<u64>, Vec<u64>) {
+    let functions: Vec<u64> = []
+    for one in links {
+        for v in one.about {
+            if !functions.contains(v) && (away.contains(v) || one.given.contains(v)) {
+                functions.push(v)
+            }
+        }
     }
     if functions.is_empty() {
         return ([], [])
     }
-    // What the first call is connected to without its function.
-    let about_functions = [conditions[i].clone() for i in 0..conditions.len() if given[i].is_empty() && conditions[i].can_find() && conditions[i].variables().any({ v => functions.contains(v) })]
     let start = [v for v in known if !away.contains(v)]
-    // What's connected to a function that has a value already is in its file, and so are the calls there.
-    let around_functions = [v for v in known if away.contains(v)]
-    let goes_on = !around_functions.is_empty()
-    connect([conditions[i].clone() for i in 0..conditions.len() if given[i].is_empty()], mut around_functions, start)
-    let any_caller: Vec<u64> = []
-    for i in 0..conditions.len() {
-        if given[i].is_empty() {
-            continue
+    connect(links, .OneFile, mut start, functions)
+    // A call in a function that another call leads to is in the file of that function, also through its body or a matcher.
+    let linked = functions.clone()
+    connect(links, .Near, mut linked, start)
+    for one in links {
+        if !one.given.is_empty() {
+            start.append_move([v for v in one.about if !linked.contains(v) && !start.contains(v)])
         }
-        for v in conditions[i].variables() {
-            if !functions.contains(v) {
-                any_caller.push(v)
-                if !around_functions.contains(v) && !about_functions.any({ a => a.variables().contains(v) }) {
-                    start.push(v)
-                }
+    }
+    connect(links, .Near, mut start, linked)
+    // When functions call each other in a circle, one of the calls has to be in this file.
+    let reached = start.clone()
+    reached.append_move([v for v in known if away.contains(v)])
+    connect(links, .Calls, mut reached, [])
+    loop {
+        // The last one that none before it lead to isn't led to by any other circle.
+        let first = NONE
+        let tried = reached.clone()
+        for one in links {
+            let callers = if one.given.is_empty() { [] } else { [v for v in one.about if !one.given.contains(v)] }
+            if !callers.is_empty() && !callers.any({ v => tried.contains(v) }) {
+                first = callers[0]
+                tried.push(first)
+                connect(links, .Calls, mut tried, [])
             }
         }
+        if first == NONE {
+            break
+        }
+        reached.push(first)
+        connect(links, .Calls, mut reached, [])
+        let here: Vec<u64> = [first]
+        connect(links, .OneFile, mut here, functions)
+        start.append_move([v for v in here if !start.contains(v)])
     }
-    if start.is_empty() && !any_caller.is_empty() && !goes_on {
-        start.push(any_caller[0])
-    }
-    connect([c.clone() for c in conditions if !c.variables().any({ v => functions.contains(v) })], mut start, [])
     let later = functions
-    connect(conditions, mut later, start)
+    connect(links, .All, mut later, start)
     (start, later)
 }
 
@@ -331,52 +377,68 @@ priv fn Order.sides(l: Order, conditions: Vec<Condition>, known: Vec<u64>, away:
 /// what that's connected to. What's named on its own is only looked for in the file that's being checked, so `Helper is
 /// function` has to come later. All of them have to be true, so the order doesn't change anything else.
 priv fn Order.arranged(mut l: Order, conditions: Vec<Condition>, known: Vec<u64>, away: Vec<u64>) -> Vec<Condition> fails { BadDefinition } {
-    let (start, later) = l.sides(conditions, known, away)
-    let order: Vec<Condition> = []
-    if later.is_empty() {
-        order = conditions.clone()
-    } else {
-        // `not` has to come after what finds its variables, which can be a condition that comes later.
-        let first = [!c.variables().any({ v => later.contains(v) }) for c in conditions]
-        let found_first = known.clone()
-        let found_later: Vec<u64> = []
-        for i in 0..conditions.len() {
-            if conditions[i].can_find() {
-                if first[i] { found_first.append_move(conditions[i].variables()) } else { found_later.append_move(conditions[i].variables()) }
-            }
-        }
-        for i in 0..conditions.len() {
-            first[i] = first[i] && (conditions[i].can_find() || !conditions[i].variables().any({ v => found_later.contains(v) && !found_first.contains(v) }))
-        }
-        order = [conditions[i].clone() for i in 0..conditions.len() if first[i]]
-        let left = [conditions[i].clone() for i in 0..conditions.len() if !first[i]]
-        let found = start
-        found.append_move(known.clone())
-        found.append_move(variables_of(order))
-        while !left.is_empty() {
-            let at = 0
-            for i in 0..left.len() {
-                if l.is_next(left[i], left, found) {
-                    at = i
-                    break
-                }
-            }
-            found.append_move(left[at].variables())
-            order.push(left[at].clone())
-            left = [left[i].clone() for i in 0..left.len() if i != at]
-        }
-    }
+    let links = l.links(conditions)
+    let (start, later) = here_and_away(links, known, away)
+    let order = if later.is_empty() { [i for i in 0..conditions.len()] } else { in_order(links, known, start, later) }
     let all_away = away.clone()
     all_away.append_move(later)
     let found = known.clone()
     let out: Vec<Condition> = []
-    for c in order {
-        out.push(if c is .Test(a) && a.verb == .CallsDeclared { .Test(a.only_named(order)) } else { l.arranged_inside(c, found, all_away)? })
-        if c.can_find() {
-            found.append_move(c.variables())
+    for i in order {
+        out.push(if conditions[i] is .Test(a) && a.verb == .CallsDeclared { .Test(a.only_named(conditions)) } else { l.arranged_inside(conditions[i], found, all_away)? })
+        if links[i].can_find {
+            found.append_move(links[i].about.clone())
         }
     }
     out
+}
+
+/// The places of the conditions in the order to try them in: each time the first one that's as good as any.
+priv fn in_order(links: Vec<Link>, known: Vec<u64>, start: Vec<u64>, later: Vec<u64>) -> Vec<u64> {
+    let found = known.clone()
+    let left = [i for i in 0..links.len()]
+    let out: Vec<u64> = []
+    while !left.is_empty() {
+        let (best, at): (u64, u64) = (NONE, 0)
+        for i in 0..left.len() {
+            let wait = links[left[i]].wait(links, left, found, start, later)
+            if wait < best {
+                best = wait
+                at = i
+            }
+            if best == 0 {
+                break
+            }
+        }
+        let next = left[at]
+        if links[next].can_find {
+            found.append_move(links[next].about.clone())
+        }
+        out.push(next)
+        left = [i for i in left if i != next]
+    }
+    out
+}
+
+/// How long a condition should wait for others. It can be tried once this is less than 3.
+priv fn Link.wait(one: Link, links: Vec<Link>, left: Vec<u64>, found: Vec<u64>, start: Vec<u64>, later: Vec<u64>) -> u64 {
+    let is_here = !one.about.any({ v => later.contains(v) })
+    if !one.can_find {
+        // `not` and `at-least` come after everything that finds what they're about.
+        let is_ready = one.about.all({ v => found.contains(v) || !left.any({ i => links[i].can_find && links[i].about.contains(v) }) })
+        return if !is_ready { 4 } else if is_here { 0 } else { 1 }
+    }
+    if is_here {
+        return 0
+    }
+    // It goes from calls to functions, and not the other way.
+    let from = [v for v in one.about if !one.given.contains(v)]
+    let has_start = (if from.is_empty() { one.about } else { from }).any({ v => found.contains(v) || start.contains(v) })
+    if !has_start {
+        return 3
+    }
+    // `Helper uses Focus` would only look for `Helper` in this file when it goes from a `Focus` that's here.
+    if !one.given.is_empty() || from.any({ v => found.contains(v) && later.contains(v) }) || from.all({ v => found.contains(v) }) { 1 } else { 2 }
 }
 
 /// A call to a function whose name one of these conditions says, so that other calls don't have to be worked out.
@@ -390,18 +452,6 @@ priv fn Atom.only_named(a: Atom, conditions: Vec<Condition>) -> Atom {
         }
     }
     next
-}
-
-/// Whether a condition can be tried next, because it goes on from what's found.
-priv fn Order.is_next(l: Order, c: Condition, left: Vec<Condition>, found: Vec<u64>) -> bool {
-    let about = c.variables()
-    if !c.can_find() {
-        return about.all({ v => found.contains(v) || !left.any({ o => o.can_find() && o.variables().contains(v) }) })
-    }
-    // It goes from calls to functions, and not the other way.
-    let given = l.away_in(c)
-    let callers = [v for v in about if !given.contains(v)]
-    (if callers.is_empty() { about } else { callers }).any({ v => found.contains(v) })
 }
 
 priv fn Order.arranged_inside(mut l: Order, c: Condition, known: Vec<u64>, away: Vec<u64>) -> Condition fails { BadDefinition } {
