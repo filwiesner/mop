@@ -1,0 +1,171 @@
+namespace mop
+
+/// Where a path sits: its project's root, which has a `.mop` or `.git`, and the absolute path.
+pub struct Place {
+    pub root: str
+    pub path: str
+    /// Others in the same project, when several are given.
+    pub more: Vec<str> = []
+    /// Rules to turn on for this run, or the first parts of the names of several.
+    pub use_too: Vec<str> = []
+}
+
+/// Like `path_from`, without any `..` in it.
+priv fn full_path(system: std.path.PathFlavor, folder: str, given: str) -> str {
+    let full = std.path.normalize_in(system, path_from(system, folder, given))
+    if system is .Windows { full.replace("\\", "/") } else { full }
+}
+
+/// Whether a path is that of a folder with rules that the project in `root` names as `source`, or is in it.
+pub fn is_in_source(system: std.path.PathFlavor, root: str, source: str, path: str) -> bool {
+    let folder = full_path(system, root, source)
+    path == folder || std.path.is_under_in(system, path, folder)
+}
+
+/// The folder that a file is in.
+priv fn folder_of(system: std.path.PathFlavor, file: str) -> str {
+    std.path.parent_in(system, file) ?? "/"
+}
+
+/// Finds the project that a path is in. A relative path starts from `folder`.
+pub fn locate(folder: str, path: str) -> Place needs { std.sys.Fs } fails { Stop } {
+    let system = std.path.host_flavor()
+    let full = full_path(system, folder, path)
+    if !(std.sys.Fs.exists(full) ?? false) {
+        fail Stop { why: "$path doesn't exist" }
+    }
+    let root = full.clone()
+    loop {
+        if (std.sys.Fs.exists(std.path.join(root, ".mop")) ?? false) || (std.sys.Fs.exists(std.path.join(root, ".git")) ?? false) {
+            return Place { root, path: full }
+        }
+        let up = std.path.parent_in(system, root) ?? ""
+        if up.is_empty() || up == root {
+            break
+        }
+        root = up
+    }
+    let top = if Lang.from_path(full) is .Some(_) && !is_folder(full) { folder_of(system, full) } else { full.clone() }
+    Place { root: top, path: full }
+}
+
+/// The place of one or more paths, which all have to be in one project.
+pub fn locate_all(folder: str, paths: [str]) -> Place needs { std.sys.Fs } fails { Stop } {
+    let place = locate(folder, paths[0])?
+    for i in 1..paths.len() {
+        let other = locate(folder, paths[i])?
+        if other.root != place.root {
+            fail Stop { why: "${paths[i]} isn't in the same project as ${paths[0]}; check them one after the other" }
+        }
+        place.more.push(other.path.clone())
+    }
+    place
+}
+
+pub fn configuration(root: str) -> Config needs { std.sys.Fs } fails { Stop, std.sys.IoError, std.Malformed } {
+    let path = std.path.join(root, CONFIG_FILE)
+    if !std.sys.Fs.exists(path)? {
+        fail Stop { why: "$path doesn't exist; it should have a line like `rules git@github.com:team/rules.git`" }
+    }
+    try {
+        parse_config(read_file(path)?)?
+    } catch {
+        Problem { line, why } => fail Stop { why: "$path:$line: $why", is_in_project: true }
+        e => fail e
+    }
+}
+
+/// The project's config, which it might not have when `--rules` is used.
+pub fn project_config(root: str) -> Config needs { std.sys.Fs } fails { Stop, std.sys.IoError, std.Malformed } {
+    if std.sys.Fs.exists(std.path.join(root, CONFIG_FILE))? { configuration(root)? } else { Config { versions: Map.new() } }
+}
+
+priv fn is_folder(path: str) -> bool needs { std.sys.Fs } {
+    try { std.sys.Fs.stat(path)?.kind == .Dir } catch { _ => false }
+}
+
+/// The source files that a place covers, each of them once.
+pub fn source_paths(place: Place) -> Vec<str> needs { std.sys.Fs, std.tasks.Tasks } {
+    let out: Vec<str> = []
+    let seen: Set<str> = Set.new()
+    let given: Vec<str> = [place.path.clone()]
+    given.append_move(place.more.clone())
+    for path in given {
+        // A folder can be called `GRDB.swift`.
+        let is_file = Lang.from_path(path) is .Some(_) && !is_folder(path)
+        let files: Vec<str> = if is_file { [path.clone()] } else { sources_in(path) }
+        for file in move files {
+            if seen.insert(file.clone()) {
+                out.push(move file)
+            }
+        }
+    }
+    out
+}
+
+/// How many files are read or checked at the same time. Each takes a little more memory. On an M5 Pro, 10 are a fifth faster
+/// than 6 for 7,000 files.
+const FILES_AT_ONCE: u64 = 10
+
+/// How many levels of folders are listed one after the other. What's below them is listed at the same time.
+const LEVELS_FIRST: u64 = 2
+
+/// How many walks list the folders below those. Each walk reads the `.gitignore` files above its folders once, so one for
+/// every folder is slow when there are many.
+const MOST_WALKS: u64 = 40
+
+/// The source files in a folder, apart from those that Git ignores, in the order that one walk through all of it has.
+priv fn sources_in(folder: str) -> Vec<str> needs { std.sys.Fs, std.tasks.Tasks } {
+    let top = listed([folder.clone()], .Some(LEVELS_FIRST))
+    // Walks take turns in choosing a folder, because large ones are often next to each other. A walk that starts further
+    // down still follows the `.gitignore` files above it.
+    let turns: Vec<Vec<str>> = []
+    let count: u64 = 0
+    for f in top[0] {
+        if f.is_folder {
+            if count < MOST_WALKS {
+                turns.push([])
+            }
+            turns[count % MOST_WALKS].push(f.path.clone())
+            count += 1
+        }
+    }
+    let below = std.tasks.for_n_bounded(turns.len(), FILES_AT_ONCE, { w => listed(turns[w], .None) })
+    let out: Vec<str> = []
+    let at: u64 = 0
+    // Paths are moved, because a large project has many.
+    for f in move std.mem.take(mut top[0]) {
+        if f.is_folder {
+            for inner in move std.mem.take(mut below[at % MOST_WALKS][at / MOST_WALKS]) {
+                out.push(inner.path)
+            }
+            at += 1
+        } else {
+            out.push(f.path)
+        }
+    }
+    out
+}
+
+/// A source file, or a folder that wasn't gone into.
+priv struct Listed {
+    path: str
+    is_folder: bool
+}
+
+/// For each of these folders, the source files in it and the folders that are `levels` down.
+priv fn listed(folders: Vec<str>, levels: Option<u64>) -> Vec<Vec<Listed>> needs { std.sys.Fs } {
+    let out: Vec<Vec<Listed>> = [[] for _ in folders]
+    let options = walk.Options.from_strs(folders)
+    options.max_depth = levels
+    let w = walk.Walk.new(options)
+    while w.next() is .Some(e) {
+        let path = portable(e.path.to_str_lossy())
+        let is_folder = e.kind == .Dir && levels == .Some(e.depth)
+        if is_folder || (e.kind == .File && Lang.from_path(path) is .Some(_)) {
+            // `root_at` is already at the next one.
+            out[w.root_at - 1].push(Listed { path, is_folder })
+        }
+    }
+    out
+}
