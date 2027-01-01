@@ -617,7 +617,8 @@ priv fn without_others(conditions: Vec<Condition>, dependent: Set<str>, mut know
         let is_kept = !c.takes_others(dependent) && !about.any({ v => lost.contains(v) })
         if is_kept {
             out.push(c.clone())
-        } else if c is .Use { matcher, args, texts, gives_text, line } && dependent.contains(matcher) {
+        } else if c is .Use { matcher, args, texts, gives_text, line } && dependent.contains(matcher) && !args.any({ v => lost.contains(v) }) {
+            // One about something in `lost` could be true in another file.
             out.push(.Use { matcher: outline_of(matcher), args: args.clone(), texts: texts.clone(), gives_text: gives_text.clone(), line })
         }
         for v in about {

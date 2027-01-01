@@ -247,6 +247,18 @@ test "a tap that moves the focus is told apart from others with the same names" 
     assert std.text.join(lines, " ") == "5 6 12"
 }
 
+test "a file is kept when what a matcher needs is in the file of the function" {
+    let logs = "matcher demo.logs(Fun) {\nreason \"r\"\nwhen {\nFun contains call Call\nCall calls Next\nNext contains call Log\nCall named \"deep\"\n}\n}"
+    let calls = read_code(.Swift, "a.swift", "func first() { middle() }", false)
+    for conditions in ["Found calls Helper\ndemo.logs(Helper)", "demo.logs(Helper)\nFound calls Helper"] {
+        let p = Program.link(parse_definitions("$logs\nrule x {\nfiled 2026-12-31\nreason \"r\"\nwhen {\n$conditions\n}\ninfo at Found \"m\"\nswift { bad \"x\" }\n}")?)?
+        assert p.glance(calls, [p.find("x") ?? NONE], mut Answers.new()).is_needed
+    }
+    // One that's about the file itself still says that it isn't needed.
+    let p = Program.link(parse_definitions("$logs\nrule x {\nfiled 2026-12-31\nreason \"r\"\nwhen {\nFound is function\ndemo.logs(Found)\n}\ninfo at Found \"m\"\nswift { bad \"x\" }\n}")?)?
+    assert !p.glance(calls, [p.find("x") ?? NONE], mut Answers.new()).is_needed
+}
+
 test "regexes count for calls to other files too" {
     let files: Vec<SourceFile> = [
         read_code(.Swift, "a.swift", "func go() { edit() }", false)
