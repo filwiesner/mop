@@ -18,7 +18,7 @@ pub struct Program {
     /// The numbers of the project's files, and their packages.
     priv numbers: Map<str, u64> = Map.new()
     priv packages: Vec<str> = []
-    /// Where the project's Kotlin functions and Swift types are used.
+    /// Where the project's Kotlin functions and types are used.
     priv uses: Uses = Uses {}
     /// The matchers named by `calls`, `used-in` and `used-outside`.
     priv follows: Vec<str> = []
@@ -44,7 +44,7 @@ pub struct Program {
 
 /// What a file or a project uses. Files and entities are numbers here, because a large project has a million uses.
 priv struct Uses {
-    /// "kotlin name" of a function or "swift name" of a type, and its place in `all`.
+    /// The language and the `used_name` of a function or type, and its place in `all`.
     names: Map<str, u64> = Map.new()
     all: Vec<Vec<Use>> = []
     /// What the uses in each file can be in.
@@ -75,10 +75,10 @@ priv struct Owner {
 
 /// What one file declares and uses.
 priv struct FileUses {
-    /// Kotlin functions and Swift types.
+    /// Kotlin functions and types, by their `used_name`.
     declared: Vec<(str, u64)> = []
     owners: Vec<Owner> = []
-    /// Names, and the closest owner they're used in. Each is listed once.
+    /// The same names, and the closest owner they're used in. Each is listed once.
     used: Vec<(str, u32)> = []
     passed: Vec<u64> = []
 }
@@ -858,12 +858,15 @@ pub fn Program.is_about_uses(p: Program, rule: u64) -> bool {
     })
 }
 
-/// Whether `used-in` can tell where this is used: a Kotlin function or a Swift type.
+/// Whether `used-in` can tell where this is used: a type or a Kotlin function.
 priv fn has_known_uses(lang: Lang, e: Entity) -> bool {
-    match lang {
-        .Kotlin => e.kind() == FUNCTION
-        .Swift => TYPE_MARKS.has(e.kind())
-    }
+    TYPE_MARKS.has(e.kind()) || (lang == .Kotlin && e.kind() == FUNCTION)
+}
+
+/// What uses of a function or type are listed under. In Kotlin they can share a name without sharing their uses, as with
+/// the function `Card` and a parameter of the class `Card`.
+priv fn used_name(lang: Lang, is_type: bool, name: str) -> str {
+    if lang == .Kotlin && is_type { ":$name" } else { name.clone() }
 }
 
 /// What a file declares and uses. Only knows names, so things that share one share their uses too.
@@ -871,7 +874,7 @@ priv fn uses_in(f: SourceFile) -> FileUses {
     let out = FileUses { passed: passed_in(f) }
     for i in 0..f.entities.len() {
         if has_known_uses(f.lang, f.entities[i]) {
-            out.declared.push((f.entities[i].name.clone(), i))
+            out.declared.push((used_name(f.lang, f.entities[i].kind() != FUNCTION, f.entities[i].name), i))
         }
     }
     let seen: Map<str, Vec<u32>> = Map.new()
@@ -879,6 +882,9 @@ priv fn uses_in(f: SourceFile) -> FileUses {
         // The parser lost track somewhere, so any word could be a use.
         for name in names_in(f.src) {
             out.add(name, SMALL_NONE, mut seen)
+            if f.lang == .Kotlin {
+                out.add(used_name(f.lang, true, name), SMALL_NONE, mut seen)
+            }
         }
         return out
     }
@@ -892,7 +898,7 @@ priv fn uses_in(f: SourceFile) -> FileUses {
     }
     for m in f.mentions {
         let owner = out.owner_at(f, m.owner, mut known)
-        out.add(m.name, owner, mut seen)
+        out.add(used_name(f.lang, true, m.name), owner, mut seen)
     }
     out
 }
@@ -1035,20 +1041,22 @@ priv fn Uses.around(u: Uses, use_: Use) -> Vec<(u64, u64)> {
 /// Whether function or type `s` is used in something the followed matcher finds, or for `used-outside`
 /// in something it doesn't find. Uses inside itself don't count.
 priv fn Program.is_used(p: Program, a: Atom, f: SourceFile, s: u64) -> bool {
-    let e = f.entities[s]
+    // Code rarely names a companion object, only its class: `Foo.bar()`.
+    let it = if f.has_modifier(s, "companion") && f.entities[s].parent() != NONE { f.entities[s].parent() } else { s }
+    let e = f.entities[it]
     if !has_known_uses(f.lang, e) {
         return false
     }
-    let .Some(i) = p.uses.names.lookup("${f.lang.name()} ${e.name}") else { return false }
+    let .Some(i) = p.uses.names.lookup("${f.lang.name()} ${used_name(f.lang, e.kind() != FUNCTION, e.name)}") else { return false }
     let me = p.numbers.lookup(f.path) ?? NONE
     let matcher = p.find(a.text) ?? NONE
-    let is_private = f.has_modifier(s, "private") || f.has_modifier(s, "fileprivate")
+    let is_private = f.has_modifier(it, "private") || f.has_modifier(it, "fileprivate")
     for u in p.uses.all[i] {
         if u.file.to_u64() != me && is_private {
             continue
         }
         let around = p.uses.around(u)
-        if around.contains((me, s)) {
+        if around.contains((me, it)) {
             continue
         }
         let is_inside = around.any({ o => p.places.contains((matcher, o.0, o.1)) })

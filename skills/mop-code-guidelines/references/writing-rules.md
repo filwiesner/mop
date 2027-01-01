@@ -90,6 +90,7 @@ rule shop.no-run-blocking {
 | inside it, but not in a lambda or branch | `Fun contains-directly return Out` |
 | the closest call around it | `Button encloses call Text` |
 | that it's used | `Fun uses Param` |
+| what uses a type or Kotlin function, in any file | `Type used-in team.module` with a matcher, and `Type used-outside team.module` for everything else |
 | one of several | `any { … }`, with `all { … }` for conditions that belong together |
 | how many | `at-least 7 Param { Fun has parameter Param }` |
 | how many lines it's on | `Block lines 1`, `Fun lines at-least 60` |

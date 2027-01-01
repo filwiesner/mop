@@ -211,7 +211,7 @@ pub struct SourceFile {
     aliases: Vec<Import>
     /// Names of type aliases, and of Swift's associated types.
     pub type_aliases: Vec<str>
-    /// Only for Swift. A name is listed once for each declaration that mentions it.
+    /// A name is listed once for each declaration that mentions it.
     pub mentions: Vec<Mention>
     pub arms: Vec<Arm>
     /// Snippets rarely show imports, so there an unresolved name may match by its last part.
@@ -435,7 +435,7 @@ pub fn Arm.holds(a: Arm, e: u64) -> bool {
     e >= a.from && e < a.to
 }
 
-/// A type's name somewhere in Swift code, other than where it's declared or extended.
+/// A type's name somewhere in code, other than where it's declared, imported or, in Swift, extended.
 pub struct Mention {
     pub name: str
     /// The closest declaration it's in, or `NONE`.

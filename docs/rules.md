@@ -397,7 +397,7 @@ folder with `.mop` or `.git`:
 |---|---|---|
 | `Call calls Helper` | Which function is this call to? | types, arguments, visibility and imports |
 | `Call calls team.blocking` | Is it to something that the matcher `team.blocking` finds? | name, package and imports |
-| `Fun used-in team.screen` | Does something that `team.screen` finds use this Kotlin function or Swift type? | name |
+| `Fun used-in team.screen` | Does something that `team.screen` finds use this type or Kotlin function? | name |
 | `Fun used-outside team.screen` | Does something else use it? | name |
 | `State is passed` | Does a call give this Swift property a value by name, as in `Row(isOpen: true)`? | names of the type and property |
 
@@ -463,9 +463,77 @@ file. Use it when the name is what matters, as when looking for overloads.
 
 ### What uses it
 
-`Fun used-in compose.composable` is true when a composable calls `Fun` or refers to it as `::Fun`. For a Swift type every
-mention counts, such as `Card()`, `Card.self` or `Host<Card>`, and code in an extension belongs to the type it extends.
-Functions or types that share a name share their uses.
+`Fun used-in compose.composable` is true when a composable calls `Fun` or refers to it as `::Fun`. For a type every
+mention counts:
+
+- **Kotlin:** `Card()`, `::Card`, `Card::class`, `Card.Size`, `val card: Card` or `factory<Card>()`. An import alone
+  doesn't count, and neither does a comment. Names that imports give, as in `import a.Card as Tile`, do work.
+- **Swift:** `Card()`, `Card.self` or `Host<Card>`. Code in an extension belongs to the type it extends.
+
+What a type says of itself isn't a use. This finds use cases that no Koin module creates:
+
+```
+matcher team.koin-module(Module) {
+  reason "Koin creates what's in here."
+
+  when kotlin {
+    Module is property
+    Module evaluates-to Call
+    Call calls "module"
+  }
+}
+
+rule team.use-case-in-module {
+  filed 2027-01-01
+  reason "Koin can't create a use case that's in no module, and only says so when the app runs."
+
+  when kotlin {
+    Type is class
+    Type named /UseCase$/
+    not Type used-in team.koin-module
+  }
+  error at Type "add `{Type}` to a Koin module"
+
+  kotlin {
+    bad """
+      class GetStopsUseCase
+
+      val appModule = module { }
+    """
+
+    good """
+      class GetStopsUseCase
+
+      val appModule = module { factoryOf(::GetStopsUseCase) }
+    """
+  }
+}
+```
+
+To find what nothing uses at all, ask for both, with any matcher. Together they cover all code:
+
+```
+Type is class
+Type is "private"
+not Type used-in team.koin-module
+not Type used-outside team.koin-module
+```
+
+`mop` only compares names here, so it can miss something that isn't used:
+
+- Types that share a name share their uses, also when their packages differ. So do functions. A `private` one only has the
+  uses in its own file.
+- In Kotlin, a call such as `Card()` counts for a class and for a function with that name.
+- An extension such as `fun Card.show()` uses `Card` in Kotlin, and so does `typealias Tile = Card`. What uses `Tile`
+  doesn't count for `Card`.
+- In a file that the parser lost track in, every word counts, also in imports.
+
+And it can't see some uses, so don't make a rule about unused types an `error` without looking at what it finds:
+
+- what only has the name as text or outside of the code, such as reflection, `AndroidManifest.xml` or Java
+- what a framework finds by itself, such as tests, Hilt modules and Gradle plugins
+- what comes from `import a.Status.*`, when the code only says `Active` and never `Status`
+- types whose name starts with a small letter from `a` to `z`
 
 ## What isn't there
 
