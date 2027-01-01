@@ -330,6 +330,36 @@ test "a matcher can compare something in another file with what's in the file th
     }
 }
 
+test "a matcher goes on from a function in another file, also when it follows calls itself" {
+    let files: Vec<SourceFile> = [
+        read_code(.Swift, "a.swift", "func first() { middle() }\nfunc plain() { quiet() }", false)
+        read_code(.Swift, "b.swift", "func middle() { deep() }\nfunc quiet() { silent() }\nfunc deep() { log() }\nfunc silent() {}", false)
+    ]
+    let calls = "Call calls Next\nNext contains call Log\nLog named \"log\""
+    for body in [
+        "Fun contains call Call\n$calls"
+        "Fun contains call Call\nCall named \"deep\"\n$calls"
+        "Call named \"deep\"\n$calls\nFun contains call Call"
+        "Fun contains call Call\nnot Call has receiver On\n$calls"
+        "Fun has body Body\nBody contains call Call\n$calls"
+        "Fun has body Body\nBody contains call Call\nnot Call has receiver On\n$calls"
+    ] {
+        let logs = "matcher demo.logs(Fun) {\nreason \"r\"\nwhen {\n$body\n}\n}"
+        assert found_among("Found calls Helper\ndemo.logs(Helper)", logs, files)? == "a:middle"
+        assert found_among("Found calls Helper\nnot demo.logs(Helper)", logs, files)? == "a:quiet b:deep b:silent"
+        // The same without a matcher.
+        let here = body.replace("Fun", "Helper")
+        assert found_among("Found calls Helper\nnot {\n$here\n}", "", files)? == "a:quiet b:deep b:silent"
+        // And on a function in the file that's being checked.
+        assert found_among("Found is function\ndemo.logs(Found)", logs, files)? == "b:middle"
+    }
+}
+
+test "a `not` comes after what finds its variables, however calls are followed" {
+    let files: Vec<SourceFile> = [read_code(.Swift, "a.swift", "func go() { go() }\nfunc other() { self.other() }", false)]
+    assert found_among("Found contains call Call\nnot Call has receiver On\nCall calls Found", "", files)? == "a:go"
+}
+
 test "a Swift extension passes on that it's private" {
     let panel = "struct Panel {\n  func go() { edit() }\n}"
     let global = "func edit() {}"

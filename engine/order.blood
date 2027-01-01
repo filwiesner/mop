@@ -300,6 +300,10 @@ priv fn Order.sides(l: Order, conditions: Vec<Condition>, known: Vec<u64>, away:
     // What the first call is connected to without its function.
     let about_functions = [conditions[i].clone() for i in 0..conditions.len() if given[i].is_empty() && conditions[i].can_find() && conditions[i].variables().any({ v => functions.contains(v) })]
     let start = [v for v in known if !away.contains(v)]
+    // What's connected to a function that has a value already is in its file, and so are the calls there.
+    let around_functions = [v for v in known if away.contains(v)]
+    let goes_on = !around_functions.is_empty()
+    connect([conditions[i].clone() for i in 0..conditions.len() if given[i].is_empty()], mut around_functions, start)
     let any_caller: Vec<u64> = []
     for i in 0..conditions.len() {
         if given[i].is_empty() {
@@ -308,13 +312,13 @@ priv fn Order.sides(l: Order, conditions: Vec<Condition>, known: Vec<u64>, away:
         for v in conditions[i].variables() {
             if !functions.contains(v) {
                 any_caller.push(v)
-                if !about_functions.any({ a => a.variables().contains(v) }) {
+                if !around_functions.contains(v) && !about_functions.any({ a => a.variables().contains(v) }) {
                     start.push(v)
                 }
             }
         }
     }
-    if start.is_empty() && !any_caller.is_empty() {
+    if start.is_empty() && !any_caller.is_empty() && !goes_on {
         start.push(any_caller[0])
     }
     connect([c.clone() for c in conditions if !c.variables().any({ v => functions.contains(v) })], mut start, [])
@@ -332,8 +336,20 @@ priv fn Order.arranged(mut l: Order, conditions: Vec<Condition>, known: Vec<u64>
     if later.is_empty() {
         order = conditions.clone()
     } else {
-        order = [c.clone() for c in conditions if !c.variables().any({ v => later.contains(v) })]
-        let left = [c.clone() for c in conditions if c.variables().any({ v => later.contains(v) })]
+        // `not` has to come after what finds its variables, which can be a condition that comes later.
+        let first = [!c.variables().any({ v => later.contains(v) }) for c in conditions]
+        let found_first = known.clone()
+        let found_later: Vec<u64> = []
+        for i in 0..conditions.len() {
+            if conditions[i].can_find() {
+                if first[i] { found_first.append_move(conditions[i].variables()) } else { found_later.append_move(conditions[i].variables()) }
+            }
+        }
+        for i in 0..conditions.len() {
+            first[i] = first[i] && (conditions[i].can_find() || !conditions[i].variables().any({ v => found_later.contains(v) && !found_first.contains(v) }))
+        }
+        order = [conditions[i].clone() for i in 0..conditions.len() if first[i]]
+        let left = [conditions[i].clone() for i in 0..conditions.len() if !first[i]]
         let found = start
         found.append_move(known.clone())
         found.append_move(variables_of(order))
