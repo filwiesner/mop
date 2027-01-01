@@ -24,9 +24,13 @@ const VALUES: str = " argument default branch condition subject value operand "
 const DECLARATIONS: str = "$TYPES extension enum-entry function init deinit constructor parameter property "
 
 // These are asked for with every condition, so they're worked out while building.
+/// Every kind that is a type, though a receiver can also be code.
+pub const TYPE_FORMS: Marks = kinds(FORMS)
+/// What can have a `type`. `typed` is about these, and `returns` also about functions and types themselves.
+pub const TYPE_HOLDERS: Marks = holders("type")
 const ANY_KIND: Marks = kinds(KINDS)
 /// What's always a type. The receiver of a call or reference is code, which can be called `function`.
-const ONLY_TYPES: Marks = kinds(FORMS).without(kinds(" receiver "))
+const ONLY_TYPES: Marks = TYPE_FORMS.without(kinds(" receiver "))
 /// What code can be in, at any depth.
 const ANY_CODE: Marks = FLOW_MARKS.either(kinds("$TYPES extension enum-entry function init deinit constructor parameter property call macro argument lambda "))
 
@@ -53,7 +57,7 @@ priv fn holders(kind: str) -> Marks {
         "subject" => kinds(" when switch loop tag ")
         "doc" => kinds(DECLARATIONS)
         "tag" => kinds(" doc ")
-        "input" => kinds(FORMS)
+        "input" => TYPE_FORMS
         "result" => kinds(" function$FORMS")
         "type" => kinds(" parameter property context catch operation type-parameter ")
         "type-argument" => kinds(" call extension$FORMS")
@@ -87,8 +91,8 @@ priv fn word_kinds(word: str) -> Marks {
         "right" => kinds(" operand ")
         "nullable" => kinds(" function parameter property catch$FORMS")
         "optional" => kinds(" try operation ")
-        "function-type" => kinds(FORMS)
-        "tuple" => kinds(FORMS)
+        "function-type" => TYPE_FORMS
+        "tuple" => TYPE_FORMS
         "labelled" => kinds(" return break continue ")
         "safe-call" => kinds(" call reference ")
         "callable" => kinds(" reference ")
@@ -148,9 +152,9 @@ priv fn sides(a: Atom) -> (Marks, Marks) {
         .Lines => (all.without(kinds(" annotation ")), all)
         .LineLength => (all.without(kinds(" annotation ")), all)
         .Calls => (kinds(" call "), all)
-        .Typed => (holders("type"), all)
-        .ResolvesTo => (kinds(FORMS), all)
-        .Returns => (holders("type").either(kinds(" function$FORMS")), all)
+        .Typed => (TYPE_HOLDERS, all)
+        .ResolvesTo => (TYPE_FORMS, all)
+        .Returns => (TYPE_HOLDERS.either(kinds(" function$FORMS")), all)
         .CallsMatching => (kinds(" call "), all)
         .UsedIn => (kinds("$TYPES function "), all)
         .UsedOutside => (kinds("$TYPES function "), all)
