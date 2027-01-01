@@ -756,7 +756,7 @@ priv fn KotlinParser.function(mut p: KotlinParser, move e: Draft, parent: u64, i
     }
     p.constraints(me)
     if !p.file.entities[me].types.any({ t => t.0 == "type" }) && p.kind() != .Assign {
-        p.file.entities[me].set_type(TypeForm { name: "Unit" })
+        p.file.entities[me].set_type(TypeForm { name: "Unit", is_builtin: true })
     }
     p.own_body(me, me, me)
     p.close(me)

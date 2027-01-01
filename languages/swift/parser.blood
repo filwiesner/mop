@@ -527,6 +527,7 @@ fn SwiftParser.type_part(mut p: SwiftParser, start: u64) -> TypeForm {
             p.skip(2)
         }
         t.name = "Array"
+        t.is_builtin = true
         t.arguments.push(p.type_form())
         if p.kind() == .Colon {
             p.advance()
@@ -605,6 +606,7 @@ fn SwiftParser.parenthesized_type(mut p: SwiftParser, mut t: TypeForm, parent: u
     } else {
         if items.is_empty() {
             t.name = "Void"
+            t.is_builtin = true
         } else {
             t.words.push("tuple")
         }
@@ -999,7 +1001,7 @@ fn SwiftParser.own_body(mut p: SwiftParser, e: u64, parent: u64, returns_from: u
 
 fn SwiftParser.function(mut p: SwiftParser, move e: Draft) {
     e.kind = "function"
-    e.set_type(TypeForm { name: "Void" })
+    e.set_type(TypeForm { name: "Void", is_builtin: true })
     p.advance()
     e.at = p.tokens[p.at].start
     if p.is_word(p.at) {

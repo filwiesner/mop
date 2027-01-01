@@ -1083,6 +1083,16 @@ test "aliases carry arguments into function results and optional tuples" {
     assert found_in_swift("Found is function\nFound returns tuple\nFound returns nullable", swift)? == "get"
 }
 
+test "names that the code doesn't say aren't aliases" {
+    let kotlin = "typealias Unit = String\nfun save() { }\nfun explicit(): Unit = \"x\"\nfun copy() = save()"
+    assert reported("Found is function\nFound returns \"String\"", kotlin)? == "explicit"
+    assert reported("Found is function\nFound returns \"Unit\"", kotlin)? == "save explicit copy"
+    let swift = "struct Box<T> {}\ntypealias Array<T> = Box<T>\ntypealias Dictionary<K, V> = Box<V>\ntypealias Void = Box<Int>\nlet a: [Int] = [1]\nlet b: Array<Int> = Box()\nlet c: [Int: Int] = [:]\nlet d: ()\nlet e: Void\nlet f = a\ntypealias List = [Int]\nlet g: List\nlet m = [Int]()\nlet n = [Int: Int]()\nfunc h() {}\nfunc i() -> Void {}"
+    assert found_in_swift("Found is property\nFound typed \"Box\"", swift)? == "b e"
+    assert found_in_swift("Found is property\nFound typed \"Array\"", swift)? == "a b f g"
+    assert found_in_swift("Found is function\nFound returns \"Box\"", swift)? == "i"
+}
+
 test "resolves-to compares a written type and what it's an alias for" {
     let code = "typealias Name = Saved\ntypealias Saved = String?\ntypealias Names = List<Name>\ntypealias Done = (Name) -> Unit\nval a: Name = b\nval c: String = d\nval e: Map<Int, Name> = f\nval g: Names = h\nval i: Done = j\nval k = a"
     for name in ["Name", "Saved"] {

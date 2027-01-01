@@ -40,12 +40,16 @@ pub struct Draft {
     pub modifies: Vec<u64> = []
     /// What's before the last dot of a call or reference.
     pub before: Option<Before> = .None
+    /// Like `TypeForm.is_builtin`, for the entity of a type.
+    pub is_builtin: bool = false
 }
 
 /// A type as it's written, or a type parameter with what it's bound to.
 pub struct TypeForm {
     /// Without type arguments. Swift's `[A]` is an `Array`. A function type or a tuple has none.
     pub name: str = ""
+    /// The code doesn't say the name, so it means the built-in type and not an alias.
+    pub is_builtin: bool = false
     /// Where it is in the source, or 0 and 0 when the code leaves it out.
     pub from: u64 = 0
     pub to: u64 = 0
@@ -269,6 +273,7 @@ pub fn Reading.fill_type(mut f: Reading, me: u64, t: TypeForm) {
     f.entities[me].from = t.from
     f.entities[me].to = t.to
     f.entities[me].words = t.words.clone()
+    f.entities[me].is_builtin = t.is_builtin
     f.entities[me].modifiers = t.modifiers.clone()
     f.type_parts(me, me, t)
     f.entities[me].next = f.entities.len()
@@ -533,6 +538,9 @@ pub fn Reading.finish(move r: Reading) -> SourceFile {
         let marks = NO_MARKS.with(kind)
         if TYPE_MARKS.has(kind) {
             marks = marks.with(TYPE_DECLARATION)
+        }
+        if e.is_builtin {
+            marks = marks.with(BUILTIN_NAME)
         }
         for w in e.words {
             let t = known_term(mut terms, w)

@@ -44,6 +44,9 @@ fn count_words(list: str) -> u64 {
 /// What a type alias is in `SourceFile.with_aliases`. Rules have no word for it, because they never see one.
 pub const TYPE_ALIAS: u64 = count_words(KINDS)
 pub const KIND_COUNT: u64 = TYPE_ALIAS + 1
+/// On a type whose name isn't in the code, as with the `Array` of `[A]`, so that no alias can stand for it. Rules have no
+/// word for it. It has the last bit of `Marks`.
+pub const BUILTIN_NAME: u64 = 127
 pub const CALL: u64 = term("call")
 pub const OPERATION: u64 = term("operation")
 pub const REFERENCE: u64 = term("reference")
