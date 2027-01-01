@@ -34,7 +34,7 @@ Set up mop in this project. Read this page and follow it:
 https://raw.githubusercontent.com/filwiesner/mop/main/docs/install.md
 ```
 
-It asks what you want first. Then it installs `mop` and a [skill](skills/mop-code-guidelines/SKILL.md) for writing rules,
+It asks what you want first. Then it installs `mop` and a [skill](skills/mop/SKILL.md) for writing rules,
 and sets up `AGENTS.md` and a Git hook. It doesn't touch your code.
 
 You can [read what it's told](docs/install.md) first, or [install it by hand](docs/install-by-hand.md).
