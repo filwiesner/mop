@@ -45,3 +45,24 @@ test "the closest declaration with a name counts" {
     assert inferred(.Kotlin, "class A(val x: Foo) {\nfun a(x: Bar) { val b = x }\nfun c() { val d = x }\nfun e() { f { x -> val g = x } }\n}") == "b: Bar, d: Foo"
     assert inferred(.Kotlin, "fun a() {\nif (b) { val x = 1 }\nval c = x\n}\nval x = \"a\"") == "x: Int, c: String, x: String"
 }
+
+/// Everything with an inferred type that can be null, or can't whatever its type says, as `name?` and `name!`.
+priv fn known_nullability(lang: Lang, code: str) -> str {
+    let f = read_code(lang, "a", code.clone(), true)
+    let out: Vec<str> = []
+    for i in 0..f.entities.len() {
+        match f.inferred_at(i).nullability {
+            .Always => out.push("${f.entities[i].name}?")
+            .Never => out.push("${f.entities[i].name}!")
+            .AsWritten => {}
+        }
+    }
+    std.text.join(out, " ")
+}
+
+test "a safe cast is nullable apart from its type" {
+    assert known_nullability(.Kotlin, "val a = x as? Foo\nval b = a\nval c = x as Foo\nval d = x as Foo?\nfun e() = a\nval f = e()\nval g: Foo = a\nval h = g") == "a? b? e? f?"
+    assert known_nullability(.Swift, "let a = x as? Foo\nlet b = a\nlet c = x as! Foo\nfunc d() { if let e = x as? Foo { let f = e }\nguard let g = a else { return }\nlet h = a }") == "a? b? h?"
+    // The second one takes away what the type itself says.
+    assert known_nullability(.Swift, "func a(b: Foo?, c: Any) { if let d = b { let e = d }\nif let f = c as? Foo? { guard let g = f else { return }\nlet h = g } }") == "d! e! g! h!"
+}

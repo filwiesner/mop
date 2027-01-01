@@ -1,0 +1,304 @@
+namespace mop
+
+// Types with what their names mean, and how to get from one to what it stands for. Nothing here knows about rules: they walk
+// along `expand` and look at each step, so that every name on the way can be compared.
+//
+// A type is never copied out of the code. It's a place in a file, and the arguments of the alias that led there:
+//
+//     typealias Callback<T> = (T) -> String?
+//     val done: Callback<Int>
+//
+//     Callback<Int>     where `done` is
+//     Callback          the alias, with T = the `Int` where `done` is
+//     (T) -> String?    in the alias, with the same arguments. `called` gives `String?`
+//
+// Whether it's a function or a tuple is what the parser said of that place. Whether it's nullable adds up on the way.
+
+/// How many aliases to follow from one type. Code with a circle of them doesn't compile, but can still be checked.
+const MAX_EXPANSIONS: u64 = 128
+const TYPE_ARGUMENT: u64 = term("type-argument")
+pub const NULLABLE: u64 = term("nullable")
+
+/// A type, or the alias it's to.
+pub struct Type {
+    file: u64
+    /// In what `Types.file_at` gives.
+    at: u64
+    /// The arguments that are known there, as a place in `TypeMemo.frames`, or `NONE` outside of aliases.
+    frame: u64 = NONE
+    /// Without one, it's a function or a tuple.
+    name: str
+    nullability: Nullability = .AsWritten
+    /// How many aliases led here.
+    expansions: u64 = 0
+}
+
+pub fn Type.is_nullable(t: Type) -> bool {
+    t.nullability == .Always
+}
+
+/// What comes after a type.
+pub enum Step {
+    To(Type)
+    /// It's a type parameter that stands for this, so its own name means nothing.
+    Argument(Type)
+    /// It isn't an alias for anything that's known.
+    Ends
+    /// It's a type parameter too, but nobody said what for. That name means nothing either.
+    Open
+}
+
+/// What type parameter `parameter` stands for. That's a place where the alias is used, with the arguments known there.
+@derive(Copy)
+priv struct TypeValue {
+    parameter: u64
+    file: u64
+    /// `NONE` when the code leaves it to the compiler.
+    at: u64
+    frame: u64
+}
+
+/// A use of an alias.
+priv struct Frame {
+    file: u64
+    alias: u64
+    values: Vec<TypeValue> = []
+    /// The use that this one is in.
+    parent: u64 = NONE
+}
+
+/// What was worked out about types while checking one file. It's the same for every rule.
+pub struct TypeMemo {
+    frames: Vec<Frame> = []
+    /// The frames of aliases without arguments, by file and entity. All their uses share one.
+    plain: Map<(u64, u64), u64> = Map.new()
+    /// By file, entity and frame. Nearly no name is an alias's, and the others aren't in here.
+    steps: Map<(u64, u64, u64), Step> = Map.new()
+}
+
+/// What types are looked up in.
+@derive(Copy)
+pub struct Types {
+    index: view AliasIndex
+    /// The file that's checked, with its aliases, and its number and scopes. Of others, only their aliases are known.
+    file: view SourceFile
+    me: u64
+    scopes: view TypeScopes
+}
+
+/// Tells when a walk along `expand` is in a circle, without keeping all of it: it's compared with one type on the way, and
+/// that's a later one each time it gets twice as long.
+@derive(Copy)
+pub struct Circle {
+    file: u64 = NONE
+    at: u64 = NONE
+    frame: u64 = NONE
+    until: u64 = 1
+}
+
+/// Whether the walk was at `t` before.
+pub fn Circle.closes_at(mut c: Circle, t: Type) -> bool {
+    if t.at == c.at && t.frame == c.frame && t.file == c.file {
+        return true
+    }
+    if t.expansions >= c.until {
+        c.file = t.file
+        c.at = t.at
+        c.frame = t.frame
+        c.until *= 2
+    }
+    false
+}
+
+pub fn Types.file_at(types: Types, file: u64) -> view SourceFile {
+    if file != types.me && types.index.sources.get_view(file) is .Some(source) {
+        return source.file
+    }
+    types.file
+}
+
+priv fn Types.scopes_at(types: Types, file: u64) -> view TypeScopes {
+    if file != types.me && types.index.sources.get_view(file) is .Some(source) {
+        return source.scopes
+    }
+    types.scopes
+}
+
+priv fn Types.type_at(types: Types, file: u64, at: u64, frame: u64) -> Type {
+    types.file_at(file).type_at(file, at, frame)
+}
+
+/// The type at entity `at`, or an alias there. `file` is the number of `f`.
+pub fn SourceFile.type_at(f: SourceFile, file: u64, at: u64, frame: u64) -> Type {
+    let e = f.entities[at]
+    Type { file, at, frame, name: e.name.clone(), nullability: if e.is(NULLABLE) { .Always } else { .AsWritten } }
+}
+
+/// Alias `n` itself, when nothing is known of where it's used, or nothing when its file isn't.
+pub fn Types.alias_at(types: Types, n: TypeName, mut memo: TypeMemo) -> Option<Type> {
+    let alias = types.entity_in(n)
+    if alias == NONE { .None } else { .Some(types.type_at(n.file, alias, memo.enter(Frame { file: n.file, alias }))) }
+}
+
+/// What calling this gives, when it's a function type itself and not an alias for one.
+pub fn SourceFile.called(f: SourceFile, t: Type) -> Option<Type> {
+    let result = if f.entities[t.at].is(FUNCTION_TYPE) { f.part_of(t.at, RESULT) } else { NONE }
+    if result == NONE {
+        return .None
+    }
+    let out = f.type_at(t.file, result, t.frame)
+    out.expansions = t.expansions
+    .Some(out)
+}
+
+/// One step closer to what a type stands for: from a name to its alias, from there to what that's for, or from a type
+/// parameter to its argument.
+pub fn Types.expand(types: Types, t: Type, mut memo: TypeMemo) -> Step {
+    let f: view SourceFile = types.file_at(t.file)
+    let step = Step.Ends
+    let is_alias = f.entities[t.at].kind() == TYPE_ALIAS
+    if t.expansions >= MAX_EXPANSIONS {
+        return step
+    }
+    if is_alias {
+        let target = f.part_of(t.at, TYPE)
+        if target != NONE {
+            step = .To(types.type_at(t.file, target, t.frame))
+        }
+    } else if !t.name.is_empty() && (t.frame != NONE || types.index.could_be(f, t.name)) {
+        let key = (t.file, t.at, t.frame)
+        if memo.steps.lookup(key) is .Some(known) {
+            step = known
+        } else {
+            step = types.meaning_of(t, mut memo)
+            memo.steps.insert(key, step.clone())
+        }
+    }
+    match step {
+        .To(next) => .To(t.onwards(next, if is_alias { 1 } else { 0 }))
+        .Argument(next) => .Argument(t.onwards(next, 0))
+        .Ends => .Ends
+        .Open => .Open
+    }
+}
+
+/// What's known of `t` also counts for the type that it stands for.
+priv fn Type.onwards(t: Type, next: Type, expansions: u64) -> Type {
+    let out = next.clone()
+    out.expansions = t.expansions + expansions
+    if t.nullability != .AsWritten {
+        out.nullability = t.nullability
+    }
+    out
+}
+
+/// What a name is to: a type parameter's argument, or an alias with the arguments written here.
+priv fn Types.meaning_of(types: Types, t: Type, mut memo: TypeMemo) -> Step {
+    let f: view SourceFile = types.file_at(t.file)
+    if t.frame != NONE {
+        let parameter = f.parameter_named(memo.frames[t.frame].alias, t, types.scopes_at(t.file))
+        if parameter != NONE {
+            for v in memo.frames[t.frame].values {
+                if v.parameter == parameter {
+                    return if v.at == NONE { .Open } else { .Argument(types.type_at(v.file, v.at, v.frame)) }
+                }
+            }
+            return .Open
+        }
+    }
+    if !types.index.could_be(f, t.name) {
+        return .Ends
+    }
+    let id = types.index.resolve(f, t.file, t.at, types.number_at(t), t.name, types.scopes_at(t.file))
+    if id == NONE {
+        return .Ends
+    }
+    let n = types.index.names.at(id)
+    let alias = types.entity_in(n)
+    if alias == NONE || memo.is_in_use(t.frame, n.file, alias) {
+        return .Ends
+    }
+    let home: view SourceFile = types.file_at(n.file)
+    let given = f.parts_in(t.at, TYPE_ARGUMENT)
+    let parameters = home.alias_parameters(alias, given.len(), types.scopes_at(n.file))
+    // A constructor call may leave the type arguments to the compiler.
+    if parameters.len() != given.len() && !(f.entities[t.at].kind() == CALL && given.is_empty()) {
+        return .Ends
+    }
+    let frame = Frame { file: n.file, alias, parent: t.frame }
+    for i in 0..parameters.len() {
+        frame.values.push(TypeValue { parameter: parameters[i], file: t.file, at: given.get_cloned(i) ?? NONE, frame: t.frame })
+    }
+    if t.frame != NONE && t.file == n.file && !memo.frames[t.frame].values.is_empty() {
+        // In `struct Box<T>`, an alias can name another one without repeating `T`.
+        let around = home.alias_parameters(alias, NONE, types.scopes_at(n.file))
+        for v in memo.frames[t.frame].values {
+            if around.contains(v.parameter) && !parameters.contains(v.parameter) {
+                frame.values.push(v)
+            }
+        }
+    }
+    .To(types.type_at(n.file, alias, memo.enter(move frame)))
+}
+
+/// The type parameter of an alias, or of a type around it, that `t` in that alias is to, or `NONE`.
+priv fn SourceFile.parameter_named(f: SourceFile, alias: u64, t: Type, scopes: TypeScopes) -> u64 {
+    // The closest come last.
+    let found = NONE
+    for p in f.alias_parameters(alias, NONE, scopes) {
+        if f.entities[p].name == t.name {
+            found = p
+        }
+    }
+    if found == NONE {
+        return NONE
+    }
+    // An extension has those of the type that it's for, and is never in anything itself.
+    let around = f.entities[found].inside()
+    let scope = if around < t.at && t.at < f.entities[around].next() { around } else { f.top_around(t.at) }
+    if f.has_closer_alias(t.at, t.name, scope) { NONE } else { found }
+}
+
+priv fn TypeMemo.enter(mut memo: TypeMemo, move frame: Frame) -> u64 {
+    let place = memo.frames.len()
+    if frame.values.is_empty() {
+        let key = (frame.file, frame.alias)
+        if memo.plain.lookup(key) is .Some(known) {
+            return known
+        }
+        memo.plain.insert(key, place)
+        // What led to this use says nothing about the others. `Circle` finds a circle of these.
+        frame.parent = NONE
+    }
+    memo.frames.push(frame)
+    place
+}
+
+/// Whether `frame` is in what this alias stands for, so that following it would only add more of them.
+priv fn TypeMemo.is_in_use(memo: TypeMemo, frame: u64, file: u64, alias: u64) -> bool {
+    let at = frame
+    while at != NONE {
+        if memo.frames[at].alias == alias && memo.frames[at].file == file {
+            return true
+        }
+        at = memo.frames[at].parent
+    }
+    false
+}
+
+/// The number of a type's entity in the whole file.
+priv fn Types.number_at(types: Types, t: Type) -> u64 {
+    if t.file == types.me {
+        return t.at
+    }
+    if types.index.sources.get_view(t.file) is .Some(source) { source.numbers[t.at] } else { NONE }
+}
+
+/// Where a declaration is in what `file_at` gives.
+priv fn Types.entity_in(types: Types, n: TypeName) -> u64 {
+    if n.file == types.me {
+        return n.entity
+    }
+    let .Some(source) = types.index.sources.get_view(n.file) else { return NONE }
+    source.numbers.binary_search(n.entity) ?? NONE
+}

@@ -434,7 +434,8 @@ because there's no `?` on them. Only `copy` is `inferred "String"` and `inferred
 
 The result of `as?` can be null even when its target type has no `?`. In `val label = value as? String`,
 both `label` and `val copy = label` match `typed nullable` and `inferred nullable`. The written `String` doesn't
-match `Type is nullable`.
+match `Type is nullable`. Swift's `if let`, `guard let` and `while let` take one null away: with
+`if let label = value as? String`, `label` isn't `typed nullable`.
 
 With `typealias Callback<T> = (T) -> Unit` and `typealias OnClick = Callback<Int>`, a parameter of type `OnClick`
 is `typed function-type` and `returns "Unit"`. The parameter's written type `OnClick` has no `input` or `result`.

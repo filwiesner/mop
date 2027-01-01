@@ -40,7 +40,7 @@ pub fn SourceFile.shadows_alias(f: SourceFile, at: u64, head: str, scopes: TypeS
 }
 
 /// The declaration around `e` that's in nothing else, or `e` itself.
-priv fn SourceFile.top_around(f: SourceFile, e: u64) -> u64 {
+pub fn SourceFile.top_around(f: SourceFile, e: u64) -> u64 {
     let top = e
     while f.entities[top].parent() != NONE {
         top = f.entities[top].parent()
@@ -70,10 +70,15 @@ priv fn SourceFile.take_closer(f: SourceFile, mut closest: u64, around: u64, at:
 }
 
 /// Whether an alias called `head` is declared further in than `scope`, which is around `at`.
-priv fn SourceFile.has_closer_alias(f: SourceFile, at: u64, head: str, scope: u64) -> bool {
+pub fn SourceFile.has_closer_alias(f: SourceFile, at: u64, head: str, scope: u64) -> bool {
     let (from, to) = f.places(TYPE_ALIAS)
-    for place in from..to {
+    // Nothing in another declaration is around `at`, and a file can have thousands.
+    let top = f.top_around(at)
+    for place in f.place_from(from, to, top)..to {
         let i = f.at_place(place)
+        if i >= f.entities[top].next() {
+            break
+        }
         let parent = f.entities[i].parent()
         if f.entities[i].name != head || parent == NONE || at >= f.entities[parent].next() || parent >= at {
             continue

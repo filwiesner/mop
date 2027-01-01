@@ -132,6 +132,55 @@ test "a safe cast and its copy are nullable even when the target isn't" {
     }
 }
 
+test "if let takes only one null away" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        // As `swiftc -dump-ast` has it, `c` is a `Saved` and not a `String`.
+        let files: Vec<(str, str)> = [
+            ("app/Use.swift", "func f(a: Any, b: Saved) {\nif let c = a as? Saved { let d = c }\nif let e = a as? String { let g = e }\nguard let h = b else { return }\nlet i = h\nlet j = a as? Saved\nwhile let k = j { }\nif let l = a as? Name { }\n}")
+            ("lib/Types.swift", "typealias Saved = Name?\ntypealias Name = String")
+        ]
+        let found = same_either_way(files, ["Found is property\n$c" for c in ["Found typed nullable", "not Found typed nullable", "Found typed \"String\"", "Found is nullable"]])?
+        assert found == [
+            "app/Use.swift:2 app/Use.swift:2 app/Use.swift:6 app/Use.swift:7", "app/Use.swift:3 app/Use.swift:3 app/Use.swift:4 app/Use.swift:5 app/Use.swift:8"
+            "app/Use.swift:2 app/Use.swift:2 app/Use.swift:3 app/Use.swift:3 app/Use.swift:4 app/Use.swift:5 app/Use.swift:6 app/Use.swift:7 app/Use.swift:8", ""
+        ]
+    }
+}
+
+test "the first look never leaves out what the whole project says" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        // Several aliases and types have each name, so which one is meant depends on where it's written.
+        let files = one_each("package client\nimport api.*\n", "kt", ["val a: Made", "val a: Made<Int>", "val a: Box<Int>", "val a: Item", "val a: Turn<Item, Int>", "val a: Loop", "val a: Call<Item>"])
+        files.push(("api.kt", "package api\nimport one.Item as Kept\nimport two.*\ntypealias Made = Item\ntypealias Box<T> = Pair<Kept, T>\ntypealias Turn<A, B> = Box<Call<A>>\ntypealias Call<T> = () -> Box<T>\ntypealias Loop = Back\ntypealias Back = Loop?\n"))
+        files.push(("one.kt", "package one\ntypealias Item = String?\n"))
+        files.push(("two.kt", "package two\ntypealias Item = Int\ntypealias Pair<A, B> = B\n"))
+        files.push(("other/three.kt", "package three\ntypealias Item = Long\ntypealias Pair<A, B> = A\n"))
+        let operands: Vec<str> = ["\"String\"", "\"Int\"", "\"Long\"", "\"Item\"", "function-type"]
+        let found = same_either_way(files, comparisons(operands))?
+        assert found[0] == "use5.kt:3"
+        // `Int`, through an alias that only its package has.
+        assert found[16] == "use0.kt:3 use2.kt:3"
+        files.push(("hides.kt", "package api\nclass Pair<A, B>\n"))
+        assert same_either_way(files, comparisons(operands))?[16] == "use0.kt:3"
+    }
+}
+
+test "a scan carries what an argument says through generic aliases in other files" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let files = one_each("package client\nimport api.*\n", "kt", [
+            "val a: Same<Text?>", "val a: Maybe<Int>", "val a: Same<Same<Name>>", "val a: Load<Maybe<Int>>", "val a: Load<Text>"
+            "val a: Flip<Text, Int>", "val a: Flip<Int, Text>", "val a: Same<T>", "val a: Same<Text, Int>"
+        ])
+        files.push(("api.kt", "package api\nimport more.Flip as Turn\ntypealias Text = String\ntypealias Name = Text?\ntypealias Same<T> = T\ntypealias Maybe<T> = T?\ntypealias Load<T> = () -> Same<T>\ntypealias Flip<A, B> = Turn<B, A>\n"))
+        files.push(("more.kt", "package more\ntypealias Flip<A, B> = B\n"))
+        let found = same_either_way(files, ["Found is property\n$c" for c in ["Found typed nullable", "Found typed \"String\"", "not Found typed \"String\"", "Found typed \"Int\"", "Found returns \"Int\"", "Found returns \"String\"", "Found typed \"A\"", "Found typed \"T\""]])?
+        assert found == [
+            "use0.kt:3 use1.kt:3 use2.kt:3", "use0.kt:3 use2.kt:3 use5.kt:3"
+            "use1.kt:3 use3.kt:3 use4.kt:3 use6.kt:3 use7.kt:3 use8.kt:3", "use1.kt:3 use6.kt:3", "use3.kt:3", "use4.kt:3", "", "use7.kt:3"
+        ]
+    }
+}
+
 test "a scan finds what full resolution does in Kotlin" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
         let files = one_each("package client\nimport api.User as Login\nimport api.*\n", "kt", [

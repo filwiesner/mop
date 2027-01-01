@@ -1110,6 +1110,12 @@ test "returns works for everything that can have a function type" {
     assert reported("Found is type-parameter\nFound returns \"User\"", "fun <T> a() where T : Any, T : () -> User { }")? == "T"
 }
 
+test "a type parameter without an argument is no type" {
+    let code = "typealias Same<T> = T\ntypealias Maybe<T> = T?\nval a = Same()\nval b = Maybe()\nval c: Same<Int> = x\nfun <T> d(e: T) { }"
+    assert reported("Found typed \"T\"", code)? == "e"
+    assert reported("Found typed nullable", code)? == "b"
+}
+
 test "overloads that don't agree have no type" {
     let code = "fun a(): String? = x\nfun a(b: Int = 1): Int = x\nval c = a()\nfun d() = a()"
     assert reported("Found inferred nullable", code)? == ""
@@ -1173,7 +1179,7 @@ test "learning again without type comparisons forgets the aliases" {
     assert p.is_unsettled(0) && p.run(0, files[0]).len() == 1
     p.run_only([1])
     p.learn(files)
-    assert !p.is_unsettled(0) && p.aliases.names.is_empty()
+    assert !p.is_unsettled(0) && p.aliases.names.len() == 0
 }
 
 test "aliases respect the scope of declarations and terminate on cycles" {
@@ -1388,6 +1394,15 @@ test "what a type is inferred to be in one file says nothing about the next" {
     // Where the first type is written is after the end of the second file.
     let far = "fun a() { val one = make(); show() }\nfun d() { e(); e(); e(); e(); e(); e() }\nfun make(): User? = null"
     assert followed_types("typed nullable", far, group)? == "a"
+}
+
+test "what an alias stands for in one file says nothing about the next" {
+    // Everything has the same number in both files.
+    let user = "private typealias Same<T> = T\nprivate typealias Item = User?\nfun a() { val one: Same<Item> = x; show() }"
+    let group = "private typealias Same<T> = T\nprivate typealias Item = Group\nfun b() { val one: Same<Item> = x; show() }"
+    assert followed_types("typed \"User\"", user, group)? == "a"
+    assert followed_types("typed \"Group\"", user, group)? == "b"
+    assert followed_types("typed nullable", user, group)? == "a"
 }
 
 test "only files that others need are kept" {

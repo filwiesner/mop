@@ -1,7 +1,7 @@
 namespace mop
 
 // Which declaration in the project a type's name is to: an ordinary type or an alias. This only finds the declaration;
-// what an alias stands for is in `aliases.blood`.
+// what an alias stands for is in `types.blood`.
 
 /// A declaration that a type's name can be to. Ordinary types can hide an alias.
 pub struct TypeName {
@@ -68,10 +68,6 @@ pub struct TypeIndex {
 
 pub fn TypeIndex.len(index: TypeIndex) -> u64 {
     index.names.len()
-}
-
-pub fn TypeIndex.is_empty(index: TypeIndex) -> bool {
-    index.names.is_empty()
 }
 
 pub fn TypeIndex.at(index: TypeIndex, i: u64) -> view TypeName {

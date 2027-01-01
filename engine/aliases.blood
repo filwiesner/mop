@@ -1,9 +1,7 @@
 namespace mop
 
 // An alias is another name for a type. Follow it only when comparing types; the parts of a declaration
-// and their names, spelling and source locations stay exactly as the parser read them.
-priv const MAX_EXPANSIONS: u64 = 128
-priv const TYPE_ARGUMENT: u64 = term("type-argument")
+// and their names, spelling and source locations stay exactly as the parser read them. `types.blood` has how to follow one.
 priv const TYPE_FORMS: Marks = marks(" type type-argument result input receiver supertype ")
 
 priv const CODE_WITH_RECEIVER: Marks = marks(" call reference ")
@@ -210,87 +208,41 @@ pub fn Program.questions_about_aliases(p: Program, mut outlook: Outlook) -> u64 
     out
 }
 
-/// Which of the comparisons in `bits` could be true of what alias `i` stands for.
+/// Which of the comparisons in `bits` could be true of what alias `i` stands for. Nobody knows its arguments yet, so its type
+/// parameters could be anything.
 priv fn Program.fitting_questions(p: Program, i: u64, bits: u64, mut outlook: Outlook) -> u64 {
     let tried = outlook.tried.lookup(i) ?? 0
     let fits = outlook.fits.lookup(i) ?? 0
     let left = bits & (bits ^ tried)
-    if left != 0 {
-        for q in p.questions {
-            if left & q.question_bit() != 0 {
-                let seen: Set<u64> = Set.new()
-                // What calling something gives can be an alias itself, as in `() -> Name`.
-                if p.could_stand_for(q, i, false, mut seen) || (q.verb == .Returns && p.could_stand_for(q, i, true, mut seen)) {
-                    fits = fits | q.question_bit()
-                }
-            }
-        }
-        outlook.tried.insert(i, tried | left)
-        outlook.fits.insert(i, fits)
-    }
-    fits & bits
-}
-
-/// Whether `a` could be true of an alias or of what it stands for. Takes every alias with a fitting name for the one that's
-/// meant, and a type parameter for anything, so this is never false when `matches_type` is true.
-priv fn Program.could_stand_for(p: Program, a: Atom, i: u64, wants_result: bool, mut seen: Set<u64>) -> bool {
-    // This preliminary search can also branch. When it gets too large, let the actual lookup decide.
-    if seen.len() >= MAX_EXPANSIONS {
-        return true
-    }
-    // Asking about the result of an alias is something else than asking about the alias.
-    if !seen.insert(i * 2 + (if wants_result { 1 } else { 0 })) {
-        return false
+    if left == 0 {
+        return fits & bits
     }
     let n = p.aliases.names.at(i)
-    let .Some(source) = p.aliases.sources.get_view(n.file) else { return true }
-    let home: view SourceFile = source.file
-    let entity = p.aliases.entity_in(n, NONE)
-    if entity == NONE {
-        return true
-    }
-    let answers = Answers.new()
-    if a.term == NONE && p.is_named(a, home, home.entities[entity].name, mut answers) {
-        return true
-    }
-    let at = home.part_of(entity, TYPE)
-    if at == NONE {
-        return false
-    }
-    let is_result = wants_result
-    if is_result && home.entities[at].is(FUNCTION_TYPE) {
-        is_result = false
-        at = home.part_of(at, RESULT)
-        if at == NONE {
-            return false
-        }
-    }
-    let t = home.entities[at]
-    if !is_result && a.term != NONE && t.is(a.term) {
-        return true
-    }
-    if t.name.is_empty() {
-        return false
-    }
-    if (!is_result && a.term == NONE && p.is_named(a, home, t.name, mut answers)) || answers.gave_up {
-        return true
-    }
-    if home.alias_parameters(entity, NONE, source.scopes).any({ k => home.entities[k].name == t.name }) {
-        return true
-    }
-    let last = last_segment(t.name)
-    let declared = home.declared_name(t.name)
-    let names: Vec<str> = if declared == last { [last] } else { [last, declared] }
-    for name in names {
-        if p.aliases.asked_as.get_view(asked_name(home.lang, name)) is .Some(same) {
-            for next in same {
-                if p.could_stand_for(a, next, is_result, mut seen) {
-                    return true
+    if p.aliases.sources.get_view(n.file) is .Some(source) {
+        let types = Types { index: p.aliases, file: source.file, me: NONE, scopes: source.scopes }
+        let answers = Answers.new()
+        let memo = TypeMemo {}
+        let alias = types.alias_at(n, mut memo)
+        for q in p.questions {
+            if left & q.question_bit() != 0 {
+                // What calling something gives can be an alias itself, as in `() -> Name`.
+                let could = if alias is .Some(t) {
+                    p.fits(q, types, t.clone(), false, mut answers, mut memo) != .No || (q.verb == .Returns && p.fits(q, types, t.clone(), true, mut answers, mut memo) != .No)
+                } else {
+                    true
                 }
+                if could {
+                    fits = fits | q.question_bit()
+                }
+                let _ = answers.has_given_up()
             }
         }
+    } else {
+        fits = fits | left
     }
-    false
+    outlook.tried.insert(i, tried | left)
+    outlook.fits.insert(i, fits)
+    fits & bits
 }
 
 /// Takes the names of every file. Only those that an alias has too matter, and those that an import gives to something.
@@ -336,97 +288,23 @@ pub fn AliasIndex.add(mut index: AliasIndex, file: u64, package: str, move names
 }
 
 /// Whether some alias has this name. Nearly no name is an alias's, so this is asked before looking one up.
-priv fn AliasIndex.could_be(index: AliasIndex, f: SourceFile, written: str) -> bool {
+pub fn AliasIndex.could_be(index: AliasIndex, f: SourceFile, written: str) -> bool {
     index.aliases.contains(last_segment(written)) || index.aliases.contains(f.declared_name(written))
 }
 
 /// The alias that `written` is to, or `NONE`. See `TypeIndex.lookup`.
-priv fn AliasIndex.resolve(index: AliasIndex, f: SourceFile, me: u64, at: u64, number: u64, written: str, scopes: TypeScopes) -> u64 {
+pub fn AliasIndex.resolve(index: AliasIndex, f: SourceFile, me: u64, at: u64, number: u64, written: str, scopes: TypeScopes) -> u64 {
     let found = index.names.lookup(f, me, at, number, written, scopes)
     if found != NONE && index.names.at(found).alias { found } else { NONE }
 }
 
-/// A use of a generic alias binds its parameters to types at the use site, in that site's own environment.
-@derive(Copy)
-priv struct TypeSite {
-    file: u64
-    at: u64
-    env: u64 = NONE
-}
-
-/// What type parameter `parameter` stands for. It's in the same file as the alias.
-priv struct Binding {
-    parameter: u64
-    name: str
-    site: TypeSite
-}
-
-priv struct Expansion {
-    alias: u64
-    parent: u64
-    bindings: Vec<Binding> = []
-}
-
-/// Adds what the types around alias `entity` already stand for where it's used. In `struct Box<T>`, an alias can name another
-/// one without repeating `T`. `outer` has what's known there, and is about the same file.
-priv fn Expansion.inherit(mut frame: Expansion, home: SourceFile, entity: u64, outer: Vec<Binding>, scopes: TypeScopes) {
-    let all = home.alias_parameters(entity, NONE, scopes)
-    let names: Set<str> = Set.new()
-    for b in frame.bindings {
-        let _ = names.insert(b.name.clone())
-    }
-    // The closest come last. One that nothing is known of still hides those further out with the same name.
-    for i in 0..all.len() {
-        let parameter = all[all.len() - 1 - i]
-        let name = home.entities[parameter].name.clone()
-        if !names.insert(name.clone()) {
-            continue
-        }
-        for b in outer {
-            if b.parameter == parameter {
-                frame.bindings.push(Binding { parameter, name: name.clone(), site: b.site })
-            }
-        }
-    }
-}
-
-/// What's known of a file while checking `f`, which has number `me`. Of others that's only their aliases.
-priv fn AliasIndex.file_at(index: AliasIndex, file: u64, me: u64, f: SourceFile) -> view SourceFile {
-    if file != me && index.sources.get_view(file) is .Some(source) {
-        return source.file
-    }
-    f
-}
-
-/// The scopes of what `file_at` gives. Those of the file being checked are in `answers`, once it has looked up an alias.
-priv fn AliasIndex.scopes_at(index: AliasIndex, file: u64, me: u64, answers: Answers) -> view TypeScopes {
-    if file != me && index.sources.get_view(file) is .Some(source) {
-        return source.scopes
-    }
-    answers.type_scopes[0]
-}
-
-priv fn AliasIndex.number_at(index: AliasIndex, file: u64, at: u64) -> u64 {
-    if index.sources.get_view(file) is .Some(source) { source.numbers[at] } else { NONE }
-}
-
-/// Where a declaration is in what `file_at` gives.
-priv fn AliasIndex.entity_in(index: AliasIndex, n: TypeName, me: u64) -> u64 {
-    if n.file == me {
-        return n.entity
-    }
-    let .Some(source) = index.sources.get_view(n.file) else { return NONE }
-    source.numbers.binary_search(n.entity) ?? NONE
-}
-
-priv fn Answers.inferred_at(mut answers: Answers, f: SourceFile, s: u64) -> (str, u64) {
+priv fn Answers.inferred_at(mut answers: Answers, f: SourceFile, s: u64) -> Inferred {
     if answers.inferred.lookup(s) is .Some(known) {
         return known
     }
-    let at = NONE
-    let name = f.inferred_at(s, mut at)
-    answers.inferred.insert(s, (name.clone(), at))
-    (name, at)
+    let found = f.inferred_at(s)
+    answers.inferred.insert(s, found.clone())
+    found
 }
 
 /// Whether this is a type. The receiver of a call or reference is code, even if an alias has the same name.
@@ -435,11 +313,72 @@ priv fn SourceFile.is_type_form(f: SourceFile, s: u64) -> bool {
     TYPE_FORMS.has(e.kind()) && (e.kind() != RECEIVER || !CODE_WITH_RECEIVER.has(f.entities[e.inside()].kind()))
 }
 
+/// What looking up aliases needs of the file that's checked.
+pub struct OwnTypes {
+    /// Only filled in without a project.
+    index: AliasIndex = AliasIndex {}
+    scopes: TypeScopes
+}
+
+/// Whether a comparison is true of a type.
+@derive(Copy, Eq)
+priv enum Outcome {
+    No
+    Yes
+    /// That depends on what a type parameter stands for, or there was too much to try.
+    Open
+}
+
+/// Whether a comparison is true of `t` itself.
+priv fn Program.describes(p: Program, a: Atom, f: SourceFile, t: Type, mut answers: Answers) -> bool {
+    if a.term == NULLABLE {
+        return t.is_nullable()
+    }
+    if a.term == NONE { p.is_named(a, f, t.name, mut answers) } else { f.entities[t.at].is(a.term) }
+}
+
+/// Whether a comparison is true of `t` or anything it stands for. With `wants_result`, it's about what calling that gives.
+priv fn Program.fits(p: Program, a: Atom, types: Types, move first: Type, wants_result: bool, mut answers: Answers, mut memo: TypeMemo) -> Outcome {
+    let t = first
+    let is_called = !wants_result
+    let circle = Circle {}
+    loop {
+        let step = types.expand(t, mut memo)
+        if step is .Argument(next) {
+            t = next.clone()
+            continue
+        }
+        if !is_called && types.file_at(t.file).called(t) is .Some(result) {
+            is_called = true
+            circle = Circle {}
+            t = result
+            continue
+        }
+        if is_called && (a.term != NONE || !(step is .Open)) && p.describes(a, types.file_at(t.file), t, mut answers) {
+            return .Yes
+        }
+        if answers.gave_up {
+            return .Open
+        }
+        match step {
+            .To(next) => {
+                if circle.closes_at(next) {
+                    return .No
+                }
+                t = next.clone()
+            }
+            .Argument(_) => {}
+            .Ends => return .No
+            .Open => return .Open
+        }
+    }
+}
+
 /// Whether a comparison is true of `s`. `resolves-to` is about a type that's written and `inferred` about one that isn't.
 /// `returns` is about what a function or a function type gives, and about that of whatever has such a type.
 pub fn Program.matches_type(p: Program, a: Atom, f: SourceFile, s: u64, mut answers: Answers) -> bool {
     if f.is_type_form(s) {
-        return a.verb != .Inferred && p.type_fits(a, f, s, f.entities[s].name, a.verb == .Returns, mut answers)
+        return a.verb != .Inferred && p.type_fits(a, f, Inferred { name: f.entities[s].name.clone(), origin: s }, a.verb == .Returns, mut answers)
     }
     let kind = f.entities[s].kind()
     // A function's own result is the one that's meant, and not what calling that would give.
@@ -447,7 +386,7 @@ pub fn Program.matches_type(p: Program, a: Atom, f: SourceFile, s: u64, mut answ
     if a.verb == .Returns && RETURNING.has(kind) {
         let written = f.parts_in(s, if kind == FUNCTION { RESULT } else { TYPE })
         for t in written {
-            if p.type_fits(a, f, t, f.entities[t].name, wants_result, mut answers) {
+            if p.type_fits(a, f, Inferred { name: f.entities[t].name.clone(), origin: t }, wants_result, mut answers) {
                 return true
             }
         }
@@ -458,142 +397,59 @@ pub fn Program.matches_type(p: Program, a: Atom, f: SourceFile, s: u64, mut answ
     if a.verb == .ResolvesTo || (kind != PROPERTY && kind != FUNCTION) {
         return false
     }
-    let (label, origin) = answers.inferred_at(f, s)
-    if label.is_empty() {
-        return false
+    let found = answers.inferred_at(f, s)
+    if found.origin != NONE {
+        return p.type_fits(a, f, found, wants_result, mut answers)
     }
-    if !wants_result && a.term == term("nullable") && f.from_safe_cast(origin) {
-        return true
-    }
-    let is_nameless = label.starts_with("<")
-    if origin != NONE {
-        return p.type_fits(a, f, origin, if is_nameless { "" } else { label }, wants_result, mut answers)
-    }
+    // A literal has a type without a place, and so do functions that only agree on its name.
     if wants_result {
         false
     } else if a.term != NONE {
-        label == "<${a.text}>"
+        found.name == "<${a.text}>"
     } else {
-        !is_nameless && p.is_named(a, f, label, mut answers)
+        !found.name.starts_with("<") && p.is_named(a, f, found.name, mut answers)
     }
 }
 
-/// Whether a comparison is true of the type at `start`, which is called `written`, or of what that's an alias for. With
-/// `gives_result`, it's about what calling that type gives.
-priv fn Program.type_fits(p: Program, a: Atom, f: SourceFile, start: u64, written: str, gives_result: bool, mut answers: Answers) -> bool {
-    let name = written.clone()
-    let wants_result = gives_result
+/// Whether a comparison is true of the type at `found.origin`, or of what that's an alias for. With `gives_result`, it's about
+/// what calling that type gives.
+priv fn Program.type_fits(p: Program, a: Atom, f: SourceFile, found: Inferred, gives_result: bool, mut answers: Answers) -> bool {
     // Without a project, only the file's own aliases are known.
-    let can_be_alias = p.numbers.is_empty() || p.alias_questions & a.question_bit() != 0
-    let me = if can_be_alias && !answers.is_early { p.numbers.lookup(f.path) ?? NONE } else { NONE }
+    let can_be_alias = !answers.is_early && (p.numbers.is_empty() || p.alias_questions & a.question_bit() != 0)
+    let me = if can_be_alias { p.numbers.lookup(f.path) ?? NONE } else { NONE }
     let whole: view SourceFile = f.with_aliases()
-    let site = TypeSite { file: me, at: f.number_with_aliases(start) }
-    let stack: Vec<Expansion> = []
-    loop {
-        let here: view SourceFile = p.aliases.file_at(site.file, me, whole)
-        let t = here.entities[site.at]
-        if !wants_result && a.term != NONE && t.is(a.term) {
-            return true
-        }
-        if wants_result && t.is(FUNCTION_TYPE) {
-            site.at = here.part_of(site.at, RESULT)
-            if site.at == NONE {
-                return false
-            }
-            name = here.entities[site.at].name.clone()
-            wants_result = false
-            continue
-        }
-        if name.is_empty() {
-            return false
-        }
-        if site.env != NONE {
-            let bound = for b in stack[site.env].bindings {
-                // An alias that's closer than the type parameter hides it.
-                if b.name == name && here.shadows_alias(site.at, name, p.aliases.scopes_at(site.file, me, answers)) {
-                    if b.site.at == NONE {
-                        return false
-                    }
-                    site = b.site
-                    break true
-                }
-            } else { false }
-            if bound {
-                let source: view SourceFile = p.aliases.file_at(site.file, me, whole)
-                name = source.entities[site.at].name.clone()
-                continue
-            }
-        }
-        if !wants_result && a.term == NONE && p.is_named(a, here, name, mut answers) {
-            return true
-        }
-        if answers.gave_up {
-            return false
-        }
-        if answers.is_early {
-            answers.ask_alias(a, f, name)
-            return false
-        }
-        if !can_be_alias || (if me == NONE { f.type_aliases.is_empty() } else { p.aliases.names.is_empty() }) {
-            return false
-        }
-        if me == NONE && answers.local_types.is_empty() {
-            let local = AliasIndex {}
-            local.add(NONE, f.package, type_names(f))
-            answers.local_types.push(local)
-        }
-        if !(if me == NONE { answers.local_types[0].could_be(here, name) } else { p.aliases.could_be(here, name) }) {
-            return false
-        }
-        if answers.type_scopes.is_empty() {
-            answers.type_scopes.push(TypeScopes.of(whole))
-        }
-        let index: view AliasIndex = if me == NONE { answers.local_types[0] } else { p.aliases }
-        let number = if site.file == me { site.at } else { index.number_at(site.file, site.at) }
-        let id = index.resolve(here, site.file, site.at, number, name, index.scopes_at(site.file, me, answers))
-        if id == NONE || stack.len() >= MAX_EXPANSIONS {
-            return false
-        }
-        let n = index.names.at(id)
-        let home: view SourceFile = index.file_at(n.file, me, whole)
-        let entity = index.entity_in(n, me)
-        if entity == NONE {
-            return false
-        }
-        let target = home.part_of(entity, TYPE)
-        if target == NONE {
-            return false
-        }
-        let frame = Expansion { alias: id, parent: site.env }
-        let declared = home.entities[entity].name.clone()
-        let args = here.parts_in(site.at, TYPE_ARGUMENT)
-        let scopes: view TypeScopes = index.scopes_at(n.file, me, answers)
-        let params = home.alias_parameters(entity, args.len(), scopes)
-        if params.len() != args.len() && !(t.kind() == CALL && args.is_empty()) {
-            return false
-        }
-        for i in 0..params.len() {
-            // A constructor call may leave the type argument to the compiler.
-            frame.bindings.push(Binding {
-                parameter: params[i], name: home.entities[params[i]].name.clone()
-                site: TypeSite { file: site.file, at: args.get_cloned(i) ?? NONE, env: site.env }
-            })
-        }
-        if site.env != NONE && site.file == n.file {
-            frame.inherit(home, entity, stack[site.env].bindings, scopes)
-        }
-        let env = site.env
-        while env != NONE {
-            if stack[env].alias == id {
-                return false
-            }
-            env = stack[env].parent
-        }
-        site = TypeSite { file: n.file, at: target, env: stack.len() }
-        stack.push(frame)
-        if !wants_result && a.term == NONE && last_segment(name) != declared && p.is_named(a, home, declared, mut answers) {
-            return true
-        }
-        name = home.entities[target].name.clone()
+    let t = whole.type_at(me, f.number_with_aliases(found.origin), NONE)
+    // A function type is called `<function-type>` there, and a constructor call can have `.init` at the end.
+    t.name = if found.name.starts_with("<") { "" } else { found.name.clone() }
+    if found.nullability != .AsWritten {
+        t.nullability = found.nullability
     }
+    let wants_result = gives_result
+    if wants_result && whole.called(t) is .Some(result) {
+        t = result
+        wants_result = false
+    }
+    // Nearly no name is an alias's.
+    if !can_be_alias || !(if me == NONE { !f.type_aliases.is_empty() } else { p.aliases.could_be(whole, t.name) }) {
+        let is_true = !wants_result && p.describes(a, whole, t, mut answers)
+        if answers.is_early && !is_true && !answers.gave_up && !t.name.is_empty() {
+            answers.ask_alias(a, f, t.name)
+        }
+        return is_true
+    }
+    if answers.own_types.is_empty() {
+        let own = OwnTypes { scopes: TypeScopes.of(whole) }
+        if me == NONE {
+            own.index.add(NONE, f.package, type_names(f))
+        }
+        answers.own_types.push(own)
+    }
+    // Comparing names changes `answers`, so what's looked at meanwhile is taken out of it.
+    let own = std.mem.take(mut answers.own_types)
+    let memo = std.mem.replace(mut answers.types, TypeMemo {})
+    let index: view AliasIndex = if me == NONE { own[0].index } else { p.aliases }
+    let outcome = p.fits(a, Types { index, file: whole, me, scopes: own[0].scopes }, t, wants_result, mut answers, mut memo)
+    answers.types = memo
+    answers.own_types = own
+    outcome == .Yes
 }
