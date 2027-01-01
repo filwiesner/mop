@@ -307,6 +307,10 @@ priv fn TypeScopes.number_named(scopes: TypeScopes, written: str, scope: str) ->
 
 /// Whether type or extension `e` gets `name` from what it extends or follows.
 priv fn SourceFile.gets_name(f: SourceFile, e: u64, name: str, scopes: TypeScopes) -> bool {
+    // The paths in TypeScopes exclude local types. A local Box doesn't inherit from a global Box's superclass.
+    if !f.is_in_homes(e) {
+        return false
+    }
     let path = f.type_path(e)
     if f.entities[e].kind() != EXTENSION {
         return scopes.follows_one_with(name, path, path)

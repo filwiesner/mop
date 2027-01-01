@@ -58,6 +58,8 @@ pub fn alias_source(f: SourceFile) -> Option<AliasSource> {
 pub struct AliasIndex {
     names: TypeIndex = TypeIndex {}
     aliases: Set<str> = Set.new()
+    /// Names that imports give to something else.
+    renamed: Set<str> = Set.new()
     /// The files that have some, by their numbers.
     sources: Map<u64, AliasSource> = Map.new()
     /// The aliases by what `asked_name` gives for them.
@@ -143,7 +145,7 @@ pub fn Answers.asked_names(answers: Answers) -> Vec<u64> {
     out
 }
 
-/// Remembers that `a` is only false in this file if `written` isn't an alias for something that it's true of.
+/// Remembers that what `a` says in this file is only right if `written` isn't an alias that changes it.
 priv fn Answers.ask_alias(mut answers: Answers, a: Atom, f: SourceFile, written: str) {
     let last = last_segment(written)
     answers.ask_name(a, asked_name(f.lang, last))
@@ -163,7 +165,7 @@ priv fn Answers.ask_name(mut answers: Answers, a: Atom, name: u64) {
     }
 }
 
-/// The comparisons that can turn out to be true in file `file` after all, because a name they asked about is an alias.
+/// The comparisons that can turn out differently in file `file` after all, because a name they asked about is an alias.
 pub fn Program.open_questions(p: Program, file: u64, asked: [u64], mut outlook: Outlook) -> u64 {
     let out: u64 = 0
     if p.aliases.hints.is_empty() {
@@ -185,7 +187,7 @@ pub fn Program.open_questions(p: Program, file: u64, asked: [u64], mut outlook: 
     out
 }
 
-/// The comparisons that some alias in the project could make true. For the others there's no need to look at what a name is.
+/// The comparisons that some alias in the project could change. For the others there's no need to look at what a name is.
 pub fn Program.questions_about_aliases(p: Program, mut outlook: Outlook) -> u64 {
     let all: u64 = 0
     for q in p.questions {
@@ -203,8 +205,8 @@ pub fn Program.questions_about_aliases(p: Program, mut outlook: Outlook) -> u64 
     out
 }
 
-/// Which of the comparisons in `bits` could be true of what alias `i` stands for. Nobody knows its arguments yet, so its type
-/// parameters could be anything.
+/// Which of the comparisons in `bits` could be true of what alias `i` stands for, or be wrong about a name that's to it.
+/// Nobody knows its arguments yet, so its type parameters could be anything.
 priv fn Program.fitting_questions(p: Program, i: u64, bits: u64, mut outlook: Outlook) -> u64 {
     let tried = outlook.tried.lookup(i) ?? 0
     let fits = outlook.fits.lookup(i) ?? 0
@@ -226,7 +228,7 @@ priv fn Program.fitting_questions(p: Program, i: u64, bits: u64, mut outlook: Ou
                 } else {
                     true
                 }
-                if could {
+                if could || p.aliases.could_mislead(q, n) {
                     fits = fits | q.question_bit()
                 }
                 let _ = answers.has_given_up()
@@ -241,8 +243,8 @@ priv fn Program.fitting_questions(p: Program, i: u64, bits: u64, mut outlook: Ou
 }
 
 /// Takes the names of every file. Only those that an alias has too matter, and those that an import gives to something.
-pub fn AliasIndex.of_project(move all: Vec<Vec<TypeName>>, packages: Vec<str>, renamed: Set<str>) -> AliasIndex {
-    let index = AliasIndex {}
+pub fn AliasIndex.of_project(move all: Vec<Vec<TypeName>>, packages: Vec<str>, move renamed: Set<str>) -> AliasIndex {
+    let index = AliasIndex { renamed }
     for file in 0..all.len() {
         for one in all[file] {
             if one.alias {
@@ -255,7 +257,7 @@ pub fn AliasIndex.of_project(move all: Vec<Vec<TypeName>>, packages: Vec<str>, r
     }
     let file: u64 = 0
     for names in move all {
-        index.add(file, packages[file], [one for one in move names if one.alias || index.is_wanted(last_segment(one.path), renamed)])
+        index.add(file, packages[file], [one for one in move names if one.alias || index.is_wanted(last_segment(one.path))])
         file += 1
     }
     index.hints = Vec.filled(HINTS, false)
@@ -269,8 +271,18 @@ pub fn AliasIndex.of_project(move all: Vec<Vec<TypeName>>, packages: Vec<str>, r
     index
 }
 
-priv fn AliasIndex.is_wanted(index: AliasIndex, name: str, renamed: Set<str>) -> bool {
-    index.aliases.contains(name) || renamed.contains(name)
+priv fn AliasIndex.is_wanted(index: AliasIndex, name: str) -> bool {
+    index.aliases.contains(name) || index.renamed.contains(name)
+}
+
+/// Whether a name that's to alias `n` could look like the one in the comparison, going by the package and imports alone. That
+/// takes the same last name, or an import that gives something else the alias's name.
+priv fn AliasIndex.could_mislead(index: AliasIndex, a: Atom, n: TypeName) -> bool {
+    if !a.has_full_name(n.lang) {
+        return false
+    }
+    let name = last_segment(n.path)
+    last_segment(a.text) == name || index.renamed.contains(name)
 }
 
 pub fn AliasIndex.add(mut index: AliasIndex, file: u64, package: str, move names: Vec<TypeName>) {
@@ -324,6 +336,18 @@ priv enum Outcome {
     Open
 }
 
+/// Whether this compares a type with a name like `p.Box.Value`, where its place matters. Swift has one module here.
+priv fn Atom.has_full_name(a: Atom, lang: Lang) -> bool {
+    lang == .Kotlin && a.term == NONE && a.pattern == NONE && a.text.contains(".")
+}
+
+/// Whether the full name of alias `e` is `wanted`. In `package p`, `Value` in `Box` is `p.Box.Value` and not `p.Value`.
+priv fn SourceFile.has_alias_named(f: SourceFile, e: u64, wanted: str) -> bool {
+    let path = f.type_path(e)
+    let full = if f.package.is_empty() { path } else { "${f.package}.$path" }
+    full == wanted || (f.snippet && wanted.ends_with(".$full"))
+}
+
 /// Whether a comparison is true of `t` itself.
 priv fn Program.describes(p: Program, a: Atom, f: SourceFile, t: Type, mut answers: Answers) -> bool {
     if a.term == NULLABLE {
@@ -349,8 +373,19 @@ priv fn Program.fits(p: Program, a: Atom, types: Types, move first: Type, wants_
             t = result
             continue
         }
-        if is_called && (a.term != NONE || !(step is .Open)) && p.describes(a, types.file_at(t.file), t, mut answers) {
-            return .Yes
+        if is_called && (a.term != NONE || !(step is .Open)) {
+            let f: view SourceFile = types.file_at(t.file)
+            let is_true = if a.has_full_name(f.lang) && f.entities[t.at].kind() == TYPE_ALIAS {
+                f.has_alias_named(t.at, a.text)
+            } else if a.has_full_name(f.lang) && step is .To(_) {
+                // The alias that comes next knows its full name. Imports and the package only suggest one.
+                t.name == a.text
+            } else {
+                p.describes(a, f, t, mut answers)
+            }
+            if is_true {
+                return .Yes
+            }
         }
         if answers.gave_up {
             return .Open
@@ -426,7 +461,8 @@ priv fn Program.type_fits(p: Program, a: Atom, f: SourceFile, found: Inferred, g
     // Nearly no name is an alias's.
     if !can_be_alias || !(if me == NONE { !f.type_aliases.is_empty() } else { p.aliases.could_be(f, t.name) }) {
         let is_true = !wants_result && p.describes(a, f, t, mut answers)
-        if answers.is_early && !is_true && !answers.gave_up && !t.name.is_empty() {
+        let is_settled = is_true && (!a.has_full_name(f.lang) || t.name == a.text)
+        if answers.is_early && !is_settled && !answers.gave_up && !t.name.is_empty() {
             answers.ask_alias(a, f, t.name)
         }
         return is_true

@@ -866,7 +866,7 @@ priv fn Program.take_aliases(mut p: Program, mut glances: Vec<Glance>) {
         }
         names.push(std.mem.take(mut glances[i].type_names))
     }
-    p.aliases = AliasIndex.of_project(move names, [g.package.clone() for g in glances], renamed)
+    p.aliases = AliasIndex.of_project(move names, [g.package.clone() for g in glances], move renamed)
     for i in 0..glances.len() {
         for source in move std.mem.take(mut glances[i].alias_source) {
             p.aliases.sources.insert(i, source)
@@ -889,6 +889,7 @@ priv fn Program.take_aliases(mut p: Program, mut glances: Vec<Glance>) {
     // Only needed to tell which files to check again.
     p.aliases.hints = []
     p.aliases.asked_as = Map.new()
+    p.aliases.renamed = Set.new()
 }
 
 /// A matcher comes after the ones it depends on, which always have less behind them. Matchers that depend on each

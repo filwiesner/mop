@@ -121,6 +121,54 @@ test "a local Kotlin class only hides names from its declaration onwards" {
     }
 }
 
+/// Whether the only property, on line 3 of `use.kt`, is found by each condition.
+priv fn found_marks(found: Vec<str>) -> str {
+    std.text.join([if h == "use.kt:3" { "x" } else { "-$h" } for h in found], " ")
+}
+
+/// For each of these names, that a property is typed that and then that it isn't.
+priv fn typed_as(names: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    for n in names {
+        out.push("Found is property\nFound typed \"$n\"")
+        out.push("Found is property\nnot Found typed \"$n\"")
+    }
+    out
+}
+
+test "a Kotlin alias in a class has the class in its full name" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let names = typed_as(["p.Value", "p.Box.Value", "Value", "String", "Box.Value"])
+        let box = "package p\nclass Box { typealias Value = String }"
+        // In the same file, in another one, and through imports.
+        let one: Vec<(str, str)> = [("use.kt", "package p\nclass Box { typealias Value = String }\nval x: Box.Value = \"\"\nclass Value")]
+        assert found_marks(same_either_way(one, names)?) == "- x x - x - x - x -"
+        for (use, is_written) in [
+            ("package p\n\nval x: Box.Value = \"\"", true), ("package q\nimport p.*\nval x: Box.Value = \"\"", true)
+            ("package q\nimport p.Box\nval x: Box.Value = \"\"", true), ("package q\nimport p.Box as B\nval x: B.Value = \"\"", false)
+            ("package q\nimport p.Box.Value\nval x: Value = \"\"", false), ("package q\nimport p.Box.Value as V\nval x: V = \"\"", false)
+            ("package q\n\nval x: p.Box.Value = \"\"", false)
+        ] {
+            let found = same_either_way([("use.kt", use.clone()), ("lib/Box.kt", box.clone())], names)?
+            assert found_marks(found) == "- x x - x - x - ${if is_written { "x -" } else { "- x" }}"
+        }
+    }
+}
+
+test "a bare name of a Kotlin alias isn't taken for one in the package or an import" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let files: Vec<(str, str)> = [
+            ("box.kt", "package p\nimport q.Other as V\nclass Box {\ntypealias Value = String\ntypealias V = Value\nval a: Value = \"\"\nval b: V = \"\"\nval c = a\n}\nval d: V = x")
+            ("more/other.kt", "package q\nimport p.*\ntypealias Top = Box.Value\nval e: Top = \"\"\nval f: Value = x")
+            ("more/plain.kt", "package p\nclass Value\nval g: Value = Value()")
+        ]
+        assert same_either_way(files, ["Found is property\nFound typed $t" for t in ["\"p.Value\"", "\"p.Box.Value\"", "\"q.Other\"", "\"p.Box.V\"", "\"q.Top\"", "\"p.Top\"", "\"q.Value\"", "/^Value$/", "/^Box\\.Value$/"]])? == [
+            "more/other.kt:5 more/plain.kt:3", "box.kt:6 box.kt:7 box.kt:8 more/other.kt:4", "box.kt:10", "box.kt:7", "more/other.kt:4", ""
+            "more/other.kt:5", "box.kt:6 box.kt:7 box.kt:8 more/other.kt:4 more/other.kt:5 more/plain.kt:3", "more/other.kt:4"
+        ]
+    }
+}
+
 test "a safe cast and its copy are nullable even when the target isn't" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
         for (ext, code) in [
