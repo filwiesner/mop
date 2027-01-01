@@ -73,10 +73,7 @@ rule compose.remember-prefix {
     Fun evaluates-to Remember
     Remember calls "androidx.compose.runtime.remember"
     any {
-      all {
-        Fun has result Made
-        Made has result Output
-      }
+      Fun returns function-type
       all {
         Remember encloses call Created
         Created named /^([A-Z][A-Za-z0-9]*|mutable[A-Za-z]*Of)$/
@@ -97,6 +94,15 @@ rule compose.remember-prefix {
     bad """
       @Composable
       fun sheetState() = remember { SheetState() }
+    """
+
+    bad """
+      package androidx.compose.runtime
+
+      fun remember(make: () -> (() -> Unit)): () -> Unit = make()
+
+      @Composable
+      fun shareAction() = remember { { share() } }
     """
 
     bad """
