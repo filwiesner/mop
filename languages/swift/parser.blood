@@ -69,16 +69,7 @@ pub fn read_swift(path: str, move src: str, snippet: bool) -> Reading {
 /// The types that code mentions, in any way: `Card()`, `Card.self`, `Host<Card>` or `let card: Card`.
 /// Anything with a capital letter could be one.
 fn SwiftParser.mentions(p: SwiftParser) -> Vec<Mention> {
-    let owner = Vec.filled(p.tokens.len(), NONE)
-    for e in 0..p.file.entities.len() {
-        if p.file.entities[e].is_owner() {
-            let n = p.file.entities[e].node
-            while n < p.tokens.len() && p.tokens[n].start < p.file.entities[e].end {
-                owner[n] = e
-                n += 1
-            }
-        }
-    }
+    let owner = p.file.owners_of_tokens([t.start for t in p.tokens])
     let out: Vec<Mention> = []
     let seen: Set<(u64, str)> = Set.new()
     for n in 0..p.tokens.len() {

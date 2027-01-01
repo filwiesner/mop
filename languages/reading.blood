@@ -144,7 +144,7 @@ pub struct Reading {
     /// Names of type aliases, and of Swift's associated types.
     pub type_aliases: Vec<str> = []
     pub entities: Vec<Draft> = []
-    /// Only for Swift. A name is listed once for each declaration that mentions it.
+    /// A name is listed once for each declaration that mentions it.
     pub mentions: Vec<Mention> = []
     pub arms: Vec<Arm> = []
     /// Snippets rarely show imports, so there an unresolved name may match by its last part.
@@ -203,6 +203,26 @@ fn marks_of_kinds(flow: bool) -> Marks {
 /// parameters don't count, only what they're in.
 pub fn Draft.is_owner(e: Draft) -> bool {
     e.kind is "function" | "init" | "deinit" | "constructor" | "macro" | "extension" || is_type_kind(e.kind) || (e.kind == "property" && !e.words.contains("local"))
+}
+
+/// The closest owner around each token, or `NONE`, from where the tokens start.
+pub fn Reading.owners_of_tokens(f: Reading, starts: Vec<u64>) -> Vec<u64> {
+    let out = Vec.filled(starts.len(), NONE)
+    for e in 0..f.entities.len() {
+        if f.entities[e].is_owner() {
+            let n = f.entities[e].node
+            while n < starts.len() && starts[n] < f.entities[e].end {
+                out[n] = e
+                n += 1
+            }
+        }
+    }
+    out
+}
+
+/// Whether a name can be that of a type. Going by the first letter leaves out most of a file.
+pub fn could_be_type(name: str) -> bool {
+    !name.is_empty() && !(name.byte(0) >= 'a' && name.byte(0) <= 'z')
 }
 
 /// Adds a type and everything in it.

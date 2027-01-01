@@ -618,6 +618,31 @@ test "Swift code says which types it mentions, and where" {
     assert outline(f).ends_with("macro Preview\n  property x local\n    call Home\n")
 }
 
+/// Every mention in Kotlin code, after what it's in.
+priv fn kotlin_mentions(code: str) -> str {
+    let f = read_kotlin("a.kt", code.clone(), false)
+    assert f.error_at is .None
+    std.text.join(["${if m.owner == NONE { "-" } else { f.entities[m.owner].name }}:${m.name}" for m in f.mentions], " ")
+}
+
+test "Kotlin code says which classes it mentions, and where" {
+    assert kotlin_mentions("fun a() { B(); ::C; D::class; E.f(); g.h.I() }") == "a:B a:C a:D a:E a:I"
+    assert kotlin_mentions("val a: B<C<in D>, (E) -> F?> = g<H>()") == "a:B a:C a:D a:E a:F a:H"
+    assert kotlin_mentions("@A class B<T : C>(val d: D) : E by F, G() where T : H") == "B:A B:T B:C B:D B:E B:F B:G B:H"
+    assert kotlin_mentions("fun A.b(c: Any) { c as B; c is C; when (c) { is D -> { } }; object : E { } }") == "b:A b:Any b:B b:C b:D b:E"
+    assert kotlin_mentions("fun a() { try { } catch (b: B) { }; for (c: C in d) { }; e { f: F -> \"$${G.h}\" } }") == "a:B a:C a:F a:G"
+    assert kotlin_mentions("typealias A = B\nfun c() { val d: D = e() }") == "-:A -:B c:D"
+    // What something is called doesn't mention a class, and neither do comments and texts.
+    assert kotlin_mentions("fun A(B: c) { val C = d(E = f) /* G */; \"H\" }\nenum class I { J }\nval K = 1") == ""
+}
+
+test "Kotlin imports say what a name stands for, but mention nothing" {
+    assert kotlin_mentions("package A.b\nimport a.B\nimport c.D as E\nimport f.*") == ""
+    assert kotlin_mentions("@file:A(B::class)\npackage c\nimport d.E") == "-:A -:B"
+    assert kotlin_mentions("import a.B as C\nval d: C = D.C()") == "d:B d:D d:C"
+    assert kotlin_mentions("import a.B.c\nimport a.D.E as F\nval d = c\nval e = f.c()\nval g = F()") == "d:B e:B g:D g:E"
+}
+
 test "Swift calls keep their receiver and argument names" {
     let f = read_all(.Swift, "a.swift", """
         import SwiftUI

@@ -35,6 +35,9 @@ pub struct KotlinParser {
     /// Where the rest of the file was left out, if it was.
     gave_up_at: Option<u64> = .None
     troubles: u64 = 0
+    /// The first token of the package and imports, and the first one after them.
+    header_from: u64 = 0
+    header_to: u64 = 0
 }
 
 /// Deeper nesting than this is reported instead of risking the stack.
@@ -64,8 +67,53 @@ pub fn read_kotlin(path: str, move src: str, snippet: bool) -> Reading {
     if p.file.error_at is .None {
         p.file.error_at = p.gave_up_at
     }
+    p.file.mentions = p.mentions()
     p.file.place_comments()
     std.mem.replace(mut p.file, Reading { path: "", lang: .Kotlin })
+}
+
+/// The classes that code mentions, in any way: `Foo()`, `::Foo`, `Foo::class`, `Foo.bar` or `List<Foo>`. Anything that
+/// doesn't start with a small letter could be one. Imports aren't mentions, but say what a name stands for.
+priv fn KotlinParser.mentions(p: KotlinParser) -> Vec<Mention> {
+    // With `import a.Foo.bar as b`, `b` mentions `Foo`.
+    let imported: Map<str, Vec<str>> = Map.new()
+    for one in p.file.imports {
+        if !one.name.is_empty() {
+            for part in std.text.split(one.path, ".") {
+                if could_be_type(part) {
+                    imported.push_entry(one.name.clone(), part.clone())
+                }
+            }
+        }
+    }
+    let declared: Set<u64> = Set.new()
+    for e in p.file.entities {
+        if !e.name.is_empty() && (e.is_owner() || e.kind is "property" | "parameter" | "enum-entry" | "context" | "catch" | "argument") {
+            let _ = declared.insert(e.at)
+        }
+    }
+    let owner = p.file.owners_of_tokens([t.start for t in p.tokens])
+    let out: Vec<Mention> = []
+    let seen: Set<(u64, str)> = Set.new()
+    for n in 0..p.tokens.len() {
+        let t = p.tokens[n]
+        if t.kind != .Name || (n >= p.header_from && n < p.header_to) || declared.contains(t.start) {
+            continue
+        }
+        let name = p.text(n)
+        let names = imported.lookup(name) ?? []
+        // `A.Foo` isn't what's imported as `Foo`, but `a.foo()` can be an extension that is.
+        let is_after_dot = n > 0 && p.tokens[n - 1].kind is .Dot | .SafeDot
+        if could_be_type(name) && (names.is_empty() || is_after_dot) {
+            names.push(name)
+        }
+        for one in names {
+            if seen.insert((owner[n], one.clone())) {
+                out.push(Mention { name: one.clone(), owner: owner[n] })
+            }
+        }
+    }
+    out
 }
 
 // Tokens
@@ -207,6 +255,7 @@ priv fn KotlinParser.header(mut p: KotlinParser) {
         let ignored: Vec<str> = []
         p.annotation(mut ignored)
     }
+    p.header_from = p.at
     if p.kind() == .Package {
         p.advance()
         p.file.package = p.dotted_name()
@@ -236,6 +285,7 @@ priv fn KotlinParser.header(mut p: KotlinParser) {
         let me = p.open(move e)
         p.close(me)
     }
+    p.header_to = p.at
 }
 
 priv fn KotlinParser.dotted_name(mut p: KotlinParser) -> str {

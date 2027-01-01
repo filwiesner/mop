@@ -601,6 +601,87 @@ test "what uses a Swift type is followed, apart from Kotlin's" {
     assert p.run(2, files[1]).len() == 1 && p.run(2, files[2]).is_empty()
 }
 
+/// The Kotlin classes, interfaces and objects that these conditions find. `team.module` is a Koin module, and `team.test` is
+/// what's in a test file.
+priv fn types_found(conditions: str, files: Vec<(str, str)>) -> str fails { Problem, BadDefinition } {
+    let text = """
+        matcher team.module(Module) {
+        reason "r"
+        when { Module is property
+        Module evaluates-to Call
+        Call calls "module" }
+        }
+        matcher team.test(Code) {
+        reason "r"
+        when { file path /Test[.]kt$/
+        any { Code is type-declaration
+        Code is function } }
+        }
+        rule x {
+        filed 2027-01-01
+        reason "r"
+        when { Type is type-declaration
+        $conditions }
+        info at Type "m"
+        kotlin { bad "x" }
+        }
+        """
+    let p = Program.link(parse_definitions(text)?)?
+    let all = [kotlin_file(path, code, false) for (path, code) in files]
+    p.learn(all)
+    let names: Vec<str> = []
+    for f in all {
+        for found in p.run(2, f) {
+            names.push(f.entities[found.entity].name.clone())
+        }
+    }
+    std.text.join(names, " ")
+}
+
+/// Nothing uses it: nothing that a matcher finds, and nothing else.
+const UNUSED: str = "not Type used-in team.module\nnot Type used-outside team.module"
+
+test "what uses a Kotlin class is followed across files" {
+    let declared = ("a.kt", "package a\nclass A\nclass B\nclass C\nclass D\nclass E\nclass F\nobject G { val g = 1 }\ninterface H\nclass I\nclass J")
+    let used = "import a.*\nfun b(d: Map<String, List<D>>) { A(); c(::B, C::class); e<E>(); d as F; G.g }\nclass K : H"
+    assert types_found(UNUSED, [declared.clone(), ("b.kt", used)])? == "I J K"
+    // An import alone isn't a use, and neither is a comment, a text or a function with the same name.
+    assert types_found("$UNUSED\nType named /[IJ]/", [declared.clone(), ("b.kt", "import a.I\n/** [J] */\nfun J() { \"I\" }")])? == "I J"
+    // A file that wasn't understood could use anything that it names.
+    assert types_found("$UNUSED\nType named /[IJ]/", [declared.clone(), ("b.kt", "fun broken( { I ) )")])? == "J"
+}
+
+test "a Kotlin class doesn't use itself, and its companion is used with it" {
+    assert types_found(UNUSED, [("a.kt", "class A { fun copy(): A = A(); companion object { fun of() = A() } }")])? == "A Companion"
+    assert types_found(UNUSED, [("a.kt", "class A { companion object { fun of() = A() } }\nval b = A.of()")])? == ""
+    assert types_found(UNUSED, [("a.kt", "class A { class B; fun b() = B() }\nfun A.c() { }")])? == ""
+}
+
+test "uses of a Kotlin class go by its name and what imports call it" {
+    let declared = ("a.kt", "package a\nclass A\nclass B\nobject C { val c = 1 }")
+    assert types_found(UNUSED, [declared, ("b.kt", "import a.A as Z\nimport a.B as Y\nimport a.C.c\nval z = Z()\nval d = c")])? == "B"
+    // Two classes with the same name share their uses, whatever is imported.
+    assert types_found(UNUSED, [("a.kt", "package a\nclass A"), ("b.kt", "package b\nclass A"), ("c.kt", "import a.A\nval c = A()")])? == ""
+    // Only its own file can use a private one.
+    assert types_found(UNUSED, [("a.kt", "private class A\nprivate class B\nval b: Any = B()"), ("b.kt", "val a = A()")])? == "A"
+    // A function and a class with the same name don't share what only one of them can be.
+    assert types_found("Type named \"A\"\n$UNUSED", [("a.kt", "class A\nfun A(b: Int) { }\nfun c() { A(1) }")])? == ""
+}
+
+test "what a dependency injection module leaves out" {
+    let files: Vec<(str, str)> = [
+        ("a.kt", "package a\nclass GetUser\nclass GetStop(val user: GetUser)\nclass GetRoute\nclass GetMap\nclass GetLine")
+        ("b.kt", "import a.*\nval app = module { factory { GetUser() }; factoryOf(::GetStop); single<GetRoute> { create() } }\nval line = GetLine()")
+    ]
+    assert types_found("not Type used-in team.module", files)? == "GetMap GetLine"
+    assert types_found("Type used-outside team.module", files)? == "GetUser GetLine"
+}
+
+test "Kotlin classes that only tests use" {
+    let files: Vec<(str, str)> = [("a.kt", "class A\nclass B\nclass C"), ("b.kt", "val a = A()"), ("BTest.kt", "class BTest { val b = B(); fun c() { A() } }")]
+    assert types_found("not team.test(Type)\nType used-in team.test\nnot Type used-outside team.test", files)? == "B"
+}
+
 test "a matcher can't look outside of what depends on it" {
     assert refusal("Fun used-in a") == ""
     assert refusal("Fun used-outside a").contains("used-outside")
