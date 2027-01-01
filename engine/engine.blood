@@ -552,7 +552,7 @@ priv fn add_outlines(mut all: Vec<Definition>) {
             o.is_copy = true
             for v in 0..o.variants.len() {
                 let known: Vec<u64> = []
-                let lost: Vec<u64> = []
+                let lost = d.far.clone()
                 o.variants[v].conditions = without_others(d.variants[v].conditions, dependent, mut known, mut lost)
             }
             outlines.push(move o)
@@ -601,8 +601,8 @@ priv fn without_others(conditions: Vec<Condition>, dependent: Set<str>, mut know
             out.append_move(without_others(inner, dependent, mut known, mut lost))
             continue
         }
-        if c is .Test(a) && a.verb == .CallsDeclared && !a.text.is_empty() && !lost.contains(a.subject) {
-            // The file does know the names of its calls. Without one to look for, most files have some call.
+        if c is .Test(a) && a.verb == .CallsDeclared && !lost.contains(a.subject) {
+            // The file does know its calls, and their names when one is asked for.
             let next = a.clone()
             next.verb = .CouldCall
             next.object = NONE
@@ -617,8 +617,8 @@ priv fn without_others(conditions: Vec<Condition>, dependent: Set<str>, mut know
         let is_kept = !c.takes_others(dependent) && !about.any({ v => lost.contains(v) })
         if is_kept {
             out.push(c.clone())
-        } else if c is .Use { matcher, args, texts, gives_text, line } && dependent.contains(matcher) && !args.any({ v => lost.contains(v) }) {
-            // One about something in `lost` could be true in another file.
+        } else if c is .Use { matcher, args, texts, gives_text, line } && dependent.contains(matcher) {
+            // What it gets from another file is lost in there too.
             out.push(.Use { matcher: outline_of(matcher), args: args.clone(), texts: texts.clone(), gives_text: gives_text.clone(), line })
         }
         for v in about {
