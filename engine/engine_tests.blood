@@ -1157,3 +1157,104 @@ test "delegate protocols are for classes, as SwiftLint sees it" {
         assert !p.run(k, f).is_empty() == is_found
     }
 }
+
+/// The code of everything a rule body reports in a snippet, one on each line.
+priv fn found_code(lang: Lang, body: str, code: str) -> str fails { Problem, BadDefinition, Stop } {
+    let text = "rule team.test {\nfiled 2027-01-01\nreason \"r\"\nwhen ${lang.name()} {\n$body\n}\ninfo at Found \"m\"\n${lang.name()} { bad \"x\" }\n}"
+    let p = Program.link(parse_definitions(text)?)?
+    p.check_sense()?
+    let f = read_code(lang, "a", code.clone(), true)
+    assert f.error_at is .None
+    std.text.join([f.written(x.entity) for x in p.run(p.find("team.test") ?? NONE, f)], "\n")
+}
+
+const REPEATED_KEY: str = """
+    Map is dictionary
+    Map has entry Entry
+    Entry has key Found
+    any {
+      Found is string
+      Found is number
+      Found is boolean
+      all {
+        Found evaluates-to Name
+        Name is reference
+      }
+    }
+    not Found contains call Made
+    Map has entry First
+    First before Entry
+    First has key Same
+    Same written Found
+    """
+
+test "repeated keys in a dictionary, as SwiftLint sees them" {
+    // The examples of `duplicated_key_in_dictionary_literal`, and some more.
+    for (code, keys) in [
+        ("[1: \"1\", 2: \"2\"]", ""), ("[\"1\": 1, \"2\": 2]", ""), ("[foo: \"1\", bar: \"2\"]", ""), ("[UUID(): \"1\", UUID(): \"2\"]", ""),
+        ("[#line: \"1\", #line: \"2\"]", ""), ("[a.b(): 1, a.b(): 2]", ""), ("[a + b: 1, a + b: 2]", ""), ("[\"\\(c())\": 1, \"\\(c())\": 2]", ""),
+        ("[a().b: 1, a().b: 2]", ""), ("[1: 1, \"1\": 2]", ""), ("[.a: [.b: 1], .b: [.a: 1]]", ""), ("[[1: 1], [1: 1]]", ""), ("[1, 1]", ""), ("[1: a, 2: a]", ""), ("[:]", ""),
+        ("[1: \"1\", 2: \"2\", 1: \"one\"]", "1"), ("[\"1\": 1, \"2\": 2, \"2\": 3]", "\"2\""), ("[foo: 1, bar: 2, zap: 3, foo: 4]", "foo"),
+        ("[.one: 1, .two: 2, .three: 3, .one: 1, .two: 2]", ".one\n.two"), ("[a.b: 1, a . c: 2, a.b: 3]", "a.b"), ("[1: 1, 1: 2, 1: 3]", "1\n1"),
+        ("[true: 1, true: 2]", "true"), ("[1: [2: 3, 2: 4], 3: 5]", "2"), ("[f([1: 2, 1: 3]): 4]", "1"),
+    ] {
+        assert found_code(.Swift, REPEATED_KEY, "let a = $code")? == keys
+    }
+}
+
+test "what's in collections can be compared, ordered and followed" {
+    let code = "f([a, b, a]); let c = [[a], g([b])]; let d = [1: [2: e]]"
+    let twice = "List is array\nList has element First\nList has element Found\nFirst before Found\nFirst written Found"
+    assert found_code(.Swift, twice, code)? == "a"
+    assert found_code(.Swift, "List is array\nList has element Found\nFound is last", code)? == "a\ng([b])\na\nb"
+    assert found_code(.Swift, "Element evaluates-to Found\nFound is array\nList has element Element", code)? == "[a]"
+    assert found_code(.Swift, "Entry has value Value\nValue evaluates-to Inner\nInner is dictionary\nInner has entry Found", code)? == "2: e"
+    assert found_code(.Swift, "Call is call\nCall encloses array Found", code)? == "[a, b, a]\n[b]"
+    assert found_code(.Swift, "Call has argument Arg\nArg evaluates-to Found\nFound is array\nCall named \"f\"", code)? == "[a, b, a]"
+    assert found_code(.Swift, "Found is dictionary\nFound is empty", "let a = [:]; let b = []; let c = [1: 2]")? == "[:]"
+    assert found_code(.Swift, "Use has receiver On\nOn evaluates-to Found\nFound is array", "[1, 2].map { $$0 }")? == "[1, 2]"
+}
+
+test "what a collection evaluates to doesn't give a type" {
+    assert found_code(.Swift, "Home is property\nHome typed /./\nHome has default Found", "let a = [1]; let b = [1: 2]; let c = true")? == "true"
+}
+
+test "repeated keys in Kotlin, where pairs are arguments" {
+    let body = """
+        Map calls /^(m|mutableM|hashM|linkedM)apOf$/
+        Map has argument Pair
+        Pair evaluates-to To
+        To named "to"
+        To has operand Found
+        Found is left
+        any {
+          Found is string
+          Found is number
+        }
+        Map has argument First
+        First before Pair
+        First evaluates-to Other
+        Other named "to"
+        Other has operand Same
+        Same is left
+        Same written Found
+        """
+    assert found_code(.Kotlin, body, "val a = mapOf(\"a\" to 1, \"b\" to 2, \"a\" to 3)")? == "\"a\""
+    assert found_code(.Kotlin, body, "val a = mapOf(id() to 1, id() to 2); val b = mapOf(1 to mapOf(2 to 1), 2 to 1)")? == ""
+}
+
+test "collections are only in Swift, and have parts of their own" {
+    for (lang, body, why) in [
+        (Lang.Swift, "Found is function\nFound has key Key", "can never be true"), (.Swift, "Call has array Found", "use `contains`"), (.Swift, "Call encloses entry Found", "use `has`"),
+        (.Kotlin, "Found is dictionary", "nothing is `dictionary` in Kotlin"),
+    ] {
+        let said = try {
+            found_code(lang, body, "a()")?
+        } catch {
+            Problem { why, .. } => why
+            BadDefinition { problem, .. } => problem.why
+            Stop { why, .. } => why
+        }
+        assert said.contains(why)
+    }
+}

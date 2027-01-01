@@ -108,7 +108,7 @@ Most have parts of their own:
 | `subject` | what a `when` or `switch` looks at, or what a `for` loop goes through |
 | `body` | a loop, a Kotlin `try`, a Swift `do` or `defer`, a [function](#bodies-of-functions) or an [accessor](#accessors) |
 | `catch`, `finally` | a Kotlin `try`. A Swift `do` has `catch` |
-| `value` | `return`, `throw` and `assignment` |
+| `value` | `return`, `throw` and `assignment`, and an entry in a Swift [dictionary](#collections) |
 | `target` | what an `assignment` changes. `a++` and `a += 1` are assignments too |
 
 An `else if` isn't an `if` of its own. It adds a condition and a branch to the first one, so
@@ -235,13 +235,65 @@ Zero written "0"
 That finds both `a.size == 0` and `0 == a.size`. Add `Size is left` when the side matters. To compare the two sides, write
 `First written Second`.
 
-- `evaluates-to` says that all of an operand, condition, argument or value is one call or operation. In
-  `if (a.find { b } != null)`, `Side evaluates-to Call` finds `find`, and in `!(a == b)` it finds the `==`.
+- `evaluates-to` says that all of an operand, condition, argument or value is one call, operation, name or
+  [collection](#collections). In `if (a.find { b } != null)`, `Side evaluates-to Call` finds `find`, and in `!(a == b)`
+  it finds the `==`.
 - `is` and `as` have one operand and a `type`: `Cast has type Target`.
 - `forced` is what can crash: `a!!`, and Swift's `a!`, `as!` and `try!`. `as?` and `try?` are `optional`.
 - `a && b && c` is `(a && b) && c`, as in the languages themselves. `-1` is a number, not an operation.
 - Changing something is an `assignment`, also with `+=` or `++`.
 - Swift's `a ? b : c` is a `ternary`, with a `condition` and two branches.
+
+## Collections
+
+Swift's `[a, b]` is an `array`, and `[a: b]` is a `dictionary`. An array has an `element` for each value. A dictionary has
+an `entry` for each pair, which has a `key` and a `value`. This finds keys that are in a dictionary twice, which makes the
+app crash:
+
+```
+Map is dictionary
+Map has entry Entry
+Entry has key Key
+any {
+  Key is string
+  Key is number
+  Key is boolean
+  all {
+    Key evaluates-to Name
+    Name is reference
+  }
+}
+not Key contains call Made
+
+Map has entry First
+First before Entry
+First has key Same
+Same written Key
+```
+
+In `["a": 1, "b": 2, "a": 3]`, that's the second `"a"`. Each `UUID()` in `[UUID(): 1, UUID(): 2]` is another key, so the
+conditions in `any` only allow texts, numbers, truth values and names, such as `.home`. `not Key contains call Made`
+leaves out texts such as `"\(next())"`.
+
+- `written` compares code, so `1` and `0x1` are different keys.
+- To find a collection in another one, write `Element evaluates-to Inner` and `Inner is array`. `Element contains array
+  Inner` also finds the one in `[load([a])]`.
+- `[]` and `[:]` are `empty`. Types such as `[Int]()` and `[Int].self` aren't collections.
+- An `array` can also become a `Set` or something else. Only the code around it says so.
+- Comparing all keys with each other is too much from about 450 entries on. `mop check` then lists the file as "not fully
+  checked".
+
+In Kotlin, collections are made by calls, so what's in them are arguments. In `mapOf("a" to 1, "b" to 2)`, each pair is an
+[operation](#operators):
+
+```
+Map calls "mapOf"
+Map has argument Pair
+Pair evaluates-to To
+To named "to"
+To has operand Key
+Key is left
+```
 
 ## Names
 

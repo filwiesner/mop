@@ -25,7 +25,7 @@ final class Facts: SyntaxVisitor {
 
   func say(_ kind: String, _ name: String, _ at: some SyntaxProtocol, of n: some SyntaxProtocol, written: String = "") {
     let name = name.replacing("`", with: "").filter { !$0.isWhitespace }
-    out += "\(path)\t\(place(at))\t\(kind)\t\(name)\t\(["lambda", "catch"].contains(kind) ? "" : owner(of: Syntax(n)))\t\(written.split(whereSeparator: \.isWhitespace).joined(separator: " "))\n"
+    out += "\(path)\t\(place(at))\t\(kind)\t\(name)\t\(["lambda", "catch", "element", "entry", "key"].contains(kind) ? "" : owner(of: Syntax(n)))\t\(written.split(whereSeparator: \.isWhitespace).joined(separator: " "))\n"
   }
 
   /// Where the declaration or call that some code is in starts.
@@ -197,8 +197,23 @@ final class Facts: SyntaxVisitor {
     if let m = e.parent?.as(MemberAccessExprSyntax.self) { return ["self", "init"].contains(m.declName.baseName.text) }
     return e.parent?.as(FunctionCallExprSyntax.self)?.calledExpression.id == e.id
   }
-  override func visit(_ n: ArrayExprSyntax) -> SyntaxVisitorContinueKind { isType(n) ? .skipChildren : .visitChildren }
-  override func visit(_ n: DictionaryExprSyntax) -> SyntaxVisitorContinueKind { isType(n) ? .skipChildren : .visitChildren }
+  override func visit(_ n: ArrayExprSyntax) -> SyntaxVisitorContinueKind {
+    if isType(n) { return .skipChildren }
+    say("array", "", n, of: n)
+    for e in n.elements { say("element", "", e.expression, of: e) }
+    return .visitChildren
+  }
+  override func visit(_ n: DictionaryExprSyntax) -> SyntaxVisitorContinueKind {
+    if isType(n) { return .skipChildren }
+    say("dictionary", "", n, of: n)
+    if let all = n.content.as(DictionaryElementListSyntax.self) {
+      for e in all {
+        say("entry", "", e, of: e)
+        say("key", "", e.key, of: e)
+      }
+    }
+    return .visitChildren
+  }
   override func visit(_ n: KeyPathExprSyntax) -> SyntaxVisitorContinueKind {
     // In `\.a.b`, both names are references.
     for c in n.components {

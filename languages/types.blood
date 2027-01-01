@@ -86,8 +86,11 @@ priv fn SourceFile.type_of_value(f: SourceFile, e: u64, hops: u64) -> str {
     } else if kind == REFERENCE {
         let d = f.declaration_of(c)
         if d == NONE { "" } else { f.type_of(d, hops) }
-    } else {
+    } else if kind == CALL {
         f.type_of_call(c, e, hops)
+    } else {
+        // `[a, b]` can also be a `Set`, or anything else that can be written that way.
+        ""
     }
 }
 

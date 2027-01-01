@@ -16,8 +16,8 @@ fi
 "$here/../../../mop" facts "$repo" | grep -E '^[^	]*\.swift	' > "$out/mop-raw.txt" || true
 # The same six columns as the compiler's: names without what's before them, what it's in by place, and written types.
 awk -F'\t' '
-  BEGIN { OFS = "\t"; split("class struct enum actor protocol enum-entry extension function init deinit parameter property accessor type result supertype annotation argument call reference macro lambda assignment operation ternary if guard switch return throw break continue loop do catch defer try await", k, " "); for (i in k) kinds[k[i]] = 1
-    split("lambda assignment ternary if guard switch return throw break continue loop do catch defer try await extension type result supertype", k, " "); for (i in k) nameless[k[i]] = 1
+  BEGIN { OFS = "\t"; split("class struct enum actor protocol enum-entry extension function init deinit parameter property accessor type result supertype annotation argument call reference macro lambda array dictionary element entry key assignment operation ternary if guard switch return throw break continue loop do catch defer try await", k, " "); for (i in k) kinds[k[i]] = 1
+    split("lambda array dictionary element entry key assignment ternary if guard switch return throw break continue loop do catch defer try await extension type result supertype", k, " "); for (i in k) nameless[k[i]] = 1
     split("class struct enum actor protocol enum-entry extension function init deinit parameter property accessor supertype macro", k, " "); for (i in k) holders[k[i]] = 1 }
   $3 == "not-fully-checked" { print $1, $2, $3; next }
   !($3 in kinds) { next }
@@ -31,8 +31,8 @@ awk -F'\t' '
     if ($3 == "annotation") { holder = within; sub(/^in=/, "", holder); sub(/[ @].*/, "", holder); if (!(holder in holders)) next; owner = around[$1, owner] }
     if ($3 != "type" && $3 != "result" && $3 != "supertype") written = ""
     if ($3 == "result" && (written == "" || within !~ /^in=function /)) next
-    # These are in a part of something: an argument, or the `do`.
-    if ($3 == "lambda" || $3 == "catch") owner = ""
+    # These are in a part of something: an argument, the `do` or a collection.
+    if ($3 == "lambda" || $3 == "catch" || $3 == "element" || $3 == "entry" || $3 == "key") owner = ""
     print $1, $2, $3, name, owner, written }' "$out/mop-raw.txt" | sort > "$out/mop-all.txt"
 (cd "$repo" && git -c core.quotepath=off ls-files -co --exclude-standard '*.swift') | grep -v -E '(^|/)\.' | "$out/facts" "$repo" | sort > "$out/official-all.txt"
 
