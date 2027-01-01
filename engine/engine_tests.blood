@@ -71,7 +71,7 @@ priv fn refused(body: str) -> str {
 }
 
 test "mop's own words can be read" {
-    assert own_words().len() == 8
+    assert own_words().len() == 7
 }
 
 test "linked definitions can be linked again" {
@@ -788,10 +788,12 @@ test "function types and tuples are worked out" {
     assert found_in_swift("Found inferred function-type", swift)? == "k"
 }
 
-test "only words for types without a name go without quotes" {
+test "only words about types go without quotes" {
     for verb in ["typed", "returns", "inferred"] {
         assert refused_when("when { Found $verb function-type }") == ""
-        assert refused_when("when { not Found $verb nullable }").contains("a name goes in quotes: `\"nullable\"`")
+        assert refused_when("when { not Found $verb nullable }") == ""
+        assert refused_when("when { Found $verb \"nullable\" }").contains("goes without quotes: `Found $verb nullable`")
+        assert refused_when("when { not Found $verb composable }").contains("a name goes in quotes: `\"composable\"`")
         assert refused_when("when { Found $verb \"function\" }").contains("goes without quotes: `Found $verb function-type`")
         assert refused_when("when { not Found $verb \"function-type\" }").contains("goes without quotes")
         assert refused_when("when { any {\nFound $verb \"tuple\"\nFound $verb \"List\" } }").contains("goes without quotes: `Found $verb tuple`")
@@ -809,7 +811,7 @@ priv fn passed_on(conditions: str) -> str {
     try {
         let p = Program.link(parse_definitions("matcher team.t(Thing, name) {\nreason \"r\"\nwhen { Thing typed name }\n}\nmatcher team.n(Thing, name) {\nreason \"r\"\nwhen {\nThing has type Type\nType named name\n}\n}\nmatcher team.u(Found) {\nreason \"r\"\nwhen kotlin { $conditions }\n}")?)?
         p.check_sense()?
-        let f = read_code(.Kotlin, "a.kt", "fun a(b: () -> Unit, c: List<Int>) { }", true)
+        let f = read_code(.Kotlin, "a.kt", "fun a(b: () -> Unit, c: List<Int>, d: Int?) { }", true)
         std.text.join([f.entities[m[0]].name.clone() for m in p.solve_definition(p.definitions[2], f, [NONE for _ in p.definitions[2].variables], mut Answers.new())], " ")
     } catch {
         BadDefinition { problem, .. } => problem.why.clone()
@@ -823,6 +825,7 @@ test "a matcher passes words and names on" {
         assert passed_on("Found $name function-type") == "b"
         assert passed_on("Found $name \"List\"") == "c"
         assert passed_on("Found $name /^L/") == "c"
+        assert passed_on("Found $name nullable") == "d"
         assert passed_on("Found $name lambda").contains("a name goes in quotes")
         assert passed_on("Found $name tuple") == "nothing is `tuple` in Kotlin"
         assert passed_on("Found $name \"function\"").contains("goes without quotes: `Found $name function-type`")
@@ -895,7 +898,7 @@ test "mistakes are shown where they're written" {
 
 test "a file's name can't be one of mop's own words" {
     let matcher = "matcher team.f(Thing, name) {\nreason \"r\"\nwhen {\nThing is function\nfile named name\n}\n}"
-    for word in ["function-type", "tuple"] {
+    for word in ["function-type", "tuple", "nullable"] {
         assert refusal_at(matcher, "Found team.f $word").starts_with("team.u:3: this goes in quotes: `\"$word\"`")
         assert refusal_at(matcher, "Found team.f \"$word\"") == ""
     }
@@ -998,8 +1001,8 @@ test "aliases keep the written type and follow the chain for comparisons" {
         assert reported("Found is property\nFound typed \"$name\"", code)? == "name copy"
         assert reported("Found is function\nFound returns \"$name\"", code)? == "load read"
     }
-    assert reported("Found is property\nFound is nullable", code)? == "name copy"
-    assert reported("Found is function\nFound is nullable", code)? == "load read"
+    assert reported("Found is property\nFound typed nullable", code)? == "name copy"
+    assert reported("Found is function\nFound returns nullable", code)? == "load read"
     assert reported("Found is property\nFound has type Type\nType named \"Username\"\nType written \"Username\"", code)? == "name"
     assert reported("Found is property\nFound has type Type\nType named \"String\"", code)? == ""
     assert reported("Found is property\nFound typed /./", code)? == "name copy"
@@ -1014,8 +1017,8 @@ test "aliases carry arguments into function results and optional tuples" {
     assert reported("Found is property\nFound returns \"Unit\"", "$code\nval action: OnClick = {}\nval copy = action")? == "action copy"
     let swift = "typealias Pair = (Int, Int)?\ntypealias Maker<T> = () -> T\ntypealias Make = Maker<Pair>\nlet make: Make\nlet pair: Pair\nfunc get() -> Pair {}"
     assert found_in_swift("Found is property\nFound returns tuple", swift)? == "make"
-    assert found_in_swift("Found is property\nFound typed tuple\nFound is nullable", swift)? == "pair"
-    assert found_in_swift("Found is function\nFound returns tuple\nFound is nullable", swift)? == "get"
+    assert found_in_swift("Found is property\nFound typed tuple\nFound typed nullable", swift)? == "pair"
+    assert found_in_swift("Found is function\nFound returns tuple\nFound returns nullable", swift)? == "get"
 }
 
 test "resolves-to compares a written type and what it's an alias for" {
@@ -1034,16 +1037,17 @@ test "resolves-to compares a written type and what it's an alias for" {
     assert found_in_swift("Found has type Type\nType resolves-to tuple", "typealias Pair = (Int, Int)\nlet a: Pair\nlet b: Int")? == "a"
 }
 
-test "yields is about what calling a type or a value gives" {
+test "returns is about what calling a function, a type or a value gives" {
     let code = "typealias Load = () -> Name\ntypealias Name = String\ntypealias Nested = () -> Load\nval a: Load = b\nval c: () -> String = d\nval e = a\nval f: Name = g\nval h: Nested = i\nfun j(k: Load, l: Name) {}"
-    assert reported("Found yields \"String\"\nFound is property", code)? == "a c e"
-    assert reported("Found is property\nFound yields \"Name\"", code)? == "a e"
-    assert reported("Found is property\nFound yields function-type", code)? == "h"
-    assert reported("Found is parameter\nFound yields \"String\"", code)? == "k"
-    assert reported("Found has type Type\nType yields \"String\"", code)? == "a c k"
-    assert reported("Found is property\nFound has type Type\nnot Type yields \"String\"", code)? == "f h"
+    assert reported("Found returns \"String\"\nFound is property", code)? == "a c e"
+    assert reported("Found is property\nFound typed function-type\nnot Found returns \"String\"", code)? == "h"
+    assert reported("Found is property\nFound returns \"Name\"", code)? == "a e"
+    assert reported("Found is property\nFound returns function-type", code)? == "h"
+    assert reported("Found is parameter\nFound returns \"String\"", code)? == "k"
+    assert reported("Found has type Type\nType returns \"String\"", code)? == "a c k"
+    assert reported("Found is property\nFound has type Type\nnot Type returns \"String\"", code)? == "f h"
     // What isn't called still has the type itself.
-    assert reported("Found is property\nFound yields \"Load\"", code)? == "h"
+    assert reported("Found is property\nFound returns \"Load\"", code)? == "h"
     assert reported("Found is property\nFound has type Type\nType resolves-to \"Name\"", code)? == "f"
 }
 
@@ -1061,36 +1065,71 @@ test "matchers of one's own can compare types, whatever their variables are call
         let typed = "Thing has type $variable\n$variable resolves-to name"
         assert reported_by(typed, "Found is property\nFound t.fits \"String\"", code)? == "c e"
         assert reported_by(typed, "Found is property\nFound t.fits function-type", code)? == "a"
-        assert reported_by("Thing has type $variable\n$variable yields name", "Found is property\nFound t.fits \"Unit\"", code)? == "a"
+        assert reported_by("Thing has type $variable\n$variable returns name", "Found is property\nFound t.fits \"Unit\"", code)? == "a"
         assert reported_by("Thing has result $variable\n$variable resolves-to name", "Found is function\nFound t.fits /^Str/", code)? == "g"
         // This one asks how it's written.
         assert reported_by("Thing has type $variable\n$variable named name", "Found is property\nFound t.fits \"String\"", code)? == "e"
     }
 }
 
-test "returns finds what has a type, not the types that are aliases" {
+test "returns finds what has a type, and the type itself" {
     let code = "typealias Click = () -> Unit\nfun a(b: Click): Click = b\nval c = b\nval d: Click = b\nval e = d\nval f = Foo()\nfun g() = Foo()\nval h: Foo = i"
-    assert reported("Found returns \"Unit\"\nnot Found is type", code)? == "b d e"
-    assert reported("Found returns \"Unit\"\nFound is result", code)? == ""
+    assert reported("Found returns \"Unit\"\nnot Found is type\nnot Found is result", code)? == "b d e"
+    assert reported("Found returns \"Unit\"\nFound is result", code)? == "Click"
     assert reported("Found returns \"Click\"", code)? == "a"
     assert reported("Found returns \"Foo\"", code)? == "g"
+}
+
+test "is nullable is about the code, and the comparisons about the type" {
+    let code = "typealias Saved = String?\ntypealias Make = (() -> Saved)?\ntypealias Same<T> = T\nval a: Saved = x\nval b: Int? = x\nval c = a\nval d = b\nval e: Make = x\nval f = e\nval g: () -> Int? = x\nval h: Same<Int?> = x\nval i: Int = 1\nval j = i\nfun k(l: Saved, m: Int?): Saved = x\nfun n(): Int? = x\nfun o() = k(a, b)\nfun p() = b"
+    assert reported("Found is nullable\nFound is property", code)? == "b"
+    assert reported("Found is nullable\nFound is parameter", code)? == "m"
+    assert reported("Found is nullable\nFound is function", code)? == "n"
+    assert reported("Found has type Type\nType is nullable", code)? == "b m"
+    assert reported("Found has type Type\nType resolves-to nullable", code)? == "a b e h l m"
+    assert reported("Found typed nullable", code)? == "a b e h l m c d f"
+    assert reported("Found inferred nullable", code)? == "c d f o p"
+    assert reported("Found is function\nFound returns nullable", code)? == "k n o p"
+    // What calling it gives, and not the function itself.
+    assert reported("Found is property\nFound returns nullable", code)? == "e f g"
+    assert reported("Found is property\nnot Found typed nullable", code)? == "g i j"
+    let swift = "typealias Saved = String?\nlet a: Saved\nlet b: Int?\nlet c: Int!\nlet d: [Saved]\nfunc e() -> Saved { x }\nfunc g() -> Int? { x }\nlet f = e()"
+    assert found_in_swift("Found is nullable\nnot Found is result\nnot Found is type", swift)? == "b g"
+    assert found_in_swift("Found typed nullable", swift)? == "a b f"
+    assert found_in_swift("Found returns nullable", swift)? == "e g"
+    assert found_in_swift("Found has type Type\nType has type-argument Item\nItem resolves-to nullable", swift)? == "d"
+}
+
+test "returns works for everything that can have a function type" {
+    let code = "typealias Load = () -> User\nfun <T : Load> a(b: Load, c: (Load) -> Load) { d as Load }\ncontext(e: Load)\nfun f() { }"
+    for (kind, found) in [("parameter", "b"), ("type-parameter", "T"), ("operation", "as"), ("context", "e"), ("input", "Load"), ("function", "")] {
+        assert reported("Found is $kind\nFound returns \"User\"", code)? == found
+    }
+    assert reported("Found is parameter\nFound returns function-type", code)? == "c"
+    // With several types, any of them can be it.
+    assert reported("Found is type-parameter\nFound returns \"User\"", "fun <T> a() where T : Any, T : () -> User { }")? == "T"
+}
+
+test "overloads that don't agree have no type" {
+    let code = "fun a(): String? = x\nfun a(b: Int = 1): Int = x\nval c = a()\nfun d() = a()"
+    assert reported("Found inferred nullable", code)? == ""
 }
 
 test "a receiver in code isn't a type" {
     let code = "typealias Name = String?\nfun Name.a() {}\nfun b(Name: Foo) { Name.c() }"
     assert reported("Found has receiver On\nOn resolves-to \"String\"", code)? == "a"
-    assert reported("Found has receiver On\nOn is nullable", code)? == "a"
+    assert reported("Found has receiver On\nOn resolves-to nullable", code)? == "a"
     assert reported("Found is call\nFound has receiver On\nOn named \"Name\"", code)? == "Name.c"
 }
 
 test "type comparisons that can't be right are refused" {
-    for verb in ["resolves-to", "yields"] {
+    for verb in ["resolves-to", "returns"] {
         assert refused_when("when { Found has type Type\nType $verb function-type }") == ""
         assert refused_when("when { Found has type Type\nType $verb \"function\" }").contains("goes without quotes: `Type $verb function-type`")
         assert refused_when("when { Found has type Type\nType $verb String }").contains("quotes")
         assert refused_when("when kotlin { Found has type Type\nType $verb tuple }") == "nothing is `tuple` in Kotlin"
     }
-    for wrong in ["Found is property\nFound resolves-to \"A\"", "Found is function\nFound yields \"A\"", "Found is call\nFound yields \"A\""] {
+    for wrong in ["Found is property\nFound resolves-to \"A\"", "Found is class\nFound returns \"A\"", "Found is call\nFound returns \"A\""] {
         let p = Program.link(parse_definitions("matcher a.b(Found) {\nreason \"r\"\nwhen {\n$wrong\n}\n}")?)?
         let result: Result<(), Stop> = try p.check_sense()
         assert result.is_err()
@@ -1114,7 +1153,7 @@ test "an associated type hides an alias in an extension of its protocol in anoth
         read_code(.Swift, "item.swift", "typealias Item = String?", false)
     ]
     assert project_types(files, "typed \"String\"")? == "c e"
-    assert project_types(files, "is nullable")? == "c e"
+    assert project_types(files, "typed nullable")? == "c e"
 }
 
 test "learning again without type comparisons forgets the aliases" {
@@ -1142,11 +1181,11 @@ test "aliases respect the scope of declarations and terminate on cycles" {
     assert reported("Found is property\nFound typed \"Int\"", code)? == "inner"
     assert reported("Found is parameter\nFound typed \"B\"", code)? == ""
     assert reported("Found is property\nFound typed \"B\"", code)? == "cycle"
-    assert reported("Found is property\nFound is nullable", code)? == ""
+    assert reported("Found is property\nFound typed nullable", code)? == ""
     let swift = "typealias Item = String?\nstruct Box { private typealias Item = Int\nlet inner: Item }\nlet outer: Item\nstruct Other<Item> { let value: Item }"
     assert found_in_swift("Found is property\nFound typed \"String\"", swift)? == "outer"
     assert found_in_swift("Found is property\nFound typed \"Int\"", swift)? == "inner"
-    assert found_in_swift("Found is property\nFound is nullable", swift)? == "outer"
+    assert found_in_swift("Found is property\nFound typed nullable", swift)? == "outer"
 }
 
 priv fn project_types(files: Vec<SourceFile>, condition: str) -> str fails { Problem, BadDefinition } {
@@ -1170,7 +1209,7 @@ test "aliases follow imports at each declaration and avoid invisible and ambiguo
     assert project_types(files, "typed \"String\"")? == "a b f"
     assert project_types(files, "typed \"Saved\"")? == "a b"
     assert project_types(files, "typed \"User\"")? == "a b"
-    assert project_types(files, "is nullable")? == "a b"
+    assert project_types(files, "typed nullable")? == "a b"
     let swift: Vec<SourceFile> = [
         read_code(.Swift, "use.swift", "let a: Pair\nlet b: Secret\nlet c: Both\nlet d: Container.Value", false)
         read_code(.Swift, "a.swift", "typealias Pair = (Int, Int)\nfileprivate typealias Secret = Pair\ntypealias Both = Pair\nstruct Container { typealias Value = Pair }", false)
@@ -1226,7 +1265,7 @@ test "generic aliases substitute types in the scope of the caller" {
     assert project_types(files, "returns \"String\"")? == "make copy"
     assert project_types(files, "returns \"Int\"")? == ""
     assert project_types(files, "returns \"U\"")? == ""
-    assert project_types(files, "is nullable")? == ""
+    assert project_types(files, "typed nullable")? == ""
 }
 
 test "tuples are large, as SwiftLint sees it" {
@@ -1348,7 +1387,7 @@ test "what a type is inferred to be in one file says nothing about the next" {
     assert followed_types("inferred \"Group\"", user, group)? == "b"
     // Where the first type is written is after the end of the second file.
     let far = "fun a() { val one = make(); show() }\nfun d() { e(); e(); e(); e(); e(); e() }\nfun make(): User? = null"
-    assert followed_types("is nullable", far, group)? == "a"
+    assert followed_types("typed nullable", far, group)? == "a"
 }
 
 test "only files that others need are kept" {

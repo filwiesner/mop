@@ -121,7 +121,7 @@ test "rules see what Swift's scopes say about an alias" {
     let item = "typealias Item = String?"
     let p = "protocol P { associatedtype Item; var value: Item { get } }\nlet other: Item"
     assert swift_fits("typed \"String\"", ["$item\n$p"])? == "other"
-    assert swift_fits("is nullable", [p, item.clone()])? == "other"
+    assert swift_fits("typed nullable", [p, item.clone()])? == "other"
     let uses = "let number: Box<Int>.Value = 1\nlet text: Box<String>.Value"
     assert swift_fits("typed \"Int\"", ["struct Box<T> { typealias Value = T }\n$uses"])? == "number"
     assert swift_fits("typed \"Int\"", [uses, "struct Box<T> { typealias Value = T }"])? == "number"

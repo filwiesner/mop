@@ -17,7 +17,7 @@ priv fn properties_typed(name: str, uses: str, types: str) -> str fails { Proble
 
 /// The same for what calling a property gives.
 priv fn properties_yielding(name: str, code: str) -> str fails { Problem, BadDefinition } {
-    let p = Program.link(parse_definitions("rule x {\nfiled 2026-12-31\nreason \"r\"\nwhen {\nFound is property\nFound yields \"$name\"\n}\ninfo at Found \"m\"\nswift { bad \"x\" }\n}")?)?
+    let p = Program.link(parse_definitions("rule x {\nfiled 2026-12-31\nreason \"r\"\nwhen {\nFound is property\nFound returns \"$name\"\n}\ninfo at Found \"m\"\nswift { bad \"x\" }\n}")?)?
     let f = read_code(.Swift, "a.swift", code.clone(), false)
     p.learn([read_code(.Swift, "a.swift", code.clone(), false)])
     std.text.join([f.entities[hit.entity].name.clone() for hit in p.run(0, f)], " ")

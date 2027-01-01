@@ -150,7 +150,7 @@ priv fn sides(a: Atom) -> (Marks, Marks) {
         .Calls => (kinds(" call "), all)
         .Inferred => (kinds(" function property "), all)
         .ResolvesTo => (kinds(FORMS), all)
-        .Yields => (kinds(" property parameter context$FORMS"), all)
+        .Returns => (holders("type").either(kinds(" function$FORMS")), all)
         .CallsMatching => (kinds(" call "), all)
         .UsedIn => (kinds("$TYPES function "), all)
         .UsedOutside => (kinds("$TYPES function "), all)

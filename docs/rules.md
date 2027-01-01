@@ -371,7 +371,8 @@ Item is nullable
 
 - `(Int) -> Unit` has no name. It's a `function-type`, with an `input` for each parameter, a `result`, and in Kotlin maybe
   a `receiver`, as in `RowScope.() -> Unit`. Swift's `(Int, Int)` is a `tuple`, with a `type-argument` for each value.
-  Both words go without quotes: `Type is function-type`, `Param typed function-type`, `Fun returns tuple`.
+  Both words go without quotes: `Type is function-type`, `Param typed function-type`, `Fun returns tuple`. So does
+  `nullable`: `Param typed nullable`.
 - Swift's `[Int]` is named `"Array"`, `[String: Int]` is `"Dictionary"` and `()` is `"Void"`. To find only one way of
   writing it, use `written`: `Type written /^Array</`.
 - `some View` and `any View` are both named `"View"`, and are `"some"` and `"any"`. Swift's `View!` is `forced`.
@@ -404,17 +405,18 @@ fun load() = listOf("a", "b")       // returns "List"
 
 A `typealias` gives a type another name. Rules can check the type where the alias is used.
 
-Some conditions follow aliases, including those in other project files. The others are about the code as it's written:
+`is`, `has` and `named` are about the code as it's written. `typed`, `returns`, `inferred` and `resolves-to` are
+about what the type means, so they follow aliases, including those in other project files:
 
-| Condition | Follows aliases |
+| About the code | About the type |
 |---|---|
-| `typed`, `returns`, `inferred` | yes, also with `function-type` and `tuple`: `Param typed function-type` |
-| `is nullable` | yes, for a type and for what has one |
-| `resolves-to`, `yields` | yes. [They're for a type you've named](#comparing-a-type-yourself) |
-| `is function-type`, `is tuple` | no, only where the type itself is written |
-| `named`, `written`, `has` | no |
-| `extends` | no, only the name in the list of supertypes |
-| `returns-value` | no. With `typealias Done = Unit`, `fun save(): Done` still counts as returning a value |
+| `Type named "Username"` | `Type resolves-to "String"` |
+| `Property is nullable`, `Type is nullable`: there's a `?` right there | `Property typed nullable`, `Fun returns nullable`, `Type resolves-to nullable` |
+| `Type is function-type`, `Type is tuple` | `Property typed function-type`, `Fun returns tuple`, `Type resolves-to function-type` |
+| `Property has type Type`: the type is written | `Property inferred "String"`: the type isn't written, but clear from the same file |
+
+`written`, `extends` and `returns-value` don't follow aliases either. With `typealias Done = Unit`, `fun save(): Done` still
+counts as returning a value.
 
 For example:
 
@@ -425,9 +427,14 @@ val name: Username = null
 val copy = name
 ```
 
-Both properties are `typed "Username"`, `typed "Saved"`, `typed "String"` and `nullable`. Only `copy` is
-`inferred "String"`. To check the spelling, use `Property has type Type` and `Type named "Username"` or
-`Type written "Username"`. There's just one such `type`, on `name`.
+Both properties are `typed "Username"`, `typed "Saved"`, `typed "String"` and `typed nullable`. Neither `is nullable`,
+because there's no `?` on them. Only `copy` is `inferred "String"` and `inferred nullable`. To check the spelling, use
+`Property has type Type` and `Type named "Username"` or `Type written "Username"`. There's just one such `type`, on
+`name`.
+
+The result of `as?` can be null even when its target type has no `?`. In `val label = value as? String`,
+both `label` and `val copy = label` match `typed nullable` and `inferred nullable`. The written `String` doesn't
+match `Type is nullable`.
 
 With `typealias Callback<T> = (T) -> Unit` and `typealias OnClick = Callback<Int>`, a parameter of type `OnClick`
 is `typed function-type` and `returns "Unit"`. The parameter's written type `OnClick` has no `input` or `result`.
@@ -442,8 +449,8 @@ generic extension split across files can hide a name that mop still takes for an
 
 #### Comparing a type yourself
 
-`typed` and `returns` start from a declaration. For a type inside another one, or a supertype, there's `resolves-to`. It's
-true of the name that's written and of everything that's an alias for:
+`typed` starts from a declaration. For a type inside another one, or a supertype, there's `resolves-to`. It's true of the
+name that's written and of everything that's an alias for:
 
 ```
 Property has type Type
@@ -452,24 +459,32 @@ Item resolves-to "String"
 ```
 
 That finds `List<Username>` as well as `List<String>`. `Class has supertype Parent` with `Parent resolves-to "Base"` is
-`extends` that follows aliases.
+`extends` that follows aliases. `resolves-to` needs a type that's written down.
 
-`yields` is about what you get from calling something: a function type, or a property or parameter that has one. With
-`typealias Load = () -> Username`, both `val load: Load` and its type yield `"String"`. For functions there's `returns`.
+#### What calling something gives
 
-Both take a name, a regex, `function-type` or `tuple`. `resolves-to` needs a type that's written down, and `yields` also
-knows a property's inferred one.
+`returns` works for a function, for a function type, and for everything that has one, such as a parameter or property. With
+`typealias Load = () -> Username`, `val load: Load` and its written type both `returns "String"`, and so does
+`val copy = load`.
+
+For a function, it's about the function's own result. With `fun make(): Load`, `make` `returns function-type` and not
+`returns "String"`. Its `result` does: `Make has result Result`, `Result returns "String"`.
+
+`nullable` is about the same type. With `val find: () -> User?`, `find` `returns nullable`, but isn't `typed nullable`. With
+`val find: (() -> User)?` it's the other way around.
 
 #### Coming from mop 0.2.3
 
 Rules you already have can report more or less than before:
 
-- **Inferred types can be `nullable`, even in a project without aliases.** With `val name: String? = null`, `val copy = name`
-  is `nullable` now too, and so is `fun read() = name`. A rule with `not Property is nullable` no longer finds `copy`.
-  For only a `?` in the code, use `Property has type Type` and `Type written /\?$/`.
+- **`typed`, `returns` and `inferred` follow aliases.** With `not`, they find less.
 - **`returns` knows inferred function types, also without aliases.** With `val load: () -> String`, `val copy = load` also
   `returns "String"`.
-- **`typed`, `returns`, `inferred` and `nullable` follow aliases.** With `not`, they find less.
+- **`returns` is a verb.** Replace `returns(Fun, "String")` with `Fun returns "String"`. See `mop verbs` for its
+  arguments.
+
+`is nullable` still means a `?` in the code. Use `typed nullable` or `returns nullable` to also find aliases and inferred
+types.
 
 Run `mop check` after updating. Entries in `.mop/ignore` that no longer match anything are pointed out.
 
@@ -716,10 +731,10 @@ matcher team.launches-in(Call, name) {
 
 Any matcher whose first parameter is code can be used like a verb: `Button team.launches-in "onClick"` is the same as
 `team.launches-in(Button, "onClick")`. Many of mop's own words are made this way, such as `typed`, `annotated` and
-`returns`, and `mop show typed` prints how. Names without a dot belong to mop, so that new words never clash with yours.
+`extends`, and `mop show typed` prints how. Names without a dot belong to mop, so that new words never clash with yours.
 
 Names from the code go in quotes there too. Without quotes, a matcher only takes mop's own words: a kind, as in
-`Call takes call Work`, or `function-type` and `tuple`.
+`Call takes call Work`, or `function-type`, `tuple` and `nullable`.
 
 ### Private matchers
 

@@ -107,7 +107,8 @@ rule shop.no-run-blocking {
 | a part of it | `Fun has parameter Param`, `Call has argument Arg`, `Arg has lambda Block` |
 | that a function has code, unlike an `abstract` one | `Fun has body Body` |
 | that a property is computed, or what it does when it changes | `Prop has accessor Getter`, `Getter named "get"`. In Kotlin also `not Getter uses "field"`, because with that it stores a value |
-| its type | `Param typed "Modifier"`, `Fun returns "Flow"`. Without quotes for types that have no name: `Param typed function-type`, `Fun returns tuple` |
+| its type | `Param typed "Modifier"`, `Fun returns "Flow"`. Without quotes: `Param typed function-type`, `Fun returns tuple`, `Param typed nullable` |
+| what calling a parameter or property gives | `Param returns "Unit"` |
 | a supertype, as written on the class itself | `Type extends "ViewModel"`. Through aliases: `Type has supertype Parent`, `Parent resolves-to "ViewModel"` |
 | an annotation | `Fun annotated "Composable"` |
 | anywhere inside it | `Fun contains call Inner` |
@@ -247,14 +248,18 @@ types are wrong, not which are right. `mop facts FILE | grep inferred` shows wha
 
 **`named` or `written`.** `scope.launch { }` is `named "launch"`. It's `written "scope.launch"`.
 
-**Type aliases.** After 0.2.3, `typed`, `returns`, `inferred` and `is nullable` follow aliases, also from other files. With
-`typealias Saved = String?`, `val name: Saved` is `typed "Saved"`, `typed "String"` and `nullable`, and so is
-`val copy = name`. These don't follow them: `named`, `written`, `extends`, `returns-value`, `is function-type` and
-`is tuple`. Use `Property has type Type` and `Type named "Saved"` to ask for the name in the code.
+**What's written or what it means.** After 0.2.3, `typed`, `returns`, `inferred` and `resolves-to` follow type aliases, also
+from other files. `is`, `has`, `named`, `written`, `extends` and `returns-value` only look at the code. With
+`typealias Saved = String?`:
 
-**`named` or `resolves-to`.** For a type you've named yourself, such as a type argument or supertype,
-`Item resolves-to "String"` follows aliases and `Item named "String"` doesn't. `Callback yields "String"` is about what
-calling it gives. `mop verbs` shows whether your version has these two.
+- `val name: Saved` is `typed "Saved"`, `typed "String"` and `typed nullable`, and so is `val copy = name`. Neither
+  `is nullable`, because there's no `?` on them.
+- `fun load(): Saved` `returns "String"` and `returns nullable`.
+- For the name in the code, use `Property has type Type` and `Type named "Saved"`.
+- For a type you've named yourself, such as a type argument or supertype, use `Item resolves-to "String"`.
+
+**`returns` is about what a call gives.** For `val load: () -> User`, `Load returns "User"`, and so does its type. For a
+function it's the function's own result: `fun make(): () -> User` `returns function-type`, not `returns "User"`.
 
 **`calls` or `named`.** `Call calls Helper` finds the function that's really called, in any file. `Call named Helper` only
 compares names in one file, so `model.edit()` fits every `edit()`.

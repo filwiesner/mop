@@ -2,27 +2,22 @@ namespace mop
 
 // An alias is another name for a type. Follow it only when comparing types; the parts of a declaration
 // and their names, spelling and source locations stay exactly as the parser read them.
-priv const NULLABLE: u64 = term("nullable")
 priv const MAX_EXPANSIONS: u64 = 128
 priv const TYPE_ARGUMENT: u64 = term("type-argument")
-priv const TYPED_DECLARATIONS: Marks = marks(" property function parameter catch ")
 priv const TYPE_FORMS: Marks = marks(" type type-argument result input receiver supertype ")
 
 priv const CODE_WITH_RECEIVER: Marks = marks(" call reference ")
-/// Kinds that can have a `type` whose result `yields` asks about, apart from types themselves.
-priv const CALLABLE_HOLDERS: Marks = marks(" property parameter context ")
+/// What `returns` can be about, apart from types themselves: functions, and what can have a `type`.
+priv const RETURNING: Marks = marks(" function property parameter context catch operation type-parameter ")
 
-/// Whether a condition compares a type with a name or a word such as `tuple`, and follows aliases for that.
+/// Whether a condition compares a type with a name or a word such as `nullable`, and follows aliases for that. Conditions
+/// with `is` are only about the code as it's written.
 pub fn Atom.compares_type(a: Atom) -> bool {
-    a.verb is .Inferred | .ResolvesTo | .Yields
+    a.verb is .Inferred | .ResolvesTo | .Returns
 }
 
-pub fn Atom.asks_aliases(a: Atom) -> bool {
-    a.compares_type() || (a.verb == .Is && a.term == NULLABLE)
-}
-
-pub fn Definition.asks_aliases(d: Definition) -> bool {
-    d.texts.is_empty() && d.variants.any({ v => any_atom(v.conditions, { a => a.asks_aliases() }) })
+pub fn Definition.compares_types(d: Definition) -> bool {
+    d.texts.is_empty() && d.variants.any({ v => any_atom(v.conditions, { a => a.compares_type() }) })
 }
 
 /// The aliases of a file without the rest of it, so that following one from another file doesn't need all of that.
@@ -94,7 +89,7 @@ pub fn Atom.question_bit(a: Atom) -> u64 {
 pub fn Atom.number_question(mut a: Atom, mut questions: Vec<Atom>) {
     for i in 0..questions.len() {
         let q = questions[i]
-        if (q.verb == .Yields) == (a.verb == .Yields) && q.term == a.term && q.pattern == a.pattern && q.text == a.text {
+        if (q.verb == .Returns) == (a.verb == .Returns) && q.term == a.term && q.pattern == a.pattern && q.text == a.text {
             a.question = i
             return
         }
@@ -116,7 +111,7 @@ priv fn add_question_bits(conditions: Vec<Condition>, mut out: u64) {
     for c in conditions {
         match c {
             .Test(a) => {
-                if a.asks_aliases() {
+                if a.compares_type() {
                     out = out | a.question_bit()
                 }
             }
@@ -221,7 +216,7 @@ priv fn Program.fitting_questions(p: Program, i: u64, bits: u64, mut outlook: Ou
             if left & q.question_bit() != 0 {
                 let seen: Set<u64> = Set.new()
                 // What calling something gives can be an alias itself, as in `() -> Name`.
-                if p.could_stand_for(q, i, false, mut seen) || (q.verb == .Yields && p.could_stand_for(q, i, true, mut seen)) {
+                if p.could_stand_for(q, i, false, mut seen) || (q.verb == .Returns && p.could_stand_for(q, i, true, mut seen)) {
                     fits = fits | q.question_bit()
                 }
             }
@@ -439,72 +434,59 @@ priv fn SourceFile.is_type_form(f: SourceFile, s: u64) -> bool {
     TYPE_FORMS.has(e.kind()) && (e.kind() != RECEIVER || !CODE_WITH_RECEIVER.has(f.entities[e.inside()].kind()))
 }
 
-/// Whether a comparison is true of `s`. `resolves-to` is about a type that's written, `inferred` about one that isn't, and
-/// `yields` about what calling a type gives, or calling something with that type.
+/// Whether a comparison is true of `s`. `resolves-to` is about a type that's written and `inferred` about one that isn't.
+/// `returns` is about what a function or a function type gives, and about that of whatever has such a type.
 pub fn Program.matches_type(p: Program, a: Atom, f: SourceFile, s: u64, mut answers: Answers) -> bool {
-    let at = s
-    let name = ""
-    let wants_result = a.verb == .Yields
-    if a.verb == .ResolvesTo && !f.is_type_form(s) {
-        return false
+    if f.is_type_form(s) {
+        return a.verb != .Inferred && p.type_fits(a, f, s, f.entities[s].name, a.verb == .Returns, mut answers)
     }
-    if wants_result && !f.is_type_form(s) {
-        if !CALLABLE_HOLDERS.has(f.entities[s].kind()) {
-            return false
-        }
-        at = f.part_of(s, TYPE)
-    }
-    if a.verb == .Inferred || (wants_result && at == NONE) {
-        if f.entities[s].kind() != PROPERTY && f.entities[s].kind() != FUNCTION {
-            return false
-        }
-        let (label, origin) = answers.inferred_at(f, s)
-        name = label
-        at = origin
-        if wants_result && at == NONE {
-            return false
-        }
-        if !wants_result && name.starts_with("<") {
-            return a.term != NONE && name == "<${a.text}>"
-        }
-        if name.is_empty() || at == NONE {
-            return a.term == NONE && p.is_named(a, f, name, mut answers)
-        }
-    } else {
-        if a.term == NULLABLE {
-            let e = f.entities[s]
-            if e.is(NULLABLE) {
+    let kind = f.entities[s].kind()
+    // A function's own result is the one that's meant, and not what calling that would give.
+    let wants_result = a.verb == .Returns && kind != FUNCTION
+    if a.verb == .Returns && RETURNING.has(kind) {
+        let written = direct_parts(f, s, if kind == FUNCTION { RESULT } else { TYPE })
+        for t in written {
+            if p.type_fits(a, f, t, f.entities[t].name, wants_result, mut answers) {
                 return true
             }
-            if TYPED_DECLARATIONS.has(e.kind()) {
-                at = f.part_of(s, if e.kind() == FUNCTION { RESULT } else { TYPE })
-                if at == NONE {
-                    if e.kind() != PROPERTY && e.kind() != FUNCTION {
-                        return false
-                    }
-                    let (label, origin) = answers.inferred_at(f, s)
-                    name = label
-                    at = origin
-                    if at == NONE || name.is_empty() {
-                        return false
-                    }
-                    if f.from_safe_cast(at) {
-                        return true
-                    }
-                }
-            } else if !f.is_type_form(s) {
-                return false
-            }
         }
-        if name.is_empty() {
-            name = f.entities[at].name.clone()
+        if !written.is_empty() {
+            return false
         }
     }
+    if a.verb == .ResolvesTo || (kind != PROPERTY && kind != FUNCTION) {
+        return false
+    }
+    let (label, origin) = answers.inferred_at(f, s)
+    if label.is_empty() {
+        return false
+    }
+    if !wants_result && a.term == term("nullable") && f.from_safe_cast(origin) {
+        return true
+    }
+    let is_nameless = label.starts_with("<")
+    if origin != NONE {
+        return p.type_fits(a, f, origin, if is_nameless { "" } else { label }, wants_result, mut answers)
+    }
+    if wants_result {
+        false
+    } else if a.term != NONE {
+        label == "<${a.text}>"
+    } else {
+        !is_nameless && p.is_named(a, f, label, mut answers)
+    }
+}
+
+/// Whether a comparison is true of the type at `start`, which is called `written`, or of what that's an alias for. With
+/// `gives_result`, it's about what calling that type gives.
+priv fn Program.type_fits(p: Program, a: Atom, f: SourceFile, start: u64, written: str, gives_result: bool, mut answers: Answers) -> bool {
+    let name = written.clone()
+    let wants_result = gives_result
     // Without a project, only the file's own aliases are known.
     let can_be_alias = p.numbers.is_empty() || p.alias_questions & a.question_bit() != 0
     let me = if can_be_alias && !answers.is_early { p.numbers.lookup(f.path) ?? NONE } else { NONE }
     let whole: view SourceFile = f.with_aliases()
-    let site = TypeSite { file: me, at: f.number_with_aliases(at) }
+    let site = TypeSite { file: me, at: f.number_with_aliases(start) }
     let stack: Vec<Expansion> = []
     loop {
         let here: view SourceFile = p.aliases.file_at(site.file, me, whole)

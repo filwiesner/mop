@@ -108,11 +108,11 @@ test "checking one file finds the aliases in others, and what hides them" {
         assert found_with_types(typed, [("app/Use.kt", "val a: String\n"), ids.clone()], "app/Use.kt")? == "app/Use.kt:1"
         assert found_with_types(typed, [("app/Use.kt", "val a: Own\ntypealias Own = String\n"), ids], "app/Use.kt")? == "app/Use.kt:1"
         // What an alias rules out is taken back.
-        assert found_with_types("not Saved is nullable", [("app/Use.kt", "val a: Maybe\nval b: Int\n"), ("lib/Maybe.kt", "typealias Maybe = Int?\n")], "app/Use.kt")? == "app/Use.kt:2"
+        assert found_with_types("not Saved typed nullable", [("app/Use.kt", "val a: Maybe\nval b: Int\n"), ("lib/Maybe.kt", "typealias Maybe = Int?\n")], "app/Use.kt")? == "app/Use.kt:2"
         // The argument of a generic alias is looked up where it's written.
         assert found_with_types("Saved returns \"String\"", [("app/Use.kt", "val a: Make<Id>\n"), ("lib/Make.kt", "typealias Make<T> = () -> T\n"), ("lib/Id.kt", "typealias Id = String\n")], "app/Use.kt")? == "app/Use.kt:1"
         // What a function type gives can be an alias too.
-        assert found_with_types("Saved yields \"String\"", [("app/Use.kt", "val a: () -> Id\n"), ("lib/Id.kt", "typealias Id = String\n")], "app/Use.kt")? == "app/Use.kt:1"
+        assert found_with_types("Saved returns \"String\"", [("app/Use.kt", "val a: () -> Id\n"), ("lib/Id.kt", "typealias Id = String\n")], "app/Use.kt")? == "app/Use.kt:1"
         // Names in backticks can have anything in them.
         assert found_with_types(typed, [("app/Use.kt", "val a: `my id`\n"), ("lib/Id.kt", "typealias `my id` = String\n")], "app/Use.kt")? == found_with_types(typed, [("app/Use.kt", "val a: `my id`\ntypealias `my id` = String\n")], "app/Use.kt")?
     }

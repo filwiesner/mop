@@ -10,7 +10,7 @@ loads. If that fails, run `mop test FOLDER` on the folder with the rule and its 
 | `this can never be true` | Find the first use of the name. Does that kind have the [part](writing-rules.md#what-has-which-parts) you ask for? A function has parameters; a call has arguments. |
 | `first used inside` | Keep a name introduced inside `not` or `at-least` in that block. To test something about a known function, find the function outside the block first. |
 | `there is no matcher called` | Check `mop list`, spelling, and config order. Shared matchers must come before the rules that use them. A private matcher works only in its own file. |
-| `unknown verb` | Check `mop verbs` for the installed version. `resolves-to` and `yields` came after 0.2.3. For a matcher, check its spelling and parentheses. |
+| `unknown verb` | Check `mop verbs` for the installed version. `resolves-to` came after 0.2.3, and so did `nullable` after `typed` and `returns`. For a matcher, check its spelling and parentheses. |
 | `there are no .mop files` | Check each configured folder. With 0.2.3, add the first rule before adding its folder to `.mop/config`. |
 
 If the message points at `warning at Exit`, check whether `Exit` only occurs inside `any`. See the
@@ -42,8 +42,8 @@ If the message points at `warning at Exit`, check whether `Exit` only occurs ins
   `runs-before`, require the same function to contain both things.
 - **Only namesakes trigger it.** Try a different receiver and a parameter with the same name. `uses` can match
   both. See [easy mistakes](writing-rules.md#easy-mistakes).
-- **A type alias triggers it.** `typed`, `returns`, `inferred` and `is nullable` look at what the alias stands for. To
-  ask for the name in the code, use `Thing has type Type` and `Type named "Name"`.
+- **A type alias triggers it.** `typed`, `returns` and `inferred` look at what the alias stands for. To ask for the
+  name in the code, use `Thing has type Type` and `Type named "Name"`. For a `?` in the code, use `Thing is nullable`.
 
 Add the smallest example of the false positive as `good` and keep a similar `bad` example. Run `mop test` and the
 original check again. If the two cases look identical in `mop facts`, describe what the rule can't distinguish.

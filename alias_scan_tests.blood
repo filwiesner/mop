@@ -84,10 +84,12 @@ priv fn same_either_way(files: Vec<(str, str)>, conditions: Vec<str>) -> Vec<str
     out
 }
 
-/// Every way to compare the type of a property or function with each of these, and the opposite.
+/// Every way to compare the type of a property or function with each of these and with `nullable`, and the opposite.
 priv fn comparisons(operands: Vec<str>) -> Vec<str> {
-    let out: Vec<str> = ["Found is property\nFound is nullable", "Found is property\nnot Found is nullable", "Found is function\nFound is nullable"]
-    for o in operands {
+    let out: Vec<str> = []
+    let all: Vec<str> = ["nullable"]
+    all.append_move(operands.clone())
+    for o in all {
         for (kind, verb) in [("property", "typed"), ("property", "returns"), ("property", "inferred"), ("function", "returns")] {
             out.push("Found is $kind\nFound $verb $o")
             out.push("Found is $kind\nnot Found $verb $o")
@@ -120,8 +122,12 @@ test "a safe cast and its copy are nullable even when the target isn't" {
         ] {
             let path = "app/Use.$ext"
             let files: Vec<(str, str)> = [("lib/Types.$ext", "typealias Label = String"), (path.clone(), code.clone())]
-            let found = same_either_way(files, ["Found is property\nFound is nullable", "Found is property\nFound typed \"String\"", "Found is type\nFound is nullable"])?
-            assert found == ["$path:2 $path:3", "$path:2 $path:3 $path:4", ""]
+            let found = same_either_way(files, [
+                "Found is property\nFound typed nullable", "Found is property\nFound typed \"String\""
+                "Found is type\nFound is nullable", "Found is property\nFound is nullable"
+                "Found is property\nFound inferred nullable", "Found is property\nnot Found typed nullable"
+            ])?
+            assert found == ["$path:2 $path:3", "$path:2 $path:3 $path:4", "", "", "$path:2 $path:3", "$path:1 $path:4"]
         }
     }
 }
@@ -140,8 +146,8 @@ test "a scan finds what full resolution does in Kotlin" {
         let found = same_either_way(files, comparisons(["\"String\"", "\"User\"", "\"data.Saved\"", "\"Int\"", "/^(Str|Back)/", "function-type"]))?
         // Both could be wrong in the same way, so some of it is written out.
         assert found[0] == "use0.kt:4 use1.kt:4 use11.kt:4 use11.kt:5 use7.kt:4"
-        assert found[3] == "use0.kt:4 use1.kt:4 use11.kt:4 use11.kt:5 use7.kt:4 use8.kt:4"
-        assert found[5] == "use6.kt:4 use9.kt:4"
+        assert found[8] == "use0.kt:4 use1.kt:4 use11.kt:4 use11.kt:5 use7.kt:4 use8.kt:4"
+        assert found[10] == "use6.kt:4 use9.kt:4"
     }
 }
 
@@ -158,10 +164,10 @@ test "a scan of some files finds what full resolution does for names in backtick
             ("val a: Name = x", "typealias Name = `My Type`\ntypealias `My Type` = String", "package api\nclass `My Type`")
         ] {
             let files: Vec<(str, str)> = [("app/Use.kt", "package client\nimport api.*\n$use\n"), ("lib/Api.kt", "package api\n$aliases\n")]
-            // The fourth condition is that a property is typed `String`.
-            assert same_either_way(files, conditions)?[3] == "app/Use.kt:3"
+            // The ninth condition is that a property is typed `String`.
+            assert same_either_way(files, conditions)?[8] == "app/Use.kt:3"
             files.push(("more/Hides.kt", "$hides\n"))
-            assert same_either_way(files, conditions)?[3] == ""
+            assert same_either_way(files, conditions)?[8] == ""
         }
     }
 }
@@ -179,8 +185,8 @@ test "a scan finds what full resolution does in Swift" {
         files.push(("b.swift", "typealias Both = Int\ntypealias Same<T> = T\ntypealias Maker<T> = (Int) -> T\ntypealias Make = Maker<Pair>\ntypealias Deep = () -> Make\n"))
         let found = same_either_way(files, comparisons(["tuple", "function-type", "\"View\"", "\"Pair\"", "\"Int\"", "/^(Vi|Back)/"]))?
         assert found[0] == "use0.swift:1 use15.swift:2 use16.swift:3 use3.swift:1 use7.swift:1"
-        assert found[3] == found[0]
-        assert found[5] == "use6.swift:1 use8.swift:1"
+        assert found[8] == found[0]
+        assert found[10] == "use6.swift:1 use8.swift:1"
     }
 }
 
@@ -233,7 +239,7 @@ test "a scan follows matchers that compare types like full resolution does" {
             ("Home contains call Found\nHome named /^use/\nFound calls team.text", uses.clone())
             ("Found contains call Call\nFound named /^use/\nCall calls Made\nMade returns \"String\"", uses)
             ("Found returns \"String\"\nFound contains call Call\nCall calls team.text", both.clone())
-            ("Found returns \"String\"\nFound contains call Call\nCall calls Made\nMade is nullable", both)
+            ("Found returns \"String\"\nFound contains call Call\nCall calls Made\nMade returns nullable", both)
         ] {
             let found = scanned(root, ".", "$matcher${rules_for([condition.clone()])}")?
             if found != expected {

@@ -179,7 +179,7 @@ pub fn Program.link(move definitions: Vec<Definition>) -> Program fails { BadDef
     let asks = definitions.any({ d => asks_for_uses(d) })
     let outlines = [by_name.lookup(outline_of(d.name)) ?? NONE for d in definitions]
     let p = Program { definitions, originals, patterns, by_name, outlines, asks_for_uses: asks, called_in, reports_away, questions }
-    p.comparing = [p.behind(d.name).any({ n => p.find(n) is .Some(k) && p.definitions[k].asks_aliases() }) for d in p.definitions]
+    p.comparing = [p.behind(d.name).any({ n => p.find(n) is .Some(k) && p.definitions[k].compares_types() }) for d in p.definitions]
     p.asks_aliases = p.comparing.contains(true)
     p.follows = p.followed()
     for k in 0..p.definitions.len() {
@@ -282,7 +282,7 @@ priv fn compile_all(mut conditions: Vec<Condition>, mut patterns: Vec<regex.Matc
                         }
                     }
                 }
-                if next.asks_aliases() {
+                if next.compares_type() {
                     next.number_question(mut questions)
                 }
                 .Test(next)
@@ -2196,8 +2196,8 @@ priv fn Program.uses_name(p: Program, a: Atom, f: SourceFile, from: u64, to: u64
 priv fn Program.holds(p: Program, a: Atom, f: SourceFile, s: u64, mut answers: Answers) -> bool {
     let e = f.entities[s]
     match a.verb {
-        .Is => if a.asks_aliases() { p.matches_type(a, f, s, mut answers) } else if a.term == PASSED { p.is_passed(f, s) } else { is_a(f, s, a.term) }
-        .Inferred | .ResolvesTo | .Yields => p.matches_type(a, f, s, mut answers)
+        .Is => if a.term == PASSED { p.is_passed(f, s) } else { is_a(f, s, a.term) }
+        .Inferred | .ResolvesTo | .Returns => p.matches_type(a, f, s, mut answers)
         .HasModifier => f.has_modifier(s, a.text)
         // Names of types are looked up through the imports.
         .Named => if TYPE_NAME_MARKS.has(e.kind()) { p.is_named(a, f, e.name, mut answers) } else { p.text_matches(a, f.short_name(s), mut answers) }

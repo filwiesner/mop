@@ -125,7 +125,7 @@ test "a check follows aliases in other files, also for matchers that are followe
                   reason "Test."
                   when {
                     Saved is property
-                    Saved is nullable
+                    Saved typed nullable
                   }
                   info at Saved "m"
                   swift { bad "var a: Int?" }
@@ -135,7 +135,7 @@ test "a check follows aliases in other files, also for matchers that are followe
                   reason "Test."
                   when {
                     Saved is property
-                    not Saved is nullable
+                    not Saved typed nullable
                   }
                   info at Saved "m"
                   swift { bad "var a: Int" }
