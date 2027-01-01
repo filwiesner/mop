@@ -401,6 +401,17 @@ test "functions that call each other are found wherever the calls lead" {
     }
 }
 
+test "a call that only an `any` is about doesn't say where its function is" {
+    let files: Vec<SourceFile> = [
+        read_code(.Swift, "a.swift", "func first() { again() }\nfunc other() { once() }", false)
+        read_code(.Swift, "b.swift", "func again() { again() }\nfunc once() {}", false)
+    ]
+    let recursive = "any {\nHelper named \"x\"\nall {\nHelper contains call Inner\nInner calls Helper\n}\n}"
+    for lines in ["$recursive\nFound calls Helper", "Found calls Helper\n$recursive"] {
+        assert found_among(lines, "", files)? == "a:again b:again"
+    }
+}
+
 test "names are checked in the order that they're written in" {
     for (conditions, is_fine) in [
         ("Found calls Helper\nnot Call has receiver On\nHelper contains call Call\nCall calls Next", false)

@@ -146,7 +146,7 @@ priv fn Order.find_away(mut l: Order, order: Vec<u64>) -> Set<u64> {
     for k in order {
         let found: Vec<u64> = []
         for v in l.all[k].variants {
-            let (_, later) = here_and_away(l.links(v.conditions), [], [])
+            let (_, later) = here_and_away(l.links(v.conditions, []), [], [])
             found.append_move(later)
         }
         l.away[k] = [found.contains(i) for i in 0..l.all[k].params]
@@ -248,7 +248,7 @@ priv fn Order.away_in(l: Order, c: Condition) -> Vec<u64> {
             let .Some(k) = l.numbers.lookup(matcher) else { return [] }
             [args[i] for i in 0..args.len() if i < l.away[k].len() && l.away[k][i]]
         }
-        .All(inner) => here_and_away(l.links(inner), [], []).1
+        .All(inner) => here_and_away(l.links(inner, []), [], []).1
         .Any(inner) => {
             let out: Vec<u64> = []
             for i in inner {
@@ -274,14 +274,34 @@ priv fn Condition.is_in_one_file(c: Condition) -> bool {
 /// What one condition is about, worked out once for all the questions about the order.
 priv struct Link {
     about: Vec<u64>
-    /// What calls lead to. The rest is where they come from.
+    /// What calls lead to, and where those come from. What only an `all` or `any` itself is about is in neither.
     given: Vec<u64>
+    from: Vec<u64>
     can_find: bool
     is_in_one_file: bool
 }
 
-priv fn Order.links(l: Order, conditions: Vec<Condition>) -> Vec<Link> {
-    [Link { about: c.variables(), given: l.away_in(c), can_find: c.can_find(), is_in_one_file: c.is_in_one_file() } for c in conditions]
+priv fn Order.links(l: Order, conditions: Vec<Condition>, known: Vec<u64>) -> Vec<Link> {
+    let about = [c.variables() for c in conditions]
+    let out: Vec<Link> = []
+    for i in 0..conditions.len() {
+        let c = conditions[i]
+        let given = l.away_in(c)
+        let is_apart = !given.is_empty() && !(c is .Test(_))
+        let from = [v for v in about[i] if !given.contains(v) && (!is_apart || known.contains(v) || is_shared(about, i, v))]
+        out.push(Link { about: about[i].clone(), given, from, can_find: c.can_find(), is_in_one_file: c.is_in_one_file() })
+    }
+    out
+}
+
+/// Whether another condition than number `i` is about `v` too.
+priv fn is_shared(about: Vec<Vec<u64>>, i: u64, v: u64) -> bool {
+    for k in 0..about.len() {
+        if k != i && about[k].contains(v) {
+            return true
+        }
+    }
+    false
 }
 
 /// Which links `connect` goes along.
@@ -304,11 +324,11 @@ priv fn connect(links: [Link], along: Along, mut known: Vec<u64>, without: Vec<u
         grew = false
         for one in links {
             let is_left_out = !one.can_find || (along == .OneFile && (!one.is_in_one_file || !one.given.is_empty()))
-            if is_left_out || !one.about.any({ v => known.contains(v) && (along == .All || !one.given.contains(v)) }) {
+            if is_left_out || !(if along == .All { one.about } else { one.from }).any({ v => known.contains(v) }) {
                 continue
             }
-            for v in one.about {
-                if !known.contains(v) && !without.contains(v) && (along is .Calls | .All || !one.given.contains(v)) {
+            for v in if along is .Calls | .All { one.about } else { one.from } {
+                if !known.contains(v) && !without.contains(v) {
                     known.push(v)
                     grew = true
                 }
@@ -339,22 +359,27 @@ priv fn here_and_away(links: Vec<Link>, known: Vec<u64>, away: Vec<u64>) -> (Vec
     connect(links, .Near, mut linked, start)
     for one in links {
         if !one.given.is_empty() {
-            start.append_move([v for v in one.about if !linked.contains(v) && !start.contains(v)])
+            start.append_move([v for v in one.from if !linked.contains(v) && !start.contains(v)])
         }
     }
     connect(links, .Near, mut start, linked)
     // When functions call each other in a circle, one of the calls has to be in this file.
     let reached = start.clone()
     reached.append_move([v for v in known if away.contains(v)])
+    for one in links {
+        if one.from.is_empty() {
+            // It has those calls in it.
+            reached.append_move(one.given.clone())
+        }
+    }
     connect(links, .Calls, mut reached, [])
     loop {
         // The last one that none before it lead to isn't led to by any other circle.
         let first = NONE
         let tried = reached.clone()
         for one in links {
-            let callers = if one.given.is_empty() { [] } else { [v for v in one.about if !one.given.contains(v)] }
-            if !callers.is_empty() && !callers.any({ v => tried.contains(v) }) {
-                first = callers[0]
+            if !one.given.is_empty() && !one.from.is_empty() && !one.from.any({ v => tried.contains(v) }) {
+                first = one.from[0]
                 tried.push(first)
                 connect(links, .Calls, mut tried, [])
             }
@@ -377,7 +402,7 @@ priv fn here_and_away(links: Vec<Link>, known: Vec<u64>, away: Vec<u64>) -> (Vec
 /// what that's connected to. What's named on its own is only looked for in the file that's being checked, so `Helper is
 /// function` has to come later. All of them have to be true, so the order doesn't change anything else.
 priv fn Order.arranged(mut l: Order, conditions: Vec<Condition>, known: Vec<u64>, away: Vec<u64>) -> Vec<Condition> fails { BadDefinition } {
-    let links = l.links(conditions)
+    let links = l.links(conditions, known)
     let (start, later) = here_and_away(links, known, away)
     let order = if later.is_empty() { [i for i in 0..conditions.len()] } else { in_order(links, known, start, later) }
     let all_away = away.clone()
@@ -420,25 +445,27 @@ priv fn in_order(links: Vec<Link>, known: Vec<u64>, start: Vec<u64>, later: Vec<
     out
 }
 
-/// How long a condition should wait for others. It can be tried once this is less than 3.
+/// How long a condition should wait for others. At 4 nothing that it's about has been found, and at 5 it can't be tried yet.
 priv fn Link.wait(one: Link, links: Vec<Link>, left: Vec<u64>, found: Vec<u64>, start: Vec<u64>, later: Vec<u64>) -> u64 {
     let is_here = !one.about.any({ v => later.contains(v) })
     if !one.can_find {
         // `not` and `at-least` come after everything that finds what they're about.
         let is_ready = one.about.all({ v => found.contains(v) || !left.any({ i => links[i].can_find && links[i].about.contains(v) }) })
-        return if !is_ready { 4 } else if is_here { 0 } else { 1 }
+        return if !is_ready { 5 } else if is_here { 0 } else { 1 }
     }
     if is_here {
         return 0
     }
     // It goes from calls to functions, and not the other way.
-    let from = [v for v in one.about if !one.given.contains(v)]
-    let has_start = (if from.is_empty() { one.about } else { from }).any({ v => found.contains(v) || start.contains(v) })
-    if !has_start {
-        return 3
+    if one.from.is_empty() {
+        // Nothing around it has the calls, so it's the first to find their functions unless something else leads there.
+        return if one.about.any({ v => found.contains(v) }) { 1 } else { 3 }
+    }
+    if !one.from.any({ v => found.contains(v) || start.contains(v) }) {
+        return 4
     }
     // `Helper uses Focus` would only look for `Helper` in this file when it goes from a `Focus` that's here.
-    if !one.given.is_empty() || from.any({ v => found.contains(v) && later.contains(v) }) || from.all({ v => found.contains(v) }) { 1 } else { 2 }
+    if !one.given.is_empty() || one.from.any({ v => found.contains(v) && later.contains(v) }) || one.from.all({ v => found.contains(v) }) { 1 } else { 2 }
 }
 
 /// A call to a function whose name one of these conditions says, so that other calls don't have to be worked out.
