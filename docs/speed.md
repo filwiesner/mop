@@ -10,8 +10,8 @@ A full check with mop 0.2.1 and the general rules, on an Apple M5 Pro:
 | [DuckDuckGo for Android](https://github.com/duckduckgo/Android) | Kotlin | 1,112,000 | 0.40 s | 184 MB |
 | [DuckDuckGo for macOS](https://github.com/duckduckgo/apple-browsers) | Swift | 1,176,000 | 0.37 s | 134 MB |
 
-These are medians of 11 runs, without the time to fetch the rules, which happens once a day by default. `mop` uses up to
-six cores. On a small CI machine with two, DuckDuckGo for Android took 2.1 s with mop 0.1.4.
+These are medians of 11 runs, without the time to fetch the rules. mop 0.2.1 uses up to six cores. On a small CI machine
+with two, DuckDuckGo for Android took 2.1 s with mop 0.1.4.
 
 ## Next to other linters
 
@@ -66,7 +66,7 @@ written for this, [which are here](speed/README.md) with all the settings. Each 
 | Empty `catch` | 0 | `fileprivate` at the top level | 0 |
 | `return` in `finally` | 0 | | |
 
-Three of the Swift rules check less than SwiftLint's own, mostly because of what mop can't see yet. They do in all three
+Three of the Swift rules check less than SwiftLint's own, mostly because of what mop 0.2.1 can't see. They do in all three
 linters, so the work is still the same:
 
 - **Tuples:** those in a `typealias` don't count. SwiftLint's own rule finds 28 places instead of 24.

@@ -25,8 +25,8 @@ END
 - The matchers of the project's rules work too. `mop list` has them all.
 - `--changed` and `--since main` search only code that changed, and `--json` is for scripts.
 - Ignored findings don't matter here, and finding something isn't an error.
-- Conditions that aren't about each other multiply, such as every pair of calls in a file. When that's too much for a
-  file, the last line says so. To count things, use `at-least`.
+- Conditions that aren't about each other multiply, such as every pair of calls in a file. When that or a slow regex takes
+  too long in a file, the last line says so. To count things, use `at-least`.
 
 `mop verbs` lists every verb and kind, and `mop facts FILE` prints what `mop` sees in a file, which helps
 when a search finds nothing.

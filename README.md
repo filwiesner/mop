@@ -80,7 +80,7 @@ You don't have to write these yourself: show your agent some code you don't like
 
 ## Speed
 
-`mop` is fast enough to run on every commit. This is a full check on an Apple M5 Pro:
+`mop` is fast enough to run on every commit. This is a full check with mop 0.2.1 on an Apple M5 Pro:
 
 | Project | Language | Lines | Time | Memory |
 |---|---|---|---|---|
