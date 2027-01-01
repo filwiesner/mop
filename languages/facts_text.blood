@@ -16,7 +16,7 @@ pub fn Reading.describe(f: Reading) -> str {
     for i in 0..f.entities.len() {
         let e = f.entities[i]
         out.push("${f.path}\t${places.at(e.at)}\t${e.kind}\t${e.name}")
-        let around = if is_part(e.kind) || e.kind == "catch" { e.inside } else { e.parent }
+        let around = if is_part(e.kind) || e.kind is "catch" | "parameter" { e.inside } else { e.parent }
         if around != NONE {
             let p = f.entities[around]
             out.push("\tin=${p.kind} ${p.name}@${places.at(p.at)}")

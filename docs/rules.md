@@ -76,7 +76,8 @@ rule compose.element-takes-modifier {
 These verbs say how things are related:
 
 - `has`: it's one of its parts or members. `Fun has parameter Slot`, `Call has argument Click`,
-  `Click has lambda Block`, `Class has function Fun`
+  `Click has lambda Block`, `Class has function Fun`. Lambdas have [parameters](#names-in-lambdas-loops-and-patterns) too,
+  so add `Fun is function` when nothing else says that
 - `contains`: it's anywhere inside it. Use this for code: `Block contains call Save`.
 - `contains-directly`: it's inside it, but not in a lambda, branch or other block in there.
 - `encloses`: the closest call or declaration around it, through arguments and lambdas. In
@@ -125,8 +126,7 @@ Bind has property User
 User typed "User"
 ```
 
-`if let user` declares one too, and what it evaluates to is the outer `user`. The names in patterns, such as `user` in
-`case .loaded(let user)`, aren't properties.
+`if let user` declares one too, and what it evaluates to is the outer `user`.
 
 An assignment is named after what it changes: `Change named "text"` finds `view.text = "a"`.
 
@@ -149,6 +149,47 @@ not {
   Change named Variable
 }
 ```
+
+### Names in lambdas, loops and patterns
+
+What a lambda or closure gives a name to is its `parameter`. This finds those that nothing uses:
+
+```
+Block is lambda
+Block has parameter Param
+not Param named "_"
+not Block uses Param
+```
+
+Names in loops and patterns are a `local` `property`, like other variables:
+
+| Code | `property` of |
+|---|---|
+| `for (index, user) in users.enumerated()`, `for ((id, user) in users)` | the `loop` |
+| `case .loaded(let user)`, also after `if`, `guard`, `while`, `for` or `catch` | the `condition`, or for `for` the `loop` |
+| Kotlin's `val (id, user) = entry` | what it's in, as with `val id` |
+
+This finds loops over `enumerated()` that don't need both, including `for (_, user) in users.enumerated()`:
+
+```
+Loop has subject Values
+Values evaluates-to Call
+Call named "enumerated"
+Loop has property Name
+not Loop uses Name
+```
+
+- `_` is one of them, named `"_"`, where it stands in for a name. Nothing ever uses it. Patterns such as `.loaded(_)` declare
+  nothing.
+- They only mean something where they can be used. In `for user in user`, the last one is another `user`, and so is one that
+  a lambda in the loop declares again.
+- Each name counts on its own: `{ (id, user), index -> }` has three parameters, and `for (a, (b, c)) in d` three
+  properties.
+- `it` and `$0` aren't parameters, because nothing declares them. Neither are those of an anonymous function.
+- They're `"let"` or `"var"` in Swift's patterns, and `"val"` or `"var"` in Kotlin's `val (id, user)`. Those of a loop or
+  lambda are neither, unless the code says so.
+- They only have a `type` when it's written down, and Swift's patterns and loops never have one.
+- Swift's `let (id, user) = entry` is still one property, named `"(id, user)"`.
 
 ### Bodies of functions
 
@@ -187,8 +228,27 @@ not {
 - Modifiers belong to the accessor they're on: `Getter annotated "MainActor"`, `Setter is "private"`.
 - In Kotlin, a property with a `get` can still store a value, when that uses `field`. Add `not Getter uses "field"` to
   find only those that are computed.
-- `Setter uses "newValue"` misses setters that name the value themselves, as in Swift's `set(size) { }`. Rules can't see
-  that name, and nothing of Swift's `subscript`.
+- A name for the value is the `parameter` of its accessor, as in `set(size) { }`, `willSet(next)` and `didSet(old)`. Kotlin
+  setters always have one, and Swift's are `newValue` without it.
+- Rules can't see anything of Swift's `subscript`.
+
+This finds Swift setters that ignore the value they're given:
+
+```
+Prop has accessor Setter
+Setter named "set"
+Setter has body Body
+any {
+  all {
+    Setter has parameter Value
+    not Body uses Value
+  }
+  all {
+    not Setter has parameter Any
+    not Body uses "newValue"
+  }
+}
+```
 
 ## Lines
 

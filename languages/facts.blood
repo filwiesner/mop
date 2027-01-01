@@ -60,6 +60,10 @@ pub const BODY: u64 = term("body")
 const ACCESSOR: u64 = term("accessor")
 const CONDITION: u64 = term("condition")
 const GUARD: u64 = term("guard")
+const LOOP: u64 = term("loop")
+const SWITCH: u64 = term("switch")
+const CATCH: u64 = term("catch")
+const SUBJECT: u64 = term("subject")
 const CODE_MARKS: Marks = marks(" branch body ")
 pub const RESULT: u64 = term("result")
 pub const SUPERTYPE: u64 = term("supertype")
@@ -304,7 +308,7 @@ pub fn SourceFile.uses(f: SourceFile, from: u64, to: u64, d: u64) -> bool {
                     continue
                 }
                 // Swift's `_a` is what holds the `@State` called `a`.
-                if (names[n] == declared.name || (f.lang == .Swift && names[n] == "_${declared.name}")) && !(n == 0 && f.is_hidden(d, i)) {
+                if (names[n] == declared.name || (f.lang == .Swift && names[n] == "_${declared.name}")) && f.is_in_reach(d, i) && !(n == 0 && f.is_hidden(d, i)) {
                     return true
                 }
             }
@@ -316,26 +320,80 @@ pub fn SourceFile.uses(f: SourceFile, from: u64, to: u64, d: u64) -> bool {
 /// Whether something else with the name of `d` is declared closer to `i`: a variable, or what a lambda takes.
 pub fn SourceFile.is_hidden(f: SourceFile, d: u64, i: u64) -> bool {
     let name: view str = f.entities[d].name
-    for kind in [PROPERTY, LAMBDA] {
+    for kind in [PROPERTY, PARAMETER] {
         let (from, to) = f.places(kind)
         for place in from..to {
             let j = f.at_place(place)
             if j >= i {
                 break
             }
-            if j <= d {
+            if j <= d || f.entities[j].name != name {
                 continue
             }
-            let one = f.entities[j]
-            if kind == PROPERTY && one.name == name && one.is(LOCAL) && one.kind() == PROPERTY && f.is_known_at(j, i) {
-                return true
-            }
-            if kind == LAMBDA && f.lang == .Kotlin && i < one.next() && f.lambda_takes(j, name) {
+            if kind == PARAMETER {
+                if f.taker_of(j) != NONE && f.is_in_reach(j, i) {
+                    return true
+                }
+            } else if f.entities[j].is(LOCAL) && f.entities[j].kind() == PROPERTY && f.is_known_at(j, i) && !f.is_same_binding(d, j) {
                 return true
             }
         }
     }
     false
+}
+
+/// The lambda or accessor that takes parameter `d`, or `NONE` when it's of a function or type.
+pub fn SourceFile.taker_of(f: SourceFile, d: u64) -> u64 {
+    let around = f.entities[d].inside()
+    if f.entities[d].kind() == PARAMETER && around != NONE && (f.entities[around].kind() == LAMBDA || f.entities[around].kind() == ACCESSOR) { around } else { NONE }
+}
+
+/// Whether a loop or pattern declares `d`, as in `for a in b` or `case .a(let b)`. An `if let` has a starting value.
+pub fn SourceFile.is_from_pattern(f: SourceFile, d: u64) -> bool {
+    let one = f.entities[d]
+    let around = one.inside()
+    one.kind() == PROPERTY && one.is(LOCAL) && around != NONE && (f.entities[around].kind() == LOOP || (f.entities[around].kind() == CONDITION && !f.has_part(d, DEFAULT)))
+}
+
+/// Whether `i` is where a name from a lambda, accessor, loop or pattern means something. Anything else is, as far as
+/// this knows.
+pub fn SourceFile.is_in_reach(f: SourceFile, d: u64, i: u64) -> bool {
+    let taker = f.taker_of(d)
+    if taker != NONE {
+        return d < i && i < f.entities[taker].next()
+    }
+    !f.is_from_pattern(d) || f.is_known_at(d, i)
+}
+
+/// Whether `a` and `b` are the same variable: in `case .a(let c), .b(let c)`, or the `c` in `catch let c` and the
+/// `catch` that's named after it.
+priv fn SourceFile.is_same_binding(f: SourceFile, a: u64, b: u64) -> bool {
+    let x = f.matcher_of(a)
+    x != NONE && x == f.matcher_of(b)
+}
+
+/// The `catch`, or the branch of a `switch`, that has `d` in its patterns.
+priv fn SourceFile.matcher_of(f: SourceFile, d: u64) -> u64 {
+    if f.entities[d].kind() == CATCH {
+        return d
+    }
+    let condition = f.entities[d].inside()
+    if condition == NONE || f.entities[condition].kind() != CONDITION {
+        return NONE
+    }
+    let statement = f.entities[condition].inside()
+    let kind = f.entities[statement].kind()
+    if kind == CATCH { statement } else if kind == SWITCH { f.branch_after(d, statement) } else { NONE }
+}
+
+/// The first branch or body of `statement` after `d`, or `NONE`.
+priv fn SourceFile.branch_after(f: SourceFile, d: u64, statement: u64) -> u64 {
+    for k in d + 1..f.entities[statement].next() {
+        if f.entities[k].inside() == statement && CODE_MARKS.has(f.entities[k].kind()) {
+            return k
+        }
+    }
+    NONE
 }
 
 /// Whether the local variable `d` can be used at `i`. It isn't visible in its own starting value.
@@ -344,16 +402,25 @@ pub fn SourceFile.is_known_at(f: SourceFile, d: u64, i: u64) -> bool {
         return false
     }
     let condition = f.entities[d].inside()
+    if condition != NONE && f.entities[condition].kind() == LOOP {
+        // In `for a in a`, the second one is another `a`.
+        let subject = f.part_of(condition, SUBJECT)
+        return i < f.entities[condition].next() && (subject == NONE || i >= f.entities[subject].next())
+    }
     if condition != NONE && f.entities[condition].kind() == CONDITION {
         // What `if let a = b` declares is for the first branch, and what `guard let a = b` does for all that follows.
         let statement = f.entities[condition].inside()
-        if f.entities[statement].kind() != GUARD {
-            for k in condition + 1..f.entities[statement].next() {
-                if k > d && f.entities[k].inside() == statement && CODE_MARKS.has(f.entities[k].kind()) {
-                    return i < f.entities[k].next()
-                }
-            }
+        let kind = f.entities[statement].kind()
+        if kind == CATCH {
+            return i < f.entities[statement].next()
+        }
+        if kind != SWITCH && i < f.entities[condition].next() {
+            // In `if case .a(let b) = b`, the last one is another `b`. A `case` can only have a `where` there.
             return false
+        }
+        if kind != GUARD {
+            let branch = f.branch_after(d, statement)
+            return branch != NONE && i < f.entities[branch].next()
         }
         for k in condition + 1..f.entities[statement].next() {
             if f.entities[k].inside() == statement && CODE_MARKS.has(f.entities[k].kind()) && i >= k && i < f.entities[k].next() {
@@ -363,32 +430,6 @@ pub fn SourceFile.is_known_at(f: SourceFile, d: u64, i: u64) -> bool {
     }
     let block = f.block_of(d)
     block == NONE || i < f.entities[block].next()
-}
-
-/// Whether a Kotlin lambda takes something with this name, as in `{ name -> … }` or `{ (a, name) -> … }`.
-priv fn SourceFile.lambda_takes(f: SourceFile, lambda: u64, name: str) -> bool {
-    let is_taken = false
-    let from = NONE
-    for i in f.entities[lambda].at() + 1..f.src.len() {
-        let c = f.src.byte(i)
-        if std.text.is_ascii_alpha(c) || std.text.is_ascii_digit(c) || c == '_' || c >= 128 {
-            if from == NONE {
-                from = i
-            }
-            continue
-        }
-        if from != NONE && f.src[from..i] == name {
-            is_taken = true
-        }
-        from = NONE
-        if c == '-' {
-            return is_taken && i + 1 < f.src.len() && f.src.byte(i + 1) == '>'
-        }
-        if !(c is ' ' | '\n' | '\r' | '\t' | ',' | ':' | '(' | ')' | '<' | '>' | '?' | '.' | '*') {
-            return false
-        }
-    }
-    false
 }
 
 /// The names in `a.b.c`. The first is empty in `.c`, which is used on something else. Swift's `$a` is about `a`.
@@ -491,7 +532,7 @@ priv fn SourceFile.closest_variable(f: SourceFile, name: str, c: u64) -> u64 {
             let e = f.entities[i]
             // A property isn't visible in its own initializer.
             if e.name == name && (closest == NONE || i > closest) && (kind == PARAMETER || (if e.is(LOCAL) { f.is_known_at(i, c) } else { e.next() <= c }))
-                && (e.parent() == NONE || c < f.entities[e.parent()].next()) {
+                && f.is_visible(i, c) {
                 closest = i
             }
         }
@@ -781,8 +822,15 @@ priv fn Entity.label(e: Entity) -> str {
 }
 
 priv fn SourceFile.name_path(f: SourceFile, e: u64) -> str {
-    // Apart from the bodies of loops in it, whose numbers in ignores would change.
-    let out = if f.is_own_body(e) { "own-body" } else { f.entities[e].label() }
+    // Apart from the bodies of loops in it, whose numbers in ignores would change. Those of calls would too, if the
+    // names from lambdas and patterns counted.
+    let out = if f.is_own_body(e) {
+        "own-body"
+    } else if f.taker_of(e) != NONE || f.is_from_pattern(e) {
+        "bound-name ${f.entities[e].label()}"
+    } else {
+        f.entities[e].label()
+    }
     let at = f.entities[e].parent()
     while at != NONE {
         out = "${f.entities[at].label()}.$out"

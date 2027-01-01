@@ -150,7 +150,7 @@ test "rules see the bodies of functions" {
 }
 
 test "conditions that can never be true are refused" {
-    for (body, is_possible) in [("Found is function\nFound has argument Value", false), ("Found is function\nFound has parameter Param\nParam has argument Any", false), ("Found calls \"a\"\nnot Found has parameter Param", false), ("Found calls \"a\"\nFound is \"suspend\"", false), ("any {\nFound is function\nFound calls \"a\"\n}\nFound has argument Value", true), ("Found has receiver Scope", true), ("Found is function\nFound has operand Side", false), ("Found is call\nFound is forced", false), ("Found is annotation\nFound lines 1", false), ("Found is function\nFound has body Body\nBody is empty", true), ("Found is property\nFound has body Body", false), ("Found is property\nFound has accessor Getter", true), ("Found is function\nFound has accessor Getter", false)] {
+    for (body, is_possible) in [("Found is function\nFound has argument Value", false), ("Found is function\nFound has parameter Param\nParam has argument Any", false), ("Found calls \"a\"\nnot Found has parameter Param", false), ("Found calls \"a\"\nFound is \"suspend\"", false), ("any {\nFound is function\nFound calls \"a\"\n}\nFound has argument Value", true), ("Found has receiver Scope", true), ("Found is function\nFound has operand Side", false), ("Found is call\nFound is forced", false), ("Found is annotation\nFound lines 1", false), ("Found is function\nFound has body Body\nBody is empty", true), ("Found is property\nFound has body Body", false), ("Found is property\nFound has accessor Getter", true), ("Found is function\nFound has accessor Getter", false), ("Found has parameter Any\nany {\nFound is lambda\nFound is accessor\n}", true), ("Found has parameter Any\nFound is loop", false), ("Found has property Any\nFound is loop", true), ("Found has property Any\nFound is lambda", false)] {
         let p = Program.link(parse_definitions("matcher a.b(Found) {\nreason \"r\"\nwhen {\n$body\n}\n}")?)?
         assert (try p.check_sense()).is_ok() == is_possible
     }
@@ -891,6 +891,94 @@ test "delegates are weak, as SwiftLint sees it" {
     ] {
         assert found_in_swift(rule, code)? == found
     }
+}
+
+test "unused closure parameters, as SwiftLint sees it" {
+    let rule = "Block has parameter Found\nBlock is lambda\nnot Found named \"_\"\nnot Block uses Found"
+    for (code, found) in [
+        ("[1, 2].map { $$0 + 1 }", ""), ("[1, 2].map { number in\n number + 1 \n}", ""), ("[1, 2].map { _ in\n 3 \n}", ""),
+        ("[1, 2].something { number, idx in\n return number * idx\n}", ""), ("let isEmpty = [1, 2].isEmpty()", ""),
+        ("violations.sorted(by: { lhs, rhs in \n return lhs.location > rhs.location\n})", ""),
+        ("rlmConfiguration.migrationBlock.map { rlmMigration in\n return { migration, schemaVersion in\n rlmMigration(migration.rlmMigration, schemaVersion)\n }\n}", ""),
+        ("genericsFunc { (a: Type, b) in\n a + b\n}", ""), ("var label: UILabel = { (lbl: UILabel) -> UILabel in\n lbl.backgroundColor = .red\n return lbl\n}(UILabel())", ""),
+        ("hoge(arg: num) { num in\n return num\n}", ""), ("foo { `a` in a }", ""), ("foo { key in names.map { \"\\(key) \\($$0)\" } }", ""),
+        ("[1, 2].map { number in\n return 3\n}", "number"), ("[1, 2].map { number in\n return numberWithSuffix\n}", "number"),
+        ("[1, 2].something { number, idx in\n return number\n}", "idx"), ("genericsFunc { (number: TypeA, idx: TypeB) in return idx\n}", "number"),
+        ("hoge(arg: num) { num in\n}", "num"), ("fooFunc { アイテム in\n}", "アイテム"),
+        ("let c: (Int) -> Int = { foo in _ = number.advanced(by: 1); return 2 }", "foo"),
+    ] {
+        assert found_in_swift(rule, code)? == found
+    }
+    assert reported(rule, "fun f() { a { b, _ -> c() }; d { (e, g) -> e() }; h { i -> j { i } } }")? == "b g"
+}
+
+test "unused numbers of enumerated, as SwiftLint sees it" {
+    // Names in `(section, (event, _))` can't be told apart from others, so loops with more than two are left out.
+    let rule = """
+        Loop is loop
+        Loop has subject Values
+        Values evaluates-to Found
+        Found named "enumerated"
+        not {
+          at-least 3 Name { Loop has property Name }
+        }
+        Loop has property Any
+        Any named "_"
+        """
+    for (code, found) in [
+        ("for (idx, foo) in bar.enumerated() { }", ""), ("for (_, foo) in bar.enumerated().something() { }", ""), ("for (_, foo) in bar.something() { }", ""),
+        ("for foo in bar.enumerated() { }", ""), ("for foo in bar { }", ""), ("for (idx, _) in bar.enumerated().something() { }", ""),
+        ("for idx in bar.indices { }", ""), ("for (section, (event, _)) in data.enumerated() {}", ""),
+        ("for (_, foo) in bar.enumerated() { }", "bar.enumerated"), ("for (_, foo) in abc.bar.enumerated() { }", "abc.bar.enumerated"),
+        ("for (_, foo) in abc.something().enumerated() { }", "enumerated"), ("for (idx, _) in bar.enumerated() { }", "bar.enumerated"),
+    ] {
+        assert found_in_swift(rule, code)? == found
+    }
+    // The same without underscores, and in closures.
+    let unused = "Loop has property Found\nnot Loop uses Found"
+    assert found_in_swift(unused, "for (idx, foo) in bar.enumerated() { foo() }")? == "idx"
+    let closure = "Each has receiver Values\nValues evaluates-to All\nAll named \"enumerated\"\nEach has lambda Block\nBlock has parameter Found\nnot Block uses Found"
+    assert found_in_swift(closure, "a.enumerated().map { idx, b in b }; a.enumerated().map { _, b in b }; a.enumerated().map { c, b in b + c }; a.map { d in 1 }")? == "idx _"
+}
+
+test "setters that ignore the new value, as SwiftLint sees it" {
+    let rule = """
+        Found has accessor Setter
+        Setter named "set"
+        Setter has body Body
+        any {
+          all {
+            Setter has parameter Value
+            not Body uses Value
+          }
+          all {
+            not Setter has parameter Any
+            not Body uses "newValue"
+          }
+        }
+        """
+    for (body, found) in [
+        ("set { Persister.shared.aValue = newValue }", ""), ("set { Persister.shared.aValue = newValue }\n get { 1 }", ""), ("set(value) { Persister.shared.aValue = value }", ""),
+        ("set { Persister.shared.aValue = aValue }", "aValue"), ("set(value) { Persister.shared.aValue = aValue }", "aValue"),
+        ("set(value) { Persister.shared.aValue = newValue }", "aValue"), ("set(value) { a { value in value } }", "aValue"),
+    ] {
+        assert found_in_swift(rule, "class A { var aValue: String { get { 1 } $body } }")? == found
+    }
+    assert found_in_swift("Setter has parameter Found\nSetter named /^(willSet|didSet)$$/", "class A { var a = 1 { willSet(next) { } didSet(old) { } } }")? == "next old"
+    assert reported("Setter has parameter Found\nSetter is accessor\nnot Setter uses Found", "class A {\n  var b = 1\n    set(c) { }\n  var d = 1\n    set(e) { field = e }\n}")? == "c"
+}
+
+test "names in loops and patterns can be asked about" {
+    let unused = "Code is function\nCode contains property Found\nnot Code uses Found"
+    let swift = "func f() { switch a { case .b(let c, let d): c(); case let .e(g): h() }; if case let i? = j { } }"
+    assert found_in_swift("Check is condition\n$unused\nCheck has property Found", swift)? == "d g i"
+    assert found_in_swift("Choice is switch\nChoice has condition Check\nCheck has property Found", swift)? == "c d g"
+    assert found_in_swift("Found is property\nFound is \"let\"\nFound is local", swift)? == "c d g i"
+    let kotlin = "fun f() { val (a, b) = c(); d(a); for ((e, g) in h) { e() } }"
+    assert reported("Code is function\nCode contains property Found\nnot Code uses Found", kotlin)? == "b g"
+    assert reported("Loop is loop\nLoop has property Found", kotlin)? == "e g"
+    // A function's own parameters are still only its own.
+    assert reported("Found is function\nFound has parameter Any", "fun f() { a { b -> } }\nfun g(c: Int) {}")? == "g"
 }
 
 test "comments can be asked about" {

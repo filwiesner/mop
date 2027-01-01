@@ -247,7 +247,7 @@ fn SwiftParser.conditions(mut p: SwiftParser, parent: u64, owner: u64, is_guard:
             p.bound(parent, me)
         } else if p.kind() == .Case {
             p.advance()
-            let _ = p.pattern(parent)
+            let _ = p.pattern(parent, me)
             if p.kind() == .Colon {
                 p.advance()
                 let _ = p.type_form()
@@ -398,7 +398,7 @@ fn SwiftParser.patterns(mut p: SwiftParser, parent: u64, owner: u64) {
     loop {
         let me = p.open_flow("condition", "", parent, owner)
         // `catch where a` has none.
-        let value = if p.kind() == .Where { NONE } else { p.pattern(parent) }
+        let value = if p.kind() == .Where { NONE } else { p.pattern(parent, me) }
         if p.kind() == .Where {
             p.advance()
             let _ = p.expression(parent)
@@ -413,22 +413,25 @@ fn SwiftParser.patterns(mut p: SwiftParser, parent: u64, owner: u64) {
     }
 }
 
-/// Reads a pattern: `.a(let b)`, `let c as D`, `(1, _)` or something to compare with. Returns the node of that.
-fn SwiftParser.pattern(mut p: SwiftParser, parent: u64) -> u64 {
+/// Reads a pattern: `.a(let b)`, `let c as D`, `(1, _)` or something to compare with. Returns the node of that. What it
+/// declares goes in `owner`, which is a condition or loop.
+fn SwiftParser.pattern(mut p: SwiftParser, parent: u64, owner: u64) -> u64 {
     p.deeper()
-    let out = p.pattern_itself(parent)
+    let out = p.pattern_itself(parent, owner)
     p.depth -= 1
     out
 }
 
-fn SwiftParser.pattern_itself(mut p: SwiftParser, parent: u64) -> u64 {
-    let binds = p.binds
+fn SwiftParser.pattern_itself(mut p: SwiftParser, parent: u64, owner: u64) -> u64 {
+    let (binds, bound_with) = (p.binds, p.bound_with.clone())
     let value = NONE
     if p.kind() is .Let | .Var {
+        p.bound_with = p.text(p.at)
         p.advance()
         p.binds = true
-        value = p.pattern(parent)
+        value = p.pattern(parent, owner)
         p.binds = binds
+        p.bound_with = bound_with
         return value
     }
     if p.kind() == .Is {
@@ -438,7 +441,7 @@ fn SwiftParser.pattern_itself(mut p: SwiftParser, parent: u64) -> u64 {
         return NONE
     }
     if p.kind() == .OpenParen && p.ends_pattern(p.after_group(p.at)) {
-        p.pattern_group(parent)
+        p.pattern_group(parent, owner)
     } else {
         let k = p.at
         if p.kind_at(k) == .Dot && p.is_word(k + 1) {
@@ -464,11 +467,14 @@ fn SwiftParser.pattern_itself(mut p: SwiftParser, parent: u64) -> u64 {
             if p.at_compound_name() {
                 p.skip_group()
             } else {
-                p.pattern_group(parent)
+                p.pattern_group(parent, owner)
             }
         } else if k > p.at && p.ends_pattern(k) && (p.kind() == .Dot || p.says(p.at, "_") || (is_name && p.binds)) {
-            if is_name && p.binds && p.caught_name.is_empty() {
-                p.caught_name = p.text(p.at)
+            if is_name && p.binds {
+                if p.caught_name.is_empty() {
+                    p.caught_name = p.text(p.at)
+                }
+                p.bind("property", p.at, parent, owner)
             }
             p.at = k
         } else {
@@ -514,7 +520,7 @@ fn SwiftParser.catches_type(mut p: SwiftParser, t: TypeForm) {
 }
 
 /// Reads the `(a, b: c)` of a pattern.
-fn SwiftParser.pattern_group(mut p: SwiftParser, parent: u64) {
+fn SwiftParser.pattern_group(mut p: SwiftParser, parent: u64, owner: u64) {
     let is_header = p.is_header
     p.is_header = false
     p.advance()
@@ -523,7 +529,7 @@ fn SwiftParser.pattern_group(mut p: SwiftParser, parent: u64) {
         if p.is_word(p.at) && p.ahead(1) == .Colon {
             p.skip(2)
         }
-        let _ = p.pattern(parent)
+        let _ = p.pattern(parent, owner)
         p.separator(start, .CloseParen)
     }
     p.expect(.CloseParen)
@@ -548,7 +554,7 @@ fn SwiftParser.for_loop(mut p: SwiftParser, parent: u64) {
     if p.kind() == .Case {
         p.advance()
     }
-    let _ = p.pattern(parent)
+    let _ = p.pattern(parent, me)
     p.binds = false
     if p.kind() == .Colon {
         p.advance()

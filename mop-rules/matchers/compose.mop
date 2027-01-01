@@ -35,6 +35,8 @@ matcher compose.modifier-parameter(Fun, Modifier) {
 
   when kotlin {
     Fun has parameter Modifier
+    # `movableContentOf { modifier: Modifier -> }` gets one from whoever calls it
+    not Fun is lambda
     Modifier typed "androidx.compose.ui.Modifier"
   }
 }

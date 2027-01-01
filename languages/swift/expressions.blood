@@ -530,6 +530,7 @@ fn SwiftParser.closure(mut p: SwiftParser, parent: u64) {
         if p.kind() == .OpenBracket {
             p.captures(parent)
         }
+        p.closure_parameters(parent, me)
         while !(p.kind() is .In | .End) {
             if p.kind() is .OpenParen | .OpenBracket { p.skip_group() } else { p.advance() }
         }
@@ -543,6 +544,44 @@ fn SwiftParser.closure(mut p: SwiftParser, parent: u64) {
         p.file.entities[me].words.push("empty")
     }
     p.close(me)
+}
+
+/// Reads `a, b` or `(a: A, _ b: B)` as parts of `closure`.
+fn SwiftParser.closure_parameters(mut p: SwiftParser, parent: u64, closure: u64) {
+    if p.kind() != .OpenParen {
+        while p.kind() == .Name && !p.is_one_of(p.at, " async throws ") {
+            p.bind("parameter", p.at, parent, closure)
+            p.advance()
+            if p.kind() != .Comma {
+                break
+            }
+            p.advance()
+        }
+        return
+    }
+    let after = p.after_group(p.at)
+    p.advance()
+    while p.kind() != .CloseParen && !p.is_over() {
+        let start = p.at
+        let e = p.entity("parameter", parent)
+        e.inside = closure
+        while p.kind() == .At {
+            p.attribute(mut e.annotations)
+        }
+        let name = if p.is_word(p.at + 1) { p.at + 1 } else { p.at }
+        p.at = name
+        p.name(mut e)
+        e.name = p.bound_text(name)
+        e.node = name
+        if p.kind() == .Colon {
+            p.advance()
+            p.declared(mut e)
+        }
+        let me = p.open(move e)
+        p.close(me)
+        p.separator(start, .CloseParen)
+    }
+    p.at = after
 }
 
 /// Whether the closure that starts here says what it takes, as in `{ [weak self] a, b in }`.

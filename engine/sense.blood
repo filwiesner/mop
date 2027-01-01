@@ -35,7 +35,7 @@ priv fn one_kind(word: str) -> Marks {
 priv fn holders(kind: str) -> Marks {
     match kind {
         "argument" => kinds(" call ")
-        "parameter" => kinds(" function init class enum ")
+        "parameter" => kinds(" function init class enum lambda accessor ")
         "context" => kinds(" function property ")
         "accessor" => kinds(" property ")
         "enum-entry" => kinds(" enum ")
@@ -60,8 +60,8 @@ priv fn holders(kind: str) -> Marks {
         "supertype" => kinds("$TYPES extension ")
         "annotation" => kinds("$TYPES extension enum-entry accessor function init deinit constructor parameter property context catch type-parameter$FORMS")
         "lambda" => ANY_CODE
-        // `if let a = b`
-        "property" => kinds("$TYPES extension condition ")
+        // `if let a = b` and `for a in b`
+        "property" => kinds("$TYPES extension condition loop ")
         // Members. What's local to a function is code inside it.
         _ => kinds("$TYPES extension ")
     }

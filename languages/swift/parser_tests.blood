@@ -37,14 +37,48 @@ test "what if let declares is a variable" {
         assert f.entities[f.entities[e].inside].kind == "condition" && f.entities[e].words.contains("local") && f.entities[e].values.len() == 1
     }
     assert swift_code("func a() { while let b: C = d() { }; guard var e else { return } }") == "function a, loop while, property b (let), call d, guard, property e (var), return"
-    assert swift_code("func a() { if case .b(let c) = d { }; for case let e? in f { } }") == "function a, if, loop for"
+    assert swift_code("func a() { if case .b(let c) = d { }; for case let e? in f { } }") == "function a, if, property c (let), loop for, property e (let)"
+}
+
+/// Every name that closures, accessors, loops and patterns declare, with what it's in and its modifiers.
+priv fn bound_names(code: str) -> str {
+    let f = swift(code)
+    assert f.error_at is .None
+    let out: Vec<str> = []
+    for e in f.entities {
+        if e.kind is "parameter" | "property" && e.inside != NONE && f.entities[e.inside].kind is "lambda" | "accessor" | "loop" | "condition" {
+            assert f.src[e.at..].starts_with(e.name) || f.src[e.at..].starts_with("$$${e.name}")
+            out.push("${f.entities[e.inside].kind} ${e.name}${if e.modifiers.is_empty() { "" } else { " (${std.text.join(e.modifiers, " ")})" }}")
+        }
+    }
+    std.text.join(out, ", ")
+}
+
+test "closures and accessors have parameters" {
+    assert bound_names("let a = b { c, _ in c }") == "lambda c, lambda _"
+    assert bound_names("let a = b { [weak self, d] (c: inout [A: B], e f: C...) async throws -> D in c }") == "lambda c (inout), lambda f (...)"
+    assert bound_names("let a = b { @MainActor [c] d in d }; let e = { $$f in f }") == "lambda d, lambda f"
+    assert bound_names("let a = b { c { d in d } } e: { f in f }") == "lambda d, lambda f"
+    // These take nothing with a name.
+    assert bound_names("let a = b { $$0 }; let c = d { () in }; let e = f { [g] in g }; let h = i { j(k) }") == ""
+    assert bound_names("struct A { var b: C { get { d } set(e) { } }; var f = 1 { willSet(g) { } didSet(h) { } }; var i: J { get { 1 } set { } } }") == "accessor e, accessor g, accessor h"
+}
+
+test "loops and patterns declare variables" {
+    assert bound_names("func a() { for (b, _) in c { }; for var d in e { }; for (f, (g, h)) in i { }; for _ in j { } }") == "loop b, loop _, loop d (var), loop f, loop g, loop h, loop _"
+    assert bound_names("func a() { for case let .b(c, d: e) in f { }; for case .g(let h)? in i { } }") == "loop c (let), loop e (let), loop h (let)"
+    assert bound_names("func a() { switch b { case .c(let d, var e): f(); case let (g, h) where g > h: i(); case let j as K: l(); case .m, .n(_), o, 1...2: p() } }") == "condition d (let), condition e (var), condition g (let), condition h (let), condition j (let)"
+    assert bound_names("func a() { if case .b(let c) = d, case let e? = f { }; guard case let .g(h) = i else { return }; while case .j(let k) = l { } }") == "condition c (let), condition e (let), condition h (let), condition k (let)"
+    assert bound_names("func a() { do { } catch B.c(let d, let e) { } catch let f as G { } }") == "condition d (let), condition e (let), condition f (let)"
+    // What's compared isn't declared.
+    assert bound_names("func a() { if case b = c { }; if case .d(e) = f { }; switch g { case h, (i, _): j() } }") == ""
 }
 
 test "braces after a condition aren't a closure" {
     assert swift_code("func a() { if b { }; if c { $$0 } { }; if d({ }) { }; switch e { default: f() } }") == "function a, if, if, call c, if, call d, switch, call f"
     assert swift_code("func a() { guard let b = c.map { d } else { return } }") == "function a, guard, property b (let), call c.map, return"
     assert swift_code("func a() { if let b = switch c { case .d: e } { } }") == "function a, if, property b (let), switch"
-    assert swift_code("func a() { for b in c.d { } }") == "function a, loop for"
+    assert swift_code("func a() { for b in c.d { } }") == "function a, loop for, property b"
 }
 
 test "properties with and without accessors" {

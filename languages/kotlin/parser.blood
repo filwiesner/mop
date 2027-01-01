@@ -920,11 +920,7 @@ priv fn KotlinParser.property(mut p: KotlinParser, move e: Draft, parent: u64, i
             if e.doc != NONE {
                 p.file.comments[e.doc].is_doc = true
             }
-            p.skip_group()
-            if p.kind() == .Assign {
-                p.advance()
-                let _ = p.expression(parent)
-            }
+            p.destructuring(e, parent)
             return
         }
     }
@@ -989,7 +985,7 @@ priv fn KotlinParser.accessor(mut p: KotlinParser, property: u64) -> bool {
     p.file.describe_accessor(me, before.annotations, before.modifiers)
     p.advance()
     if has_code {
-        p.skip_group()
+        p.declare_all(p.names_in_group(p.entity("parameter", property)), me)
         if p.kind() == .Colon {
             p.advance()
             p.skip_type()
@@ -1297,15 +1293,15 @@ priv fn KotlinParser.drop(mut p: KotlinParser, e: u64) {
     }
 }
 
-/// Reads `{ .. }`, whether it's a block or a lambda with parameters.
-priv fn KotlinParser.block(mut p: KotlinParser, parent: u64) {
+/// Reads `{ .. }`, whether it's a block or a lambda with parameters. Those are parts of `lambda`, unless that's `NONE`.
+priv fn KotlinParser.block(mut p: KotlinParser, parent: u64, lambda: u64 = NONE) {
     let flat = p.flat
     let no_lambda = p.no_lambda
     p.flat = false
     p.no_lambda = false
     p.expect(.OpenBrace)
     let leaves = p.leaves
-    let is_lambda = p.lambda_parameters()
+    let is_lambda = p.lambda_parameters(parent, lambda)
     let is_empty = p.kind() == .CloseBrace
     p.statements(parent)
     p.was_empty = is_empty
@@ -1323,7 +1319,7 @@ priv fn KotlinParser.block(mut p: KotlinParser, parent: u64) {
 priv fn KotlinParser.lambda(mut p: KotlinParser, parent: u64) {
     let leaves = p.leaves
     let me = p.open(p.entity("lambda", parent))
-    p.block(parent)
+    p.block(parent, me)
     // It may never run.
     p.leaves = leaves
     if p.was_empty {
@@ -1332,8 +1328,78 @@ priv fn KotlinParser.lambda(mut p: KotlinParser, parent: u64) {
     p.close(me)
 }
 
-/// Skips `a, (b, c), d: D ->`, if that is what's here. True if it was.
-priv fn KotlinParser.lambda_parameters(mut p: KotlinParser) -> bool {
+/// Reads the names in `(a, b: B)`, `(val a, var b = c)` or `[a, b]`, each as another `like`. Never complains, because this
+/// is also tried on code that turns out to be something else.
+priv fn KotlinParser.names_in_group(mut p: KotlinParser, like: Draft) -> Vec<Draft> {
+    let out: Vec<Draft> = []
+    let end = p.tokens[p.at].close
+    if end == NONE {
+        p.skip_group()
+        return out
+    }
+    p.advance()
+    while p.at < end {
+        let e = like.clone()
+        while p.kind() == .At && p.at < end {
+            p.annotation(mut e.annotations)
+        }
+        if p.kind() is .Val | .Var {
+            e.modifiers.push(p.text(p.at))
+            p.advance()
+        }
+        if p.kind() == .Name {
+            p.bound_name(mut e)
+            out.push(move e)
+        }
+        while p.at < end && p.kind() != .Comma {
+            // The value in `(val a = name)` is the name of a property.
+            if p.kind() is .OpenParen | .OpenBracket | .OpenBrace { p.skip_group() } else { p.advance() }
+        }
+        if p.at < end {
+            p.advance()
+        }
+    }
+    p.at = end + 1
+    out
+}
+
+/// Reads `a` or `a: A` onto `e`.
+priv fn KotlinParser.bound_name(mut p: KotlinParser, mut e: Draft) {
+    e.name = p.text(p.at)
+    e.at = p.tokens[p.at].start
+    e.node = p.at
+    e.end = p.tokens[p.at].end
+    p.advance()
+    if p.kind() == .Colon {
+        p.advance()
+        e.set_type(p.type_form())
+        e.end = p.tokens[p.at - 1].end
+    }
+}
+
+/// Adds what a lambda, accessor or loop gives names to. `owner` is that, or `NONE`.
+priv fn KotlinParser.declare_all(mut p: KotlinParser, move all: Vec<Draft>, owner: u64) {
+    for e in move all {
+        if owner != NONE {
+            e.inside = owner
+        }
+        let me = p.open(move e)
+        p.file.leave(me)
+    }
+}
+
+/// Reads `(a, b) = pair`, each as another `like`. They come after the value, which doesn't know them yet.
+priv fn KotlinParser.destructuring(mut p: KotlinParser, like: Draft, parent: u64) {
+    let names = p.names_in_group(like)
+    if p.kind() == .Assign {
+        p.advance()
+        let _ = p.expression(parent)
+    }
+    p.declare_all(move names, NONE)
+}
+
+/// Reads `a, (b, c), d: D ->`, if that is what's here. True if it was.
+priv fn KotlinParser.lambda_parameters(mut p: KotlinParser, parent: u64, lambda: u64) -> bool {
     if p.kind() == .Arrow {
         p.advance()
         return true
@@ -1343,24 +1409,28 @@ priv fn KotlinParser.lambda_parameters(mut p: KotlinParser) -> bool {
     }
     let start = p.at
     let error = p.file.error_at
+    let names: Vec<Draft> = []
+    let like = p.entity("parameter", parent)
     loop {
-        if p.kind() == .Arrow {
-            // After a trailing comma.
-            p.advance()
-            return true
-        } else if p.kind() is .OpenParen | .OpenBracket && p.after_group(p.at) != NONE {
-            p.skip_group()
+        if p.kind() is .OpenParen | .OpenBracket && p.after_group(p.at) != NONE {
+            names.append_move(p.names_in_group(like))
+            if p.kind() == .Colon {
+                p.advance()
+                p.skip_type()
+            }
         } else if p.kind() == .Name {
-            p.advance()
-        } else {
+            let e = like.clone()
+            p.bound_name(mut e)
+            names.push(move e)
+        } else if p.kind() != .Arrow {
+            // That's after a trailing comma.
             break
         }
-        if p.kind() == .Colon {
-            p.advance()
-            p.skip_type()
-        }
         if p.kind() == .Arrow {
             p.advance()
+            if lambda != NONE {
+                p.declare_all(move names, lambda)
+            }
             return true
         }
         if p.kind() != .Comma {
@@ -1862,11 +1932,9 @@ priv fn KotlinParser.primary(mut p: KotlinParser, parent: u64) -> u64 {
 
 priv fn KotlinParser.other_primary(mut p: KotlinParser, parent: u64) {
     if p.at_destructuring() {
-        p.skip_group()
-        if p.kind() == .Assign {
-            p.advance()
-            let _ = p.expression(parent)
-        }
+        let e = p.entity("property", parent)
+        e.words.push(if parent == NONE { "top-level" } else { "local" })
+        p.destructuring(e, parent)
         return
     }
     match p.kind() {
@@ -2278,16 +2346,16 @@ priv fn KotlinParser.for_loop(mut p: KotlinParser, parent: u64) {
     p.flat = true
     p.no_lambda = false
     p.advance()
-    let ignored = p.entity("", parent)
-    p.modifiers(mut ignored)
+    let e = p.entity("property", parent)
+    p.modifiers(mut e)
+    e.words.push("local")
     if p.kind() is .OpenParen | .OpenBracket {
-        p.skip_group()
+        p.declare_all(p.names_in_group(e), me)
+    } else if p.kind() == .Name {
+        p.bound_name(mut e)
+        p.declare_all([e], me)
     } else {
-        p.expect(.Name)
-    }
-    if p.kind() == .Colon {
-        p.advance()
-        p.skip_type()
+        p.trouble()
     }
     p.expect(.In)
     let subject = p.open_flow("subject", "", parent, me)

@@ -187,6 +187,12 @@ public class Facts {
     else if (e instanceof KtClassOrObject c && (c.getNameIdentifier() != null || e instanceof KtObjectDeclaration o && o.isCompanion())) inside = type(c, parent);
     else if (e instanceof KtProperty p && p.getNameIdentifier() != null) inside = property(p, parent);
     else if (e instanceof KtParameter p && isEntity(p)) inside = parameter(p, parent);
+    else if (e instanceof KtParameter p && p.getNameIdentifier() != null && takenBy(p) != null) bound("parameter", p, p.getTypeReference(), p.getAnnotationEntries(), List.of(), takenBy(p));
+    else if (e instanceof KtParameter p && p.getNameIdentifier() != null && p.isLoopParameter()) bound("property", p, p.getTypeReference(), p.getAnnotationEntries(), List.of("local"), parent);
+    else if (e instanceof KtDestructuringDeclarationEntry x && x.getNameIdentifier() != null) {
+      var lambda = e.getParent().getParent() instanceof KtParameter p ? takenBy(p) : null;
+      bound(lambda == null ? "property" : "parameter", x, x.getTypeReference(), x.getAnnotationEntries(), lambda != null ? List.of() : List.of(parent == null ? "top-level" : "local"), lambda == null ? parent : lambda);
+    }
     else if ((e instanceof KtParameter || e instanceof KtContextReceiver) && e.getParent() instanceof KtContextReceiverList list && list.getParent().getParent() instanceof KtNamedFunction f && f.getNameIdentifier() != null) {
       var type = e instanceof KtParameter p ? p.getTypeReference() : ((KtContextReceiver) e).typeReference();
       var name = e instanceof KtParameter p ? p.getName() : "";
@@ -478,6 +484,24 @@ public class Facts {
     if (!(e instanceof KtConstantExpression c)) return List.of();
     var text = c.getText();
     return text.equals("null") ? List.of("null") : text.equals("true") || text.equals("false") ? List.of("boolean") : text.startsWith("'") ? List.of() : List.of("number");
+  }
+
+  /** The lambda or setter that takes a parameter. */
+  static String takenBy(KtParameter p) {
+    if (!(p.getParent() instanceof KtParameterList list)) return null;
+    if (list.getParent() instanceof KtFunctionLiteral f) return "lambda @" + at(f.getTextRange().getStartOffset());
+    return list.getParent() instanceof KtPropertyAccessor a ? "accessor " + (a.isGetter() ? "get" : "set") + "@" + at(a.getNamePlaceholder().getTextOffset()) : null;
+  }
+
+  /** A name from a lambda, a setter, a loop or something that's taken apart. */
+  static void bound(String kind, KtNamedDeclaration d, KtTypeReference type, List<KtAnnotationEntry> annotations, List<String> words, String parent) {
+    var all = new ArrayList<String>(words);
+    nullable(type, all);
+    var keyword = d instanceof KtDestructuringDeclarationEntry x ? (x.getOwnValOrVarKeyword() != null ? x.getOwnValOrVarKeyword() : ((KtDestructuringDeclaration) x.getParent()).getValOrVarKeyword()) : d instanceof KtParameter p ? p.getValOrVarKeyword() : null;
+    var pos = at(d.getNameIdentifier().getTextOffset());
+    line(pos, kind, d.getName(), detail("in", parent), branches(d), details("words", all),
+        details("modifiers", keyword == null ? List.of() : List.of(keyword.getText())), details("annotations", annotations(annotations)));
+    form("type", type, kind + " " + d.getName() + "@" + pos, d);
   }
 
   static boolean isEntity(KtParameter p) {

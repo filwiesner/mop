@@ -24,8 +24,11 @@ final class Facts: SyntaxVisitor {
   }
 
   func say(_ kind: String, _ name: String, _ at: some SyntaxProtocol, of n: some SyntaxProtocol, written: String = "") {
+    say(kind, name, at, in: ["lambda", "catch"].contains(kind) ? "" : owner(of: Syntax(n)), written: written)
+  }
+  func say(_ kind: String, _ name: String, _ at: some SyntaxProtocol, in owner: String, written: String = "") {
     let name = name.replacing("`", with: "").filter { !$0.isWhitespace }
-    out += "\(path)\t\(place(at))\t\(kind)\t\(name)\t\(["lambda", "catch"].contains(kind) ? "" : owner(of: Syntax(n)))\t\(written.split(whereSeparator: \.isWhitespace).joined(separator: " "))\n"
+    out += "\(path)\t\(place(at))\t\(kind)\t\(name)\t\(owner)\t\(written.split(whereSeparator: \.isWhitespace).joined(separator: " "))\n"
   }
 
   /// Where the declaration or call that some code is in starts.
@@ -79,6 +82,17 @@ final class Facts: SyntaxVisitor {
   func type(_ kind: String, _ t: TypeSyntax, of n: some SyntaxProtocol) {
     let bare = t.as(AttributedTypeSyntax.self)?.baseType ?? t
     say(kind, "", bare, of: n, written: bare.trimmedDescription)
+  }
+  func type(_ kind: String, _ t: TypeSyntax, in owner: String) {
+    let bare = t.as(AttributedTypeSyntax.self)?.baseType ?? t
+    say(kind, "", bare, in: owner, written: bare.trimmedDescription)
+  }
+  /// A parameter of a closure or accessor. `$a` is about `a`.
+  func taken(_ name: TokenSyntax, by n: some SyntaxProtocol) {
+    say("parameter", bound(name), name, in: place(n))
+  }
+  func bound(_ name: TokenSyntax) -> String {
+    name.text.count > 1 && name.text.hasPrefix("$") ? String(name.text.dropFirst()) : name.text
   }
   /// Everything that's extended, where `A & B` is two. The attributes in front of a type go for all of it.
   func supertypes(_ n: some DeclGroupSyntax) {
@@ -143,6 +157,7 @@ final class Facts: SyntaxVisitor {
       case .accessors(let all):
         for a in all {
           say("accessor", a.accessorSpecifier.text, a.accessorSpecifier, of: a)
+          if let p = a.parameters { taken(p.name, by: a.accessorSpecifier) }
           attributes(a.attributes, a.accessorSpecifier, of: a)
         }
       @unknown default: break
@@ -240,6 +255,16 @@ final class Facts: SyntaxVisitor {
   override func visit(_ n: MacroExpansionDeclSyntax) -> SyntaxVisitorContinueKind { declared("macro", n.macroName, n) }
   override func visit(_ n: ClosureExprSyntax) -> SyntaxVisitorContinueKind {
     say("lambda", "", n, of: n)
+    switch n.signature?.parameterClause {
+    case .simpleInput(let all): for p in all { taken(p.name, by: n) }
+    case .parameterClause(let c):
+      for p in c.parameters {
+        let name = p.secondName ?? p.firstName
+        taken(name, by: n)
+        if let t = p.type { type("type", t, in: place(name)) }
+      }
+    default: break
+    }
     return .visitChildren
   }
 
@@ -294,30 +319,35 @@ final class Facts: SyntaxVisitor {
   override func visit(_ n: ForStmtSyntax) -> SyntaxVisitorContinueKind {
     if let t = n.tryKeyword { say("try", "", t, of: n) }
     if let t = n.awaitKeyword { say("await", "", t, of: n) }
-    mark(n.pattern)
+    mark(n.pattern, binds: n.caseKeyword == nil)
     return statement("loop", n)
   }
 
   // Patterns
 
-  func mark(_ p: PatternSyntax) {
-    if let e = p.as(ExpressionPatternSyntax.self) { mark(e.expression) }
-    if let v = p.as(ValueBindingPatternSyntax.self) { mark(v.pattern) }
-    if let t = p.as(TuplePatternSyntax.self) { t.elements.forEach { mark($0.pattern) } }
+  /// With `binds`, names in it are new, as in `let (a, b)`.
+  func mark(_ p: PatternSyntax, binds: Bool = false) {
+    if let e = p.as(ExpressionPatternSyntax.self) { mark(e.expression, binds: binds) }
+    if let v = p.as(ValueBindingPatternSyntax.self) { mark(v.pattern, binds: true) }
+    if let t = p.as(TuplePatternSyntax.self) { t.elements.forEach { mark($0.pattern, binds: binds) } }
+    if binds, let i = p.as(IdentifierPatternSyntax.self) { say("property", bound(i.identifier), i, of: i) }
+    if binds, p.is(WildcardPatternSyntax.self) { say("property", "_", p, of: p) }
   }
-  func mark(_ e: ExprSyntax) {
+  func mark(_ e: ExprSyntax, binds: Bool = false) {
     if let c = e.as(FunctionCallExprSyntax.self), c.trailingClosure == nil, c.calledExpression.is(MemberAccessExprSyntax.self) {
       patterns.insert(c.id)
-      c.arguments.forEach { mark($0.expression) }
+      c.arguments.forEach { mark($0.expression, binds: binds) }
     } else if let t = e.as(TupleExprSyntax.self) {
-      t.elements.forEach { mark($0.expression) }
+      t.elements.forEach { mark($0.expression, binds: binds) }
     } else if let o = e.as(OptionalChainingExprSyntax.self) {
-      mark(o.expression)
+      mark(o.expression, binds: binds)
     } else if let a = e.as(AsExprSyntax.self) {
       patterns.insert(a.id)
-      mark(a.expression)
+      mark(a.expression, binds: binds)
     } else if let p = e.as(PatternExprSyntax.self) {
-      mark(p.pattern)
+      mark(p.pattern, binds: binds)
+    } else if binds, e.is(DiscardAssignmentExprSyntax.self) {
+      say("property", "_", e, of: e)
     } else if e.is(MemberAccessExprSyntax.self) || e.is(DeclReferenceExprSyntax.self) {
       patterns.insert(e.id)
     }
