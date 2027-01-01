@@ -17,6 +17,11 @@ priv fn kinds(words: str) -> Marks {
 /// Types, wherever they're written.
 const FORMS: str = " type type-argument supertype receiver input result "
 
+/// What `uses` can't always ask about.
+const NOT_USED: Marks = kinds(" package import local-name ")
+/// What's named with everything before it, as in `a.b.Name`.
+const FULL_NAMES: Marks = kinds(" package import ")
+
 /// What can be a single value.
 const VALUES: str = " argument default branch condition subject value operand "
 
@@ -55,6 +60,7 @@ priv fn holders(kind: str) -> Marks {
         "type" => kinds(" parameter property context catch operation type-parameter ")
         "type-argument" => kinds(" call extension$FORMS")
         "type-parameter" => kinds("$TYPES function init constructor property ")
+        "local-name" => kinds(" import ")
         "receiver" => kinds(" function property call reference$FORMS")
         "default" => kinds(" parameter property ")
         "supertype" => kinds("$TYPES extension ")
@@ -105,6 +111,10 @@ priv struct Sense {
 }
 
 priv fn kind_names(set: Marks) -> str {
+    let left = ANY_KIND.without(set)
+    if left != NO_MARKS && left.without(NOT_USED) == NO_MARKS {
+        return "anything except ${kind_names(left)}"
+    }
     let out: Vec<str> = []
     for k in std.text.split_whitespace(KINDS) {
         if k != "type-declaration" && set.has(term(k)) {
@@ -135,10 +145,10 @@ priv fn sides(a: Atom) -> (Marks, Marks) {
                 (word_kinds(a.text), all)
             }
         }
-        .HasModifier => (kinds("$TYPES comment doc extension accessor function init deinit constructor parameter property type-parameter$FORMS"), all)
+        .HasModifier => (kinds("$TYPES comment doc extension accessor function init deinit constructor parameter property type-parameter local-name$FORMS"), all)
         .Has => if a.hole != NONE { (ANY_KIND, all) } else { (holders(a.text), if a.text == "property" { kinds(" property parameter ") } else { one_kind(a.text) }) }
         .Encloses => if a.hole != NONE { (all, all) } else { (kinds("$TYPES extension enum-entry function init deinit constructor parameter property call macro "), if a.text == "property" { kinds(" property parameter ") } else { one_kind(a.text) }) }
-        .Written => (kinds(" comment doc tag reference operation ternary operand branch condition subject body finally target value try await return throw assignment call argument default receiver type type-argument type-parameter input result annotation supertype import "), all)
+        .Written => (kinds(" comment doc tag reference operation ternary operand branch condition subject body finally target value try await return throw assignment call argument default receiver type type-argument type-parameter input result annotation supertype package import local-name "), all)
         .Contains => if a.hole != NONE { (all, all) } else { (all, if a.text == "property" { kinds(" property parameter ") } else { one_kind(a.text) }) }
         .ContainsDirectly => if a.hole != NONE { (all, all) } else { (all, if a.text == "property" { kinds(" property parameter ") } else { one_kind(a.text) }) }
         // Only the name of an annotation is known, not where it is.
@@ -151,6 +161,9 @@ priv fn sides(a: Atom) -> (Marks, Marks) {
         .UsedOutside => (kinds("$TYPES function "), all)
         .Modifies => (kinds(" call "), kinds(" call "))
         .EvaluatesTo => (kinds(" function property return throw assignment argument condition subject value operand branch receiver "), kinds(" call operation reference "))
+        // Which imports are used is only known for the whole file.
+        .Uses => (all, all.without(kinds(if a.subject == NONE { " package local-name " } else { " package import local-name " })))
+        .FilePath => (all, kinds(" package "))
         .Invokes => (kinds(" call "), kinds(" parameter property function "))
         .CallsDeclared => (kinds(" call "), kinds(" parameter property function "))
         _ => (all, all)
@@ -215,7 +228,12 @@ priv fn Sense.go(mut s: Sense, p: Program, d: u64, conditions: Vec<Condition>, m
     }
 }
 
-/// Finds `Type named "function"`, which was meant to be `Type is function-type`. Only what has to be a type counts, because
+/// Whether something is known to be one of these.
+priv fn is_only(could: Marks, of: Marks) -> bool {
+    could != NO_MARKS && could.without(of) == NO_MARKS
+}
+
+/// Finds `Type named Import`, which compares a name with a whole path, and `Type named "function"`, which was meant to be `Type is function-type`. Only what has to be a type counts, because
 /// a function can be called that.
 priv fn Sense.check_names(mut s: Sense, p: Program, d: u64, conditions: Vec<Condition>, around: Vec<Marks>) {
     let could = around.clone()
@@ -226,6 +244,17 @@ priv fn Sense.check_names(mut s: Sense, p: Program, d: u64, conditions: Vec<Cond
     for c in conditions {
         match c {
             .Test(a) => {
+                if a.verb == .Named && a.object != NONE && s.problem is .None {
+                    let one = p.definitions[d]
+                    let other = if a.subject == NONE { NO_MARKS } else { could[a.subject] }
+                    // Everything else has a name without dots, so this would always be false.
+                    if is_only(could[a.object], FULL_NAMES) != is_only(other, FULL_NAMES) && (a.subject == NONE || could[a.object].both(FULL_NAMES) == NO_MARKS || other.both(FULL_NAMES) == NO_MARKS) {
+                        let full = if is_only(other, FULL_NAMES) { a.subject } else { a.object }
+                        if is_only(could[full], kinds(" import ")) {
+                            s.problem = .Some(BadDefinition { name: one.name.clone(), problem: Problem { line: a.line, why: "`${one.variables[full]}` is an import, whose name is all of `a.b.Name`. To compare what the file calls it, add `${one.variables[full]} has local-name Name` and use `Name` here" } })
+                        }
+                    }
+                }
                 if a.verb == .Named && a.subject != NONE && a.object == NONE && a.hole == NONE && !a.is_regex && could[a.subject] != NO_MARKS && could[a.subject].without(ONLY_TYPES) == NO_MARKS {
                     let one = p.definitions[d]
                     let (name, line, why) = if a.given is .Some(kept) {

@@ -209,7 +209,11 @@ priv fn KotlinParser.header(mut p: KotlinParser) {
     }
     if p.kind() == .Package {
         p.advance()
-        p.file.package = p.dotted_name()
+        let e = p.entity("package", NONE)
+        e.name = p.dotted_name()
+        p.file.package = e.name.clone()
+        let me = p.open(move e)
+        p.close(me)
     }
     loop {
         while p.kind() == .Semicolon {
@@ -222,6 +226,8 @@ priv fn KotlinParser.header(mut p: KotlinParser) {
         let e = p.entity("import", NONE)
         let path = p.dotted_name()
         let name = last_segment(path)
+        let name_at = p.at - 1
+        let is_renamed = false
         e.name = path.clone()
         if p.kind() == .Dot && p.ahead(1) == .Star {
             p.skip(2)
@@ -229,11 +235,20 @@ priv fn KotlinParser.header(mut p: KotlinParser) {
             e.name.push(".*")
         } else if p.kind() == .As {
             p.advance()
+            name_at = p.at
+            is_renamed = true
             name = p.text(p.at)
             p.expect(.Name)
         }
-        p.file.imports.push(Import { path, name })
         let me = p.open(move e)
+        if !name.is_empty() {
+            let bound = p.file.part(me, me, "local-name", name)
+            p.file.entities[bound].at = p.tokens[name_at].start
+            if is_renamed {
+                p.file.entities[bound].modifiers = ["as"]
+            }
+        }
+        p.file.imports.push(Import { path, name })
         p.close(me)
     }
 }

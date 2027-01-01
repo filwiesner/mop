@@ -1,0 +1,103 @@
+namespace mop
+
+/// The code that a rule with these conditions reports in a Kotlin file, joined with spaces.
+priv fn found_in(path: str, body: str, code: str) -> str fails { Problem, BadDefinition, Stop } {
+    let p = Program.link(parse_definitions("rule x {\nfiled 2027-01-01\nreason \"r\"\nwhen { $body }\ninfo at Found \"m\"\nkotlin { bad \"x\" }\n}")?)?
+    p.check_sense()?
+    let f = read_code(.Kotlin, path, code.clone(), false)
+    std.text.join([f.entities[one.entity].name.clone() for one in p.run(0, f)], " ")
+}
+
+/// The imports that a file with this code doesn't use.
+priv fn unused(imports: str, code: str) -> str fails { Problem, BadDefinition, Stop } {
+    let lines = [if i == "@" { "@file:OptIn(Beta::class)" } else { "import ${i.replace("=", " as ")}" } for i in std.text.split_whitespace(imports)]
+    found_in("a.kt", "Found is import\nnot file uses Found", "${std.text.join(lines, "\n")}\n$code")?
+}
+
+priv fn why_refused(body: str) -> str {
+    try {
+        let _ = found_in("a.kt", body, "")?
+        ""
+    } catch {
+        BadDefinition { problem, .. } => problem.why.clone()
+        Problem { why, .. } => why.clone()
+        Stop { why } => why.clone()
+    }
+}
+
+test "the package of a file has a name and a place" {
+    let code = "package app.shop.cart\nimport app.data.Db\nclass cart"
+    assert found_in("a.kt", "Found is package", code)? == "app.shop.cart"
+    assert found_in("a.kt", "Found is package\nFound named \"app.shop.cart\"", code)? == "app.shop.cart"
+    assert found_in("a.kt", "Found is package\nFound named \"cart\"", code)? == ""
+    assert found_in("a.kt", "Found is import\nFound named /^app\\.data\\./\nHome is package\nHome named /\\.shop(\\.|$)/", code)? == "app.data.Db"
+    assert found_in("a.kt", "Found is import\nFound named /^app\\.data\\./\nHome is package\nHome named /\\.sho(\\.|$)/", code)? == ""
+    assert found_in("a.kt", "Found is class\nnot Home is package", "class A")? == "A"
+    assert found_in("a.kt", "Found is package", "// package a\nclass A")? == ""
+}
+
+test "the numbers in ignores don't count the package" {
+    let f = read_code(.Kotlin, "a.kt", "package shop\nclass shop", false)
+    let (at, _) = f.places(term("class"))
+    assert f.anchor(f.at_place(at)) == "shop"
+}
+
+test "a file is in the folders of its package" {
+    assert fits_folders("app/src/main/kotlin/app/shop/A.kt", "app.shop")
+    assert fits_folders("src/commonMain/kotlin/shop/A.kt", "app.shop")
+    assert fits_folders("src/main/java/A.kt", "app.shop")
+    assert !fits_folders("src/main/kotlin/app/cart/A.kt", "app.shop")
+    assert !fits_folders("src/main/kotlin/old/app/shop/A.kt", "app.shop")
+    assert fits_folders("src/main/kotlin/app/kotlin/A.kt", "app.kotlin")
+    // Without a source folder, nothing says where packages start.
+    assert fits_folders("lib/app/shop/A.kt", "app.shop") && !fits_folders("shop/A.kt", "app.shop") && !fits_folders("A.kt", "app")
+    assert fits_folders("src/main/kotlin/app/in/A.kt", "app.`in`")
+    assert found_in("src/main/kotlin/b/A.kt", "Found is package\nnot file path Found", "package a")? == "a"
+    assert found_in("src/main/kotlin/a/A.kt", "Found is package\nnot file path Found", "package a")? == ""
+    assert why_refused("Found is class\nfile path Found").contains("would have to be a package")
+}
+
+test "imports have a full name and a local one" {
+    let code = "import a.Shape\nimport a.Circle as Round\nimport b.*\nimport c.`is`\nclass Round\nclass Circle"
+    assert found_in("a.kt", "Ref is import\nRef has local-name Found", code)? == "Shape Round is"
+    assert found_in("a.kt", "Found is import\nFound named \"a.Circle\"", code)? == "a.Circle"
+    assert found_in("a.kt", "Found is import\nFound has local-name Name\nName is \"as\"", code)? == "a.Circle"
+    assert found_in("a.kt", "Found is class\nRef is import\nRef has local-name Name\nFound named Name", code)? == "Round"
+    assert why_refused("Found is reference\nnot {\nRef is import\nFound named Ref\n}").contains("has local-name Name")
+    assert why_refused("Found is import\nfile named Found").contains("has local-name Name")
+    assert why_refused("Found is import\nOther is import\nFound before Other\nFound named Other") == ""
+    assert why_refused("Found is class\nFound has local-name Name") != ""
+    assert why_refused("Found is class\nFound contains package Home").contains("isn't in anything")
+}
+
+test "imports are used by code, types and annotations" {
+    assert unused("a.B a.C", "val x: B = y()")? == "a.C"
+    assert unused("a.B=D a.C=E", "val x = B(); val y = D()")? == "a.C"
+    assert unused("a.b a.C a.D a.E a.F a.G", "@C(D::class) typealias X = Map<E, F.In>\nfun G.go() = 1.b()")? == ""
+    assert unused("a.b a.c a.D", "val x = \"$$b $${c} D\"")? == "a.D"
+    assert unused("a.b", "val x = y::class\nb()")? == ""
+    assert unused("a.B", "val x = Y::class to B")? == ""
+    assert unused("a.B", "fun <T> x(y: Any) where T : B = 1")? == ""
+    assert found_in("a.kt", "Found is import\nnot file uses Found", "@file:OptIn(Beta::class)\npackage Gone\nimport a.Beta\nimport a.Gone")? == "a.Gone"
+    assert unused("a.`is`", "val x = `is`()")? == ""
+    // Comments and texts aren't code, and neither are other imports.
+    assert unused("a.B c.B.D", "// B\n/* [B] */\nval x = \"B\"; val y = D")? == "a.B"
+}
+
+test "new names and labels don't use an import" {
+    assert unused("a.b a.C a.d a.e a.f", "fun b(d: Int) { g(e = 1, f = 2) }\nclass C")? == "a.b a.C a.d a.e a.f"
+    assert unused("a.b", "fun x() { b = 1 }")? == ""
+}
+
+test "what mop can't tell counts as a use of an import" {
+    assert unused("a.* a.getValue a.component12 a.plus a.iterator a.components", "")? == "a.components"
+    // An alias decides whether Kotlin finds it for an operator.
+    assert unused("a.plus=add a.add=plus", "")? == "a.plus"
+    assert unused("a.B", "val x = (")? == ""
+    assert why_refused("Found is import\nFun is function\nnot Fun uses Found").contains("anything except")
+}
+
+test "KDoc uses imports" {
+    assert unused("a.B a.C a.D a.E a.F", "/**\n * See [B.go] and [this][C].\n * @throws D when\n * @see E\n * F\n */\nclass X")? == "a.F"
+    assert unused("a.B", "class X {\n  /** [B] */\n}")? == ""
+}

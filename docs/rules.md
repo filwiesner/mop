@@ -72,6 +72,7 @@ rule compose.element-takes-modifier {
 | `accessor` | a property, such as [`get` or `didSet`](#accessors) |
 | `annotation`, `supertype` | a declaration. Types have annotations too |
 | `doc` | a declaration |
+| `local-name` | [a Kotlin import](#packages-and-imports) |
 
 These verbs say how things are related:
 
@@ -332,6 +333,57 @@ fun load() = listOf("a", "b")       // returns "List"
   it has, say which types are wrong instead of which are right.
 - `has type` and `has result` only find types that are written down, and `inferred` only the others.
 - `mop facts FILE` shows the types it worked out, as in `inferred=List`.
+
+## Packages and imports
+
+In Kotlin, the `package` at the top of a file can be found and reported like anything else. Its name is all of it, and so is
+the name of an `import`: `"com.shop.data.Database"`, or `"com.shop.data.*"`. So what one package may use from another can be
+a rule:
+
+```
+Ref is import
+Ref named /^com\.shop\.data\./
+Home is package
+Home named /\.domain(\.|$)/
+```
+
+- This checks how packages are named: `Home is package` and `not Home named /^[a-z][a-z0-9]*(\.[a-z][a-z0-9]*)*$/`.
+- `file path Home` is true when the file is in the folders of its package. Below `src/main/kotlin`, or `java` or another
+  source set, the first parts of the package can be left out, as Kotlin's conventions allow. Anywhere else, all of them
+  have to be there.
+- A file without a `package` line has none: `Type is class` and `not Home is package` finds the classes in those.
+- Code can also write out a whole name without importing it. Rules about imports don't see that.
+
+What the file calls something it imports is the import's `local-name`. That's `Shape` for `import a.Shape`, and `Form` for
+`import a.Shape as Form`, which also has the keyword `"as"`. `import a.*` has none. This finds classes with the name of
+something else that the file imports:
+
+```
+Type is class
+Ref is import
+Ref has local-name Name
+Type named Name
+```
+
+### Unused imports
+
+`file uses Ref` asks whether a Kotlin file uses an import, so this finds those that nothing uses:
+
+```
+Ref is import
+not file uses Ref
+```
+
+It compares names, so it can miss an unused import, such as when something else in the file has the same name. These all count
+as a use:
+
+- the local name anywhere in code, including types, annotations, what's given to those, and `"$name"`. What's declared, a
+  parameter and the label of an argument don't count.
+- a link in KDoc, such as `[Shape]` or `@see Shape`.
+- what mop can't tell: `import a.*`, names that Kotlin uses without writing them, such as `getValue`, `plus`, `iterator` and
+  `component1`, and everything in Swift or in a file with a bracket that's never closed.
+
+Only the whole file can be asked about: `Fun uses Ref` is refused for an import.
 
 ## Comments
 

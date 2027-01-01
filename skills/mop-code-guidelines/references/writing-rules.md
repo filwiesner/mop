@@ -95,6 +95,9 @@ rule shop.no-run-blocking {
 | how many lines it's on | `Block lines 1`, `Fun lines at-least 60` |
 | how long its line is, without indentation | `Block line-length at-least 90` |
 | which file | `file path /\/domain\//`, `file imports "java.util"` |
+| its Kotlin package | `Home is package`, `Home named /\.domain(\.\|$)/` |
+| an import, by its full name | `Ref is import`, `Ref named /^com\.shop\.data\./` |
+| what the file calls it, and that nothing uses it (Kotlin) | `Ref has local-name Name`, `not file uses Ref` |
 
 Kinds are words such as `function`, `parameter`, `property`, `class`, `call`, `argument`, `lambda`, `if`, `when`, `loop`,
 `try`, `return`, `assignment`, `operation`, `comment` and `doc`. `mop verbs` has all of them.
