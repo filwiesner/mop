@@ -246,8 +246,7 @@ not {
 `val state = Foo()`. `val names = repository.load()` has none, and `not Names typed "List"` is true for it. So say which
 types are wrong, not which are right. `mop facts FILE | grep inferred` shows what it worked out.
 
-**Only types that aren't written.** Keep the kind, to exclude callbacks, and combine conditions. A property whose
-type is a nullable `String` that isn't written, such as `val name = value as? String`:
+**Inferred types.** Combine type comparisons with the absence of a written type:
 
 ```
 Prop is property
@@ -256,29 +255,9 @@ Prop typed nullable
 not Prop has type Type
 ```
 
-For functions, use `returns` and `not Fun has result Result`. Up to 0.2.3 there was `inferred` for this. A Kotlin
-block body without a type, `fun save() { }`, already has a `result` named `"Unit"`, so these are different:
-
-```
-# Inferred Unit: `fun save() = store()`, when `store` is clearly `Unit`
-Fun is function
-Fun returns "Unit"
-not Fun has result Result
-```
-
-```
-# Implicit Unit: `fun save() { }`, but not `fun save(): Unit { }`
-Fun is function
-Fun has result Result
-Result named "Unit"
-not Result written /./
-```
-
-The second also finds an interface's `fun save()`.
-
-**Don't find `Unit` results with `returns-value`.** It means a `result` is there and isn't named `Unit` or `Void`, so
-`not Fun returns-value` is also true for `fun load() = repository.load()`, whatever that gives. And with
-`typealias Done = Unit`, `fun save(): Done` counts as `returns-value`. Use `Fun returns "Unit"`.
+For functions, use `Fun is function`, `Fun returns "Flow"` and `not Fun has result Result`. Keep the kind to exclude
+callbacks. An implicit `Unit` or `Void` counts as a `result`. To find inferred `Unit`, use `Fun returns "Unit"` with
+`not Fun has result Result`. Don't use `returns-value`: it excludes `Unit` and `Void`.
 
 **`has` or `contains`.** Parts and members use `has`. Code inside a body uses `contains`.
 

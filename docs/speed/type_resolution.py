@@ -2,6 +2,7 @@
 
 import argparse
 from pathlib import Path
+import re
 from statistics import median
 import subprocess
 from tempfile import TemporaryDirectory
@@ -36,6 +37,42 @@ def fixture(count, case):
         else:
             yield f"struct Box{i}<T> {{ typealias {name} = T }}\n"
         yield f'let x{i}: Box{i}<String>.{name} = ""\n'
+
+
+def inherited_fixture(count, inherits):
+    yield "typealias Label = String\nclass Base {\n"
+    for i in range(count):
+        yield f"    typealias V{i} = Int\n"
+    yield "}\n"
+    base = ": Base" if inherits else ""
+    for i in range(count):
+        yield f"class Child{i}{base} {{ typealias Made = Label }}\n"
+    yield 'let a: Child0.Made = ""\n'
+
+
+def compare_inherited(folder, binaries, runs):
+    """Time and peak RSS of each process, from macOS's /usr/bin/time."""
+    columns = (f"{b} {unit}" for unit in ("ms", "MiB") for b in binaries)
+    print("case,classes," + ",".join(columns))
+    for case, inherits in (("inherited", True), ("control", False)):
+        for n in [200, 400, 800]:
+            (folder / "Uses.swift").write_text("".join(inherited_fixture(n, inherits)))
+            samples = {b: [] for b in binaries}
+            for i in range(runs + 1):
+                offset = i % len(binaries)
+                for binary in binaries[offset:] + binaries[:offset]:
+                    command = ["/usr/bin/time", "-l", binary, "find", ".", "Prop is property", 'Prop typed "String"']
+                    start = perf_counter()
+                    done = subprocess.run(command, cwd=folder, capture_output=True, check=True)
+                    elapsed = perf_counter() - start
+                    expected = f'Uses.swift:{2 * n + 4}:5: let a: Child0.Made = ""\n'
+                    if done.stdout != expected.encode() or b"1 found in 1 files\n" not in done.stderr:
+                        raise RuntimeError(f"{binary} failed {case} at {n}: {done.stdout[-200:]!r}")
+                    peak = int(re.search(rb"(\d+) +maximum resident set size", done.stderr)[1])
+                    if i:
+                        samples[binary].append((elapsed * 1000, peak / 2**20))
+            values = (round(median(s[k] for s in samples[b]), 2) for k in (0, 1) for b in binaries)
+            print(case, n, *values, sep=",", flush=True)
 
 
 def compare(folder, binaries, runs):
@@ -75,6 +112,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binaries", type=Path, nargs="+")
     parser.add_argument("--runs", type=int, default=5)
+    parser.add_argument("--inherited", action="store_true", help="measure inherited aliases instead (macOS)")
     args = parser.parse_args()
     with TemporaryDirectory() as temp:
-        compare(Path(temp), [p.resolve() for p in args.binaries], args.runs)
+        (compare_inherited if args.inherited else compare)(Path(temp), [p.resolve() for p in args.binaries], args.runs)

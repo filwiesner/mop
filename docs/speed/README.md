@@ -12,6 +12,10 @@ on every struct. It also times struct properties that use an alias by its unqual
 name in every struct and once with a unique name in each. Each row is a single generated Swift file with one use per
 alias.
 
+Add `--inherited` on macOS to run a separate regression check instead, which reports median wall time and peak memory
+(resident set size) per `mop find` process. A base class declares 200, 400 or 800 aliases and as many classes extend
+it, each with its own alias. The control leaves out `: Base`. Each run has to find exactly one property.
+
 ## Kotlin
 
 `Checks.kt` is used by both ktlint and detekt. Compile each with its own version of Kotlin, 2.5.0 for ktlint 2.0.0 and
