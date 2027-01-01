@@ -34,6 +34,7 @@ test "Kotlin that rules leave alone" {
         let p = compile("mop-rules", [])?
         let cases: Vec<(str, str)> = [
             ("kotlin.strict.no-empty-catch", "fun a() { try { save() } catch (alreadySaved: IOException) { } }")
+            ("compose.modifier-has-default", "val a: @Composable (Modifier) -> Unit = movableContentOf { modifier: Modifier -> B(modifier) }")
             ("kotlin.readable.nested-lambdas", "val a = b { c { d() } }")
             ("kotlin.readable.long-lambda-line", """
             val names = subscribersOfThisNewsletter

@@ -220,7 +220,7 @@ priv fn SourceFile.result_of(f: SourceFile, name: str, c: u64, hops: u64) -> (bo
 /// Whether code at `c` is in what `d` is declared in.
 pub fn SourceFile.is_visible(f: SourceFile, d: u64, c: u64) -> bool {
     let around = f.entities[d].parent()
-    around == NONE || (around < c && c < f.entities[around].next())
+    f.is_in_reach(d, c) && (around == NONE || (around < c && c < f.entities[around].next()))
 }
 
 /// Whether function `d` can be called with as many arguments as call `c` has.

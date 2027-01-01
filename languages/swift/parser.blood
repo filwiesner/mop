@@ -15,6 +15,8 @@ pub struct SwiftParser {
     no_assignment: bool = false
     /// Names in the pattern being read are declared, as in `let (a, b)`.
     binds: bool = false
+    /// The `let` or `var` they're declared with. A `for` has none.
+    bound_with: str = ""
     /// Nothing uses what the statements being read give, as in a function that returns nothing.
     drops: bool = false
     /// The function a `return` leaves, or `NONE` when it isn't an entity.
@@ -1173,6 +1175,25 @@ fn SwiftParser.properties(mut p: SwiftParser, move shared: Draft) {
     }
 }
 
+/// Adds what the name at token `i` stands for in `owner`: a closure, accessor, loop or condition.
+fn SwiftParser.bind(mut p: SwiftParser, kind: str, i: u64, parent: u64, owner: u64) {
+    let e = Draft { kind: kind.clone(), name: p.bound_text(i), at: p.tokens[i].start, node: i, parent, inside: owner, end: p.tokens[i].end }
+    if kind == "property" {
+        e.words.push("local")
+        if !p.bound_with.is_empty() {
+            e.modifiers.push(p.bound_with.clone())
+        }
+    }
+    let me = p.open(move e)
+    p.file.leave(me)
+}
+
+/// What code calls the name at token `i`. In `{ $user in }` that's `user`, and `$user` is about it.
+fn SwiftParser.bound_text(p: SwiftParser, i: u64) -> str {
+    let name = p.text(i)
+    if name.len() > 1 && name.starts_with("$") { name[1..].clone() } else { name }
+}
+
 /// Reads the name after `let`, or all of `(a, b)`.
 fn SwiftParser.bound_name(mut p: SwiftParser, mut e: Draft) {
     if p.kind() == .OpenParen {
@@ -1261,7 +1282,10 @@ fn SwiftParser.accessors(mut p: SwiftParser, parent: u64) {
         }
         let me = if is_seen { p.open_flow("accessor", p.text(word), parent, parent) } else { NONE }
         p.advance()
+        // `set(size)`, `willSet(next)` or `didSet(old)`
+        let taken = NONE
         if p.kind() == .OpenParen {
+            taken = p.at + 1
             p.skip_group()
         }
         p.effects(mut modifiers)
@@ -1271,6 +1295,9 @@ fn SwiftParser.accessors(mut p: SwiftParser, parent: u64) {
         }
         if is_seen {
             p.file.describe_accessor(me, annotations, modifiers)
+            if taken != NONE && p.is_word(taken) {
+                p.bind("parameter", taken, parent, me)
+            }
         }
         if p.kind() == .OpenBrace {
             if is_seen {

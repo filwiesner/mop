@@ -188,10 +188,100 @@ test "a name declared again closer by is something else" {
         ("if (x) { val a = 1 }; b(a)", true)
         ("b { val a = 1; c(a) }", false)
         ("b(a); val a = 1", true)
+        ("for (a in b) { c(a) }", false)
+        ("for (a in a) { }", true)
+        ("for (a in b) { }; c(a)", true)
+        ("for ((a, _) in b) { c(a) }", false)
+        ("val (a, b) = c; d(a)", false)
+        ("val (a, b) = a", true)
+        ("b { a -> }; c(a)", true)
+        ("b { a: Int -> c { d(a) } }", false)
     ]
     for (code, is_used) in cases {
         let f = rules_see(kotlin("fun f(a: Int) { $code }"))
         assert f.uses(0, f.entities.len(), 1) == is_used
+    }
+}
+
+test "a name declared again closer by is something else in Swift" {
+    for (code, is_used) in [
+        ("b { a in c(a) }", false), ("b { [a] in c(a) }", true), ("b { [c = a] a in d(a) }", true), ("b { a in }; c(a)", true),
+        ("b { (a: Int) in c { a } }", false), ("for a in b { c(a) }", false), ("for a in a { }", true), ("for (b, a) in c where a > b { }", false),
+        ("for case .b(let a) in c { d(a) }; e(a)", true), ("if case .b(let a) = a { }", true), ("if case .b(let a) = c { d(a) }", false),
+        ("if case .b(let a) = c, a > 1 { }", false), ("if case .b(let a) = c { } else { d(a) }", true), ("guard case .b(let a) = c else { return }; d(a)", false),
+        ("switch b { case .c(let a) where a > 1: d(a); default: e() }", false), ("switch b { case .c(let a): d(); default: e(a) }", true),
+        ("do { b() } catch .c(let a) { d(a) }", false), ("do { b() } catch .c(let a) { }; d(a)", true),
+    ] {
+        let f = rules_see(read_all(.Swift, "a.swift", "func f(a: Int) { $code }", false))
+        assert f.uses(0, f.entities.len(), 1) == is_used
+    }
+}
+
+/// The names of lambdas, accessors, loops and patterns that nothing in the file uses.
+priv fn unused_names(f: SourceFile) -> str {
+    let out: Vec<str> = []
+    for i in 0..f.entities.len() {
+        if (f.taker_of(i) != NONE || f.is_from_pattern(i)) && !f.uses(0, f.entities.len(), i) {
+            out.push(f.entities[i].name.clone())
+        }
+    }
+    std.text.join(out, " ")
+}
+
+test "names from lambdas and patterns are only used where they mean something" {
+    for (code, unused) in [
+        ("func f() { a { b in }; a { b in b } }", "b"), ("func f() { b(); a { b in } }", "b"), ("func f() { a { b in }; b() }", "b"),
+        ("func f() { a { b in a { b in b } } }", "b"), ("func f() { a { b in a { b in }; b } }", "b"), ("func f() { a { b in \"\\(b)\" } }", ""),
+        ("func f() { for a in a { } }", "a"), ("func f() { for a in b { }; for a in b { a() } }", "a"), ("func f() { for (_, a) in b { a() } }", "_"),
+        ("func f() { switch a { case .b(let c), .d(let c): c() } }", ""), ("func f() { switch a { case .b(let c): c(); case .d(let c): e() } }", "c"),
+        ("func f() { switch a { case .b(let c) where c: d() } }", ""), ("func f() { do { } catch let a { a() } }", ""), ("func f() { do { } catch .a(let b, let c) { b() } }", "c"),
+        ("func f() { if case .a(let b) = b { } }", "b"), ("func f() { if case .a(let b) = c, case .a(let b) = b { b() } }", ""),
+        ("func f() { guard case .a(let b) = c else { b(); return } }", "b"), ("func f() { ForEach($$a) { $$b in C($$b) } }", ""),
+        ("struct A { var a: B { get { c } set(d) { e(a) } }; var d = 1; func f() { d } }", "d"),
+    ] {
+        assert unused_names(rules_see(read_all(.Swift, "a.swift", code.clone(), false))) == unused
+    }
+    for (code, unused) in [
+        ("fun f() { a { b -> }; a { b -> b() } }", "b"), ("fun f() { for ((a, b) in c) { a() } }", "b"), ("fun f() { for (a in a) { } }", "a"),
+        ("fun f() { a { (b, c), d: D -> b(d) } }", "c"), ("class A { var a = 1\n set(b) { }\n}", "b"), ("class A { var a = 1\n set(b) { field = b }\n}", ""),
+    ] {
+        assert unused_names(rules_see(read_kotlin("a.kt", code.clone(), false))) == unused
+    }
+    // The `catch` is named after it, and is still used.
+    let f = rules_see(read_all(.Swift, "a.swift", "func f() { do { } catch let a { b(a) } }", false))
+    let caught = [i for i in 0..f.entities.len() if f.entities[i].kind() == CATCH]
+    assert caught.len() == 1 && f.uses(caught[0], f.entities.len(), caught[0])
+}
+
+test "Kotlin takes things apart" {
+    let f = read_kotlin("a.kt", """
+        fun f() {
+            val (a, _: Int) = pair
+            (val b, var c: String = name) = other
+            val [d, e] = list
+            for ((i, @A x) in xs.withIndex()) { }
+            for (y: Int in ys) { }
+            map.forEach { (key, value: List<Int>), last -> }
+            (a + b).run { (a + b).c() }
+            if (a) { one -> two }
+        }
+        """, false)
+    assert f.error_at is .None
+    let out: Vec<str> = []
+    for i in 0..f.entities.len() {
+        let e = f.entities[i]
+        if e.kind is "property" | "parameter" {
+            out.push("${f.entities[e.inside].kind} ${std.text.join(e.modifiers, " ")} ${e.name} ${std.text.join(f.names_in(i, "type"), "")}".trim())
+        }
+    }
+    assert out == ["function val a", "function val _ Int", "function val b", "function var c String", "function val d", "function val e", "loop  i", "loop  x", "loop  y Int", "lambda  key", "lambda  value List", "lambda  last"]
+}
+
+test "names from lambdas and patterns don't change the anchors of other things" {
+    for (lang, code) in [(Lang.Kotlin, "fun f() { a { b -> b() }; for (b in c) { b() } }"), (Lang.Swift, "func f() { for b in c { b() }; if case .d(let b) = e { b() } }")] {
+        let f = rules_see(read_all(lang, "a", code.clone(), false))
+        let calls = [f.anchor(i) for i in 0..f.entities.len() if f.entities[i].kind() == CALL && f.entities[i].name == "b"]
+        assert calls == (if lang == .Kotlin { ["f.a.b", "f.b"] } else { ["f.b", "f.b#2"] })
     }
 }
 

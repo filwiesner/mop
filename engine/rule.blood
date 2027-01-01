@@ -175,7 +175,7 @@ pub fn verbs() -> Vec<VerbSpec> {
         VerbSpec { word: "calls", verb: .Calls, operand: .Pattern, help: "a call to this \"function\", to a function, parameter or property: First calls Slot, or to anything in the project that a matcher finds: Inner calls team.matcher" }
         VerbSpec { word: "used-in", verb: .UsedIn, operand: .Matcher, help: "a Kotlin function or Swift type that something the matcher finds uses, anywhere in the project: Fun used-in team.matcher" }
         VerbSpec { word: "used-outside", verb: .UsedOutside, operand: .Matcher, help: "a Kotlin function or Swift type that something else uses, which the matcher doesn't find" }
-        VerbSpec { word: "has", verb: .Has, operand: .KindAndVariable, help: "it's one of its parts or members: Fun has parameter Slot" }
+        VerbSpec { word: "has", verb: .Has, operand: .KindAndVariable, help: "it's one of its parts or members: Fun has parameter Slot, Block has parameter Item for `{ item -> }`, or Loop has property Item for `for (item in items)`" }
         VerbSpec { word: "encloses", verb: .Encloses, operand: .KindAndVariable, help: "the closest call or declaration around it: in `Button(onClick = { go() })`, Button encloses call Go" }
         VerbSpec { word: "contains", verb: .Contains, operand: .KindAndVariable, help: "contains at any depth: Fun contains call Inner" }
         VerbSpec { word: "contains-directly", verb: .ContainsDirectly, operand: .KindAndVariable, help: "contains, but not in a lambda, branch or other block in it: Fun contains-directly return Out" }
