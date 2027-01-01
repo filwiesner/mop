@@ -101,6 +101,31 @@ priv fn one_each(start: str, ending: str, declarations: Vec<str>) -> Vec<(str, s
     [("use$i.$ending", "$start${declarations[i]}\n") for i in 0..declarations.len()]
 }
 
+test "a local Kotlin class only hides names from its declaration onwards" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let files: Vec<(str, str)> = [
+            ("lib/Types.kt", "package labels\ntypealias Label = String")
+            ("app/Use.kt", "package labels\nfun f() {\nval before: Label = \"\"\nclass Label { val self: Label? = null }\nval after: Label = Label()\n}")
+        ]
+        let found = same_either_way(files, ["Found is property\nFound typed \"String\"", "Found is property\nnot Found typed \"String\""])?
+        assert found == ["app/Use.kt:3", "app/Use.kt:4 app/Use.kt:5"]
+    }
+}
+
+test "a safe cast and its copy are nullable even when the target isn't" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        for (ext, code) in [
+            ("kt", "val a: Any = 1\nval b = a as? Label\nval c = b\nval d = a as Label")
+            ("swift", "let a: Any = 1\nlet b = a as? Label\nlet c = b\nlet d = a as! Label")
+        ] {
+            let path = "app/Use.$ext"
+            let files: Vec<(str, str)> = [("lib/Types.$ext", "typealias Label = String"), (path.clone(), code.clone())]
+            let found = same_either_way(files, ["Found is property\nFound is nullable", "Found is property\nFound typed \"String\"", "Found is type\nFound is nullable"])?
+            assert found == ["$path:2 $path:3", "$path:2 $path:3 $path:4", ""]
+        }
+    }
+}
+
 test "a scan finds what full resolution does in Kotlin" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
         let files = one_each("package client\nimport api.User as Login\nimport api.*\n", "kt", [

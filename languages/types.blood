@@ -40,6 +40,16 @@ pub fn SourceFile.inferred_at(f: SourceFile, e: u64, mut origin: u64) -> str {
     if f.has_part(e, if kind == FUNCTION { RESULT } else { TYPE }) { "" } else { f.type_of_value(e, MOST_HOPS, mut origin) }
 }
 
+/// `as? T` adds nullability to the value, even when the target type itself has no `?`.
+/// The origin follows a copy back to the same cast.
+pub fn SourceFile.from_safe_cast(f: SourceFile, origin: u64) -> bool {
+    if origin == NONE || f.entities[origin].kind() != TYPE {
+        return false
+    }
+    let owner = f.entities[origin].inside()
+    owner != NONE && f.entities[owner].kind() == OPERATION && f.entities[owner].name == "as?"
+}
+
 /// The type something is declared with, or the one it's inferred to have.
 pub fn SourceFile.type_of(f: SourceFile, e: u64, hops: u64) -> str {
     let origin = NONE

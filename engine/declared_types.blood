@@ -94,6 +94,10 @@ priv fn TypeName.rank(n: TypeName, f: SourceFile, me: u64, at: u64, scope: str, 
         return 0
     }
     if n.local != NONE {
+        // A Kotlin statement scope sees a local class from its declaration onwards, including its body.
+        if n.lang == .Kotlin && at < n.entity {
+            return 0
+        }
         // Local scopes come after every possible path length. Later enclosing blocks are closer.
         return if n.file == me && n.local < at && at < n.end && last_segment(n.path) == written { PER_FILE + 5 + n.local } else { 0 }
     }

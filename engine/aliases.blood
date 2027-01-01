@@ -488,6 +488,9 @@ pub fn Program.matches_type(p: Program, a: Atom, f: SourceFile, s: u64, mut answ
                     if at == NONE || name.is_empty() {
                         return false
                     }
+                    if f.from_safe_cast(at) {
+                        return true
+                    }
                 }
             } else if !f.is_type_form(s) {
                 return false
