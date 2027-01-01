@@ -118,6 +118,33 @@ test "checking one file finds the aliases in others, and what hides them" {
     }
 }
 
+test "rules that don't run don't make files with aliases be held" {
+    let rule: fn(str, str) -> str = { name, condition => "rule $name {\nfiled 2026-12-31\nreason \"r\"\nwhen {\n$condition\n}\ninfo at Found \"m\"\nkotlin { bad \"x\" }\n}\n" }
+    let matcher = "matcher team.text(Fun) {\nreason \"r\"\nwhen {\nFun is function\nFun contains property Saved\nSaved typed \"String\"\n}\n}\n"
+    let local = rule("team.local", "Found is function\nteam.text(Found)")
+    let away = rule("team.away", "Found is call\nFound calls team.text")
+    let calls = rule("team.calls", "Found is call\nFound calls Helper\nHelper is function")
+    let p = Program.link(parse_definitions("$matcher$local$away$calls")?)?
+    let files = [read_code(.Kotlin, "a.kt", "fun f() { val a: Id = x }\n", false), read_code(.Kotlin, "b.kt", "typealias Id = String\n", false)]
+    // The local rule uses the matcher that only the other one follows.
+    let runs: Vec<(Vec<str>, u64)> = [(["team.local", "team.away"], 1), (["team.local"], 0), (["team.calls"], 0), (["team.local", "team.away"], 1), (["team.calls"], 0)]
+    for (names, held) in runs {
+        let running = [p.find(n) ?? 0 for n in names]
+        p.run_only(running)
+        assert p.asks_for_calls() == names.contains("team.calls")
+        let glances: Vec<Glance> = []
+        for f in files {
+            let answers = Answers.new()
+            let g = p.glance(f, running, mut answers)
+            let _ = p.run_sharing(running[0], f, mut answers)
+            g.take_asked(answers)
+            glances.push(move g)
+        }
+        let _ = p.start_learning(move glances)
+        assert p.left_to_hold().len() == held
+    }
+}
+
 test "a file could declare a type only where its name comes after a word for types" {
     let names: Set<str> = Set.new()
     for n in ["Key", "über", "_a"] {
