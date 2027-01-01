@@ -471,6 +471,9 @@ generic extension split across files can hide a name that mop still takes for an
 - **Qualified names.** Mop looks up `Box.Value` as a whole. With `typealias Alias = Box`, it won't expand the
   `Alias` part of `Alias.Value`. A rule can miss that `Alias.Value` stands for `String` even when it knows
   `Box.Value` does.
+- **Inherited Swift types.** A type or alias in a superclass hides an alias with the same name outside of the class.
+  Mop knows that when both classes are in the same file, but doesn't look up what the inherited name stands for. When
+  the superclass is in another file, it can still take the name for the outer alias.
 - **Nested Swift optionals.** Mop tracks whether a type can be null, without counting every `?`. After unwrapping
   `String??` once, `typed nullable` can miss that the value is still optional.
 - **Overloads.** When two functions in the same scope both return `Label`, mop can follow `Label` through a call

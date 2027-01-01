@@ -187,6 +187,40 @@ test "a file with only some entities knows which names its types get" {
     assert names_by_type("${p}func f() { struct A: P { } }") == "P:Item"
 }
 
+test "what a superclass declares hides an alias in its subclasses" {
+    let value = "typealias Value = String\n"
+    for member in ["typealias Value = Int", "struct Value { }", "fileprivate enum Value { }"] {
+        let parent = "${value}class Parent { $member }\n"
+        assert hidden(.Swift, "${parent}class Child: Parent { let a: Value\nstruct Part { let b: Value } }\nclass Last: Child { let c: Value }\nextension Last { var d: Value { e } }\nclass Other { let f: Value }\nlet g: Value") == "a b c d"
+        // Its own one is closer, also when that's in an extension.
+        assert hidden(.Swift, "${parent}class A: Parent { typealias Value = Bool\nlet a: Value }\nclass B: Parent { struct Value { }\nlet b: Value }\nclass C: Parent { let c: Value }\nextension C { typealias Value = Bool }") == ""
+        assert swift_fits("typed \"String\"", ["${parent}class Child: Parent { let a: Value }\nclass Other { let b: Value }\nlet c: Value"])? == "b c"
+        // An alias that's only looked at from another file still knows.
+        assert swift_fits("typed \"String\"", ["let a: Child.Made\nlet b: Value", "${parent}class Child: Parent { typealias Made = Value }"])? == "b"
+    }
+    assert hidden(.Swift, "${value}class Parent { }\nextension Parent { typealias Value = Int }\nclass Child: Parent { let a: Value }") == "a"
+    assert hidden(.Swift, "${value}class Parent { private typealias Value = Int }\nclass Child: Parent { let a: Value }") == ""
+}
+
+test "a class inside of its superclass has the same names" {
+    let parent = "typealias Value = String\nclass Parent { typealias Value = Int\nclass Child: Parent { let a: Value } }"
+    assert hidden(.Swift, parent) == "" && swift_fits("typed \"Int\"", [parent])? == "a"
+    // What's in the extended type is closer than what the class around it gets.
+    let inner = "typealias Value = String\nclass Parent { typealias Value = Int }\nclass Outer: Parent { struct Inner { typealias Value = Bool } }\nextension Outer.Inner { var a: Value { b } }"
+    assert hidden(.Swift, inner) == "" && swift_fits("typed \"Bool\"", [inner])? == "a"
+}
+
+test "a repeated inherited name hides the outer alias at every use" {
+    let aliases = ""
+    let uses = ""
+    for i in 0..3000 {
+        aliases.push("typealias V$i = Int\n")
+        uses.push("let a$i: Value\n")
+    }
+    let code = "typealias Value = String\nclass Parent { typealias Value = Int\n$aliases}\nclass Child: Parent {\n$uses}\nlet outside: Value"
+    assert swift_fits("typed \"String\"", [code])? == "outside"
+}
+
 test "a type parameter somewhere else doesn't change what a type gets" {
     let p = "protocol P { }\nextension P { typealias Item = Int }\n"
     for other in ["", "struct Box<Item> { }\n"] {
