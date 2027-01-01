@@ -141,7 +141,7 @@ pub fn SourceFile.type_path(f: SourceFile, e: u64) -> str {
 
 /// What this file tells others.
 priv fn calls_in(f: SourceFile) -> FileCalls {
-    let out = FileCalls { imports: f.imports.clone(), aliases: f.type_aliases.clone() }
+    let out = FileCalls { imports: if f.lang == .Kotlin { f.imports.clone() } else { [] }, aliases: f.type_aliases.clone() }
     if f.error_at is .Some(_) {
         out.unread = declared_words(f.src, if f.lang == .Kotlin { "fun" } else { "func" })
         out.aliases.append_move(declared_words(f.src, "typealias"))

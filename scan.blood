@@ -129,6 +129,7 @@ priv fn read_source(p: Program, root: str, full: str, rules: Vec<u64>, anchored:
         out.error = TOO_MANY
     }
     if glance.is_needed {
+        f.keep_less()
         out.file = .Some(f)
     }
     out.glance = .Some(glance)

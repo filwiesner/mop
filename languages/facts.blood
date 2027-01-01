@@ -224,6 +224,17 @@ pub struct SourceFile {
     starts: Vec<u32>
 }
 
+/// Gives back memory in a file that stays around after the first look at it. `mentions` are only for that look, and a
+/// Swift file has a lot of them.
+pub fn SourceFile.keep_less(mut f: SourceFile) {
+    f.mentions = []
+    let links: Vec<Links> = Vec.with_capacity(f.links.len())
+    for one in move std.mem.take(mut f.links) {
+        links.push(move one)
+    }
+    f.links = links
+}
+
 /// Where the entities of a kind are, for `at_place`.
 pub fn SourceFile.places(f: SourceFile, kind: u64) -> (u64, u64) {
     (f.starts[kind].to_u64(), f.starts[kind + 1].to_u64())
