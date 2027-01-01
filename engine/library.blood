@@ -348,7 +348,7 @@ pub fn is_address(source: str) -> bool {
 /// Everything a project's `sources` come to, and the Git repositories among them. A folder's rules
 /// can use those from the sources before it. When the newest shared rules don't fit the project's own,
 /// such as when both define the same name, it uses the last ones that did. `max_age` is for `fetch_rules`.
-pub fn load_sources(root: str, sources: Vec<str>, cache: str, max_age: i64) -> (Program, Vec<Library>) needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process } fails { Stop, std.sys.IoError, std.Malformed } {
+pub fn load_sources(root: str, sources: Vec<str>, cache: str, max_age: i64) -> (Program, Vec<Library>) needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process } fails { Stop, std.Malformed } {
     let newest: Vec<Library> = []
     for s in sources {
         if is_address(s) {
@@ -370,12 +370,8 @@ pub fn load_sources(root: str, sources: Vec<str>, cache: str, max_age: i64) -> (
         // On its own, a repository was already tested when it was fetched.
         if sources.len() > 1 {
             for l in newest {
-                try {
-                    l.keep_for(root, cache)?
-                } catch {
-                    // It's only for later, and a sandbox may not allow it.
-                    std.sys.IoError { .. } => {}
-                }
+                // It's only for later, so it's fine when that can't be written.
+                let _ = l.keep_for(root, cache)
             }
         }
         return (program, newest)
@@ -425,14 +421,20 @@ priv fn kept_file(url: str, root: str, cache: str) -> str {
     std.path.join(std.path.join(repository_cache(cache, url), "used-by"), "${cache_name(root)}.mop")
 }
 
-/// Remembers these as the last ones that worked together with the project's own rules.
-priv fn Library.keep_for(l: Library, root: str, cache: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+/// Remembers these as the last ones that worked together with the project's own rules. Returns whether it could,
+/// because a sandbox may not allow it.
+fn Library.keep_for(l: Library, root: str, cache: str) -> bool needs { std.sys.Fs } {
     let file = kept_file(l.url, root, cache)
     if read_copy(file, l.url) is .Some(k) && k.commit == l.commit {
-        return
+        return true
     }
-    std.sys.Fs.make_dir_all(std.path.join(repository_cache(cache, l.url), "used-by"))?
-    std.sys.Fs.write_atomic(file, std.bytes.of_str(copy_text(l.commit, l.program.authored())))?
+    try {
+        std.sys.Fs.make_dir_all(std.path.join(repository_cache(cache, l.url), "used-by"))?
+        std.sys.Fs.write_atomic(file, std.bytes.of_str(copy_text(l.commit, l.program.authored())))?
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+    }
 }
 
 /// All definitions in one text. Above each is the file it's from, for the private ones.
@@ -544,7 +546,7 @@ pub fn newest_commit(address: str, folder: str, interactive: bool) -> str needs 
 /// last look was `max_age` nanoseconds ago, so always with 0, and only when there's no copy with `NEVER`.
 /// If those can't be fetched or don't work, the copy stays in use. Ones pinned to a commit never change,
 /// so they're only fetched once.
-pub fn fetch_rules(url: str, cache: str, max_age: i64) -> Library needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process } fails { Stop, std.sys.IoError, std.Malformed } {
+pub fn fetch_rules(url: str, cache: str, max_age: i64) -> Library needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process } fails { Stop, std.Malformed } {
     let dir = repository_cache(cache, url)
     let file = std.path.join(dir, "rules.mop")
     let copy = read_copy(file, url)
@@ -600,7 +602,8 @@ priv fn is_due(dir: str, max_age: i64) -> bool needs { std.sys.Fs, std.sys.Clock
     let (looked, has_failed) = try {
         (std.sys.Fs.stat(looked_file(dir))?.modified.ns, !std.sys.Fs.read_text(looked_file(dir))?.is_empty())
     } catch {
-        _ => return true
+        // Without a file that can be read, nothing says when the last look was.
+        std.sys.IoError { .. } | std.Malformed { .. } => return true
     }
     is_old(std.sys.Clock.wall().ns - looked, max_age, has_failed)
 }

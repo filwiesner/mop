@@ -657,12 +657,12 @@ priv fn count_character(b: u8, mut n: u64, mut space: u64) {
 /// Everything from entity `at` outwards that code in it belongs to, closest first.
 pub fn SourceFile.owners(f: SourceFile, at: u64) -> Vec<u64> {
     let out: Vec<u64> = []
-    let at = at
-    while at != NONE {
-        if f.entities[at].is_owner() {
-            out.push(at)
+    let next = at
+    while next != NONE {
+        if f.entities[next].is_owner() {
+            out.push(next)
         }
-        at = f.entities[at].parent()
+        next = f.entities[next].parent()
     }
     out
 }

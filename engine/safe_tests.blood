@@ -99,10 +99,25 @@ test "code can't use up the stack or the memory" {
 }
 
 test "a link can't make mop read forever" {
-    provide { std.sys.Host } {
-        if !std.os.windows() {
-            let read: Option<str> = try read_file("/dev/zero")
-            assert read is .None
+    provide { std.sys.Host, std.os.Libc } {
+        let dir = std.r#test.TempDir.with_prefix("mop")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let file = std.path.join(dir.path(), "a.kt")
+        std.sys.write_text(file, "val a = 1\n")?
+        let endless = std.path.join(dir.path(), "endless.kt")
+        if std.os.windows() {
+            // Links need special rights there, and there's no such device.
+            std.sys.Fs.make_dir_all(endless)?
+        } else {
+            let link = std.path.join(dir.path(), "link.kt")
+            std.os.symlink(file, link)?
+            assert read_file(link)? == "val a = 1\n"
+            std.os.symlink("/dev/zero", endless)?
         }
+        let why = try { read_file(endless)? } catch {
+            Stop { why, .. } => why
+            e => fail e
+        }
+        assert why == "$endless isn't a file"
     }
 }
