@@ -123,21 +123,6 @@ priv fn Args.word(a: Args, i: u64, what: str) -> str fails { Stop } {
     a.words[i].clone()
 }
 
-/// Where a path sits, with the rules that `--use` turns on.
-fn Args.locate(a: Args, path: str) -> Place needs { std.sys.Fs } fails { Stop } {
-    let place = locate(a.folder, path)?
-    place.use_too = a.use_too.clone()
-    place
-}
-
-/// Like `Args.locate`, for several paths in one project.
-fn Args.locate_all(a: Args, paths: [str]) -> Place needs { std.sys.Fs } fails { Stop } {
-    let _ = a.word(1, "a path to check")?
-    let place = locate_all(a.folder, paths)?
-    place.use_too = a.use_too.clone()
-    place
-}
-
 priv fn say(s: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
     std.sys.Stdio.write_out(printable(s))?
 }
@@ -198,7 +183,7 @@ priv fn run_command(a: Args) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdi
     } else if command == "show" {
         show(a)?
     } else if command == "list" {
-        let place = a.locate(".")?
+        let place = locate(a.folder, ".")?
         let config = project_config(place.root)?
         for d in a.rules(place)?.authored() {
             if d.is_private {
@@ -218,7 +203,7 @@ priv fn run_command(a: Args) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdi
     } else if command == "test" {
         test_rules(a)?
     } else if command == "install-hook" {
-        let place = a.locate(".")?
+        let place = locate(a.folder, ".")?
         let _ = configuration(place.root)?
         say("commits are checked now, by ${install_hook(place.root)?}\n")?
         0
@@ -317,7 +302,7 @@ priv fn say_clashes(move p: Program, tested: Vec<Definition>) needs { std.sys.St
 /// Tests a project's own rules together with the shared ones they build on, or a folder on its own.
 priv fn test_rules(a: Args) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Process } fails { Stop, std.sys.IoError, std.Malformed } {
     let path = if a.words.len() > 1 { a.words[1].clone() } else { "." }
-    let place = a.locate(path)?
+    let place = locate(a.folder, path)?
     if std.sys.Fs.exists(std.path.join(place.root, CONFIG_FILE))? {
         let config = configuration(place.root)?
         let is_own = a.words.len() == 1 || config.sources.any({ s => is_in_source(std.path.host_flavor(), place.root, s, place.path) })
@@ -339,7 +324,7 @@ priv fn test_rules(a: Args) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio
 }
 
 priv fn update(a: Args) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Process } fails { Stop, std.sys.IoError, std.Malformed } {
-    let (program, fetched) = a.library(a.locate(".")?, true)?
+    let (program, fetched) = a.library(locate(a.folder, ".")?, true)?
     let commits: Vec<str> = []
     for l in fetched {
         if !l.problem.is_empty() {
@@ -363,7 +348,7 @@ priv fn update(a: Args) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, st
 }
 
 priv fn facts(a: Args) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { Stop, std.sys.IoError, std.Malformed } {
-    let place = a.locate(a.word(1, "a path")?)?
+    let place = locate(a.folder, a.word(1, "a path")?)?
     if a.has("--calls") {
         return called_functions(place)?
     }
@@ -434,7 +419,7 @@ priv fn show(a: Args) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.
             return 0
         }
     }
-    let place = a.locate(".")?
+    let place = locate(a.folder, ".")?
     let has_rules = a.has("--rules") || std.sys.Fs.exists(std.path.join(place.root, CONFIG_FILE))?
     let p = if has_rules { a.rules(place)? } else { only_own_words()? }
     let .Some(k) = p.find(name) else {
@@ -474,7 +459,7 @@ priv fn Args.only_changed(a: Args, mut s: Scan) -> str needs { std.sys.Env, std.
 
 /// Shows code that fits some conditions.
 priv fn find(a: Args) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Process, std.tasks.Tasks } fails { Stop, std.sys.IoError, std.Malformed } {
-    let place = a.locate(a.word(1, "a path to search")?)?
+    let place = locate(a.folder, a.word(1, "a path to search")?)?
     let text = std.text.join([w.clone() for w in a.words[2..]], "\n")
     if text.is_empty() && !std.sys.Stdio.is_tty(0) {
         let given = std.bytes.Bytes.new()
@@ -485,7 +470,7 @@ priv fn find(a: Args) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.
     if text.trim().is_empty() {
         fail Stop { why: "this needs conditions after the path or as input, such as 'Call calls \"runBlocking\"'; `mop verbs` lists them" }
     }
-    let s = scan(search_program(a.matchers(place)?, text, a.options.lookup("--show") ?? "")?, place, false)?
+    let s = scan(search_program(a.matchers(place)?, text, a.options.lookup("--show") ?? "")?, place, a.use_too, false)?
     let searched = a.only_changed(mut s)?
     if a.has("--json") {
         let out = std.bytes.Bytes.new()
@@ -534,8 +519,8 @@ priv fn Args.matchers(a: Args, place: Place) -> Vec<Definition> needs { std.sys.
 }
 
 priv fn check(a: Args) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Process, std.tasks.Tasks } fails { Stop, std.sys.IoError, std.Malformed } {
-    let place = a.locate_all(a.words[1..])?
-    let s = scan(a.rules(place)?, place, false)?
+    let place = locate_all(a.folder, a.words[1..])?
+    let s = scan(a.rules(place)?, place, a.use_too, false)?
     let checked = a.only_changed(mut s)?
     if a.has("--rules") {
         // What's for the project's other rules looks unneeded then.
@@ -586,8 +571,8 @@ priv fn check(a: Args) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std
 
 priv fn compare(a: Args) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Process, std.tasks.Tasks } fails { Stop, std.sys.IoError, std.Malformed } {
     let version = a.word(1, "a Git version of these rules, such as main")?
-    let place = a.locate(a.word(2, "a project to check")?)?
-    let here = a.locate(".")?
+    let place = locate(a.folder, a.word(2, "a project to check")?)?
+    let here = locate(a.folder, ".")?
     let config = project_config(here.root)?
     // A project's own rules use the shared ones. A repository of rules only has its own.
     let (old, new) = if config.sources.is_empty() {
@@ -596,8 +581,8 @@ priv fn compare(a: Args) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, s
         let (now, shared) = a.library(here, false)?
         (put_together(here.root, config.sources, shared, version)?, now)
     }
-    let before = scan(old, place, false)?.hits
-    let after = scan(new, place, false)?.hits
+    let before = scan(old, place, a.use_too, false)?.hits
+    let after = scan(new, place, a.use_too, false)?.hits
     let gone = missing_from(after, before)
     let added = missing_from(before, after)
     for h in gone {
@@ -697,8 +682,8 @@ priv fn sign(reason: str, by: str) -> str needs { std.sys.Clock } {
 
 priv fn baseline(a: Args) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Process, std.tasks.Tasks } fails { Stop, std.sys.IoError, std.Malformed } {
     let reason = sign("Already there", a.need("--by")?)
-    let place = a.locate_all(a.words[1..])?
-    let s = scan(a.rules(place)?, place, true)?
+    let place = locate_all(a.folder, a.words[1..])?
+    let s = scan(a.rules(place)?, place, a.use_too, true)?
     s.hits.retain({ h => !h.ignored })
     save_hits(s, reason)?
     0
@@ -719,14 +704,14 @@ priv fn ignore(a: Args) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, st
     let given = if a.has("--project") && a.words.len() < 3 { "." } else { a.word(2, "a file, as FILE:LINE, or --project")? }
     let (path, line, column) = split_position(given)
     let reason = sign(a.need("--reason")?, a.need("--by")?)
-    let place = a.locate(path)?
+    let place = locate(a.folder, path)?
     let p = a.rules(place)?
     let .Some(k) = p.find(rule) else { fail Stop { why: "there is no rule called `$rule`" } }
     if p.definitions[k].report is .None {
         fail Stop { why: "`$rule` is a matcher; only rules report anything to ignore" }
     }
     if line > 0 && !a.has("--project") {
-        let s = scan(p, place, true)?
+        let s = scan(p, place, a.use_too, true)?
         s.hits.retain({ h => h.rule == rule && h.line == line && (column == 0 || h.column == column) && !h.ignored })
         if s.hits.is_empty() {
             fail Stop { why: "$rule reports nothing at $path:$line" }

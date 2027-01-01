@@ -6,8 +6,6 @@ pub struct Place {
     pub path: str
     /// Others in the same project, when several are given.
     pub more: Vec<str> = []
-    /// Rules to turn on for this run, or the first parts of the names of several.
-    pub use_too: Vec<str> = []
 }
 
 /// Like `path_from`, without any `..` in it.
@@ -49,8 +47,11 @@ pub fn locate(folder: str, path: str) -> Place needs { std.sys.Fs } fails { Stop
     Place { root: top, path: full }
 }
 
-/// The place of one or more paths, which all have to be in one project.
+/// The place of several paths, which all have to be in one project.
 pub fn locate_all(folder: str, paths: [str]) -> Place needs { std.sys.Fs } fails { Stop } {
+    if paths.is_empty() {
+        fail Stop { why: "this needs a path to check" }
+    }
     let place = locate(folder, paths[0])?
     for i in 1..paths.len() {
         let other = locate(folder, paths[i])?

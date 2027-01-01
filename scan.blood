@@ -263,12 +263,13 @@ priv fn paths_to_read(p: Program, place: Place) -> (Vec<str>, Set<str>) needs { 
     (paths, asked)
 }
 
-/// Everything that the rules find. With `is_saved`, it's for `.mop/ignore`, which needs anchors.
-pub fn scan(move p: Program, place: Place, is_saved: bool) -> Scan needs { std.sys.Fs, std.tasks.Tasks } fails { Stop, std.sys.IoError, std.Malformed } {
+/// Everything that the rules find. `use_too` turns on more of them, by name or the first part of it. With `is_saved`,
+/// it's for `.mop/ignore`, which needs anchors.
+pub fn scan(move p: Program, place: Place, use_too: Vec<str>, is_saved: bool) -> Scan needs { std.sys.Fs, std.tasks.Tasks } fails { Stop, std.sys.IoError, std.Malformed } {
     let ignores = read_ignores(place.root)?
     let config = project_config(place.root)?
     let useless = config.useless(p)
-    config.turn_on(p, place.use_too)?
+    config.turn_on(p, use_too)?
     for i in 0..p.definitions.len() {
         if p.definitions[i].report is .Some(r) {
             let changed = r.clone()

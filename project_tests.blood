@@ -134,3 +134,21 @@ test "a path means the same as in other programs" {
         assert full_path(.Posix, "/work/app", given) == full
     }
 }
+
+test "several paths have to be in one project, and there has to be one" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("mop")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = portable(dir.path())
+        for folder in ["one/.git", "one/a", "one/b", "two/.git"] {
+            std.sys.Fs.make_dir_all(std.path.join(root, folder))?
+        }
+        let place = locate_all(root, ["one/a", "one/b"])?
+        assert place.root == std.path.join(root, "one") && place.path == std.path.join(root, "one/a") && place.more == [std.path.join(root, "one/b")]
+        let none: Vec<str> = []
+        for (paths, expected) in [(none, "this needs a path to check"), (["one/a", "two"], "two isn't in the same project as one/a; check them one after the other")] {
+            let why = try { let _ = locate_all(root, paths)?; "" } catch { Stop { why, .. } => why }
+            assert why == expected
+        }
+    }
+}
