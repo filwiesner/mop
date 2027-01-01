@@ -203,6 +203,7 @@ public class Facts {
       line(at(r.getCallableReference().getTextOffset()), "reference", r.getCallableReference().getReferencedName(), detail("in", parent), branches(e), "words=callable");
     if (e instanceof KtNameReferenceExpression || e instanceof KtThisExpression) reference((KtExpression) e, parent);
     else if (e instanceof KtCatchClause c && c.getCatchParameter() != null) caught(c);
+    else if (e instanceof KtConstantExpression c && literal(c).contains("number")) number(c, parent);
     flow(e, parent);
     if (inside != null && !inside.equals(parent)) {
       owners.put(e, inside);
@@ -216,6 +217,12 @@ public class Facts {
         || e instanceof KtContainerNodeForControlStructureBody && e.getParent() instanceof KtLoopExpression) looping = String.valueOf(parent);
     for (var c = e.getFirstChild(); c != null; c = c.getNextSibling()) visit(c, inside);
     looping = outer;
+  }
+
+  /** A number, with the `-` right before it. */
+  static void number(KtConstantExpression c, String parent) {
+    PsiElement whole = c.getParent() instanceof KtPrefixExpression p && p.getOperationToken() == KtTokens.MINUS && p.getText().equals("-" + c.getText()) ? c.getParent() : c;
+    line(at(whole.getTextRange().getStartOffset()), "literal", whole.getText(), detail("in", parent), branches(c), "words=number");
   }
 
   /** Branches, loops and their parts. Those don't change what the code in them is in. */

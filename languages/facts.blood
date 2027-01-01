@@ -45,6 +45,7 @@ pub const KIND_COUNT: u64 = count_words(KINDS)
 pub const CALL: u64 = term("call")
 pub const OPERATION: u64 = term("operation")
 pub const REFERENCE: u64 = term("reference")
+const LITERAL: u64 = term("literal")
 pub const FUNCTION: u64 = term("function")
 pub const PARAMETER: u64 = term("parameter")
 pub const PROPERTY: u64 = term("property")
@@ -757,7 +758,7 @@ pub fn SourceFile.has_import(f: SourceFile, prefix: str) -> bool {
 pub fn SourceFile.anchor(f: SourceFile, e: u64) -> str {
     let path = f.name_path(e)
     let nth: u64 = 1
-    // Parts and references share names with what they're in, so they're only counted among themselves.
+    // Parts, references and numbers share names with what they're in, so they're only counted among themselves.
     let is_apart = f.entities[e].is_counted_apart()
     for i in 0..e {
         if (is_apart || f.entities[i].is_counted_apart()) && f.entities[i].kind() != f.entities[e].kind() {
@@ -771,7 +772,7 @@ pub fn SourceFile.anchor(f: SourceFile, e: u64) -> str {
 }
 
 fn Entity.is_counted_apart(e: Entity) -> bool {
-    e.kind() == REFERENCE || PART_MARKS.has(e.kind())
+    e.kind() == REFERENCE || e.kind() == LITERAL || PART_MARKS.has(e.kind())
 }
 
 /// What an entity is called in an ignore, on one line. What has no name goes by its kind, such as `comment`.

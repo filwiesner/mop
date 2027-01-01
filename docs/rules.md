@@ -98,8 +98,8 @@ Description is null
 
 ## Statements
 
-`if`, `when`, `switch`, `guard`, `loop`, `return`, `throw`, `break`, `continue`, `defer` and `assignment` are things too.
-Most have parts of their own:
+`if`, `when`, `switch`, `guard`, `loop`, `return`, `throw`, `break`, `continue`, `fallthrough`, `defer` and `assignment`
+are things too. Most have parts of their own:
 
 | Part | Of |
 |---|---|
@@ -149,6 +149,17 @@ not {
   Change named Variable
 }
 ```
+
+This finds cases in Swift that do nothing but fall through:
+
+```
+Choice is switch
+Choice has branch Case
+Case contains-directly fallthrough Jump
+Jump is alone
+```
+
+Without `Jump is alone`, it finds every `fallthrough`. A branch that ends with one isn't `leaving`.
 
 ### Bodies of functions
 
@@ -273,6 +284,29 @@ not Fun uses Param
 - Types aren't references. For those there are `typed`, `extends` and similar words.
 - Kotlin's `::save` is a reference that is `callable`.
 
+## Numbers
+
+A number in the code is a `literal`, wherever it is: in an argument, a calculation, an index or what a function returns.
+This finds numbers that should have a name:
+
+```
+Number is literal
+Number is number
+not Number written /^-?[012]$/
+not {
+  Constant is property
+  not Constant is local
+  Constant contains literal Number
+}
+```
+
+- Only numbers are `literal`s. Texts, `true` and `null` aren't.
+- It's `written` as in the code: `1_000` and `1000` are different. The `-` right before a number belongs to it, unless it's
+  a calculation such as `a-1`, or something is called on it, as in `-5.dp`.
+- In `delay(5000)`, both the argument and the literal in it are a `number`. `Call has argument Time` and `Time is number`
+  find the argument, and `Found is number` on its own finds both.
+- Numbers in annotations, `#available` and names such as `pair.0` aren't literals.
+
 ## Modifiers
 
 Keywords before a declaration are in quotes, as they're written in the code:
@@ -382,6 +416,9 @@ not {
 - An argument or default can be `null` (also `nil`), `string`, `number` or `boolean`, when that's all it is:
   `x ?: null` isn't `null`. For anything else, use `written`, as in `Color written /^0x/`. A lambda or function is
   `empty` when it has no code in it. Comments don't count.
+- In Kotlin, an argument with a `*` is `spread`. This finds arrays that are copied for a call, as in `load(*ids)`:
+  `Call has argument Arg` and `Arg is spread`. The `*` isn't in what's `written`. What's given to a superclass, as in
+  `class A : B(*ids)`, isn't an argument that rules can see.
 - Swift macros are `macro`, named without the `#`: `Code is macro` and `Code named "Preview"` find `#Preview { }`.
 - Names with dots are looked up through the file's imports, so `typed "androidx.compose.ui.Modifier"` doesn't find another
   library's `Modifier`.

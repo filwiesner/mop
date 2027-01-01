@@ -77,6 +77,7 @@ rule shop.no-run-blocking {
 | a keyword in front of it | `Fun is "suspend"`, `Property is "private"` |
 | its name | `Fun named "load"`, `Fun named /^load[A-Z]/` |
 | how it's written in the code. `5000`, `5_000` and `5.seconds` are all different | `Size written "0"`, `Time written /^5_?000$/` |
+| a number anywhere in the code | `Number is literal`, `Number is number` |
 | what its whole value is | `Arg evaluates-to Call` |
 | a call to something | `Call calls "launch"`, which also finds `scope.launch { }` |
 | the project's own function that a call is to, in any file | `Call calls Helper`, and then `Helper contains call Inner` |
@@ -97,7 +98,7 @@ rule shop.no-run-blocking {
 | which file | `file path /\/domain\//`, `file imports "java.util"` |
 
 Kinds are words such as `function`, `parameter`, `property`, `class`, `call`, `argument`, `lambda`, `if`, `when`, `loop`,
-`try`, `return`, `assignment`, `operation`, `comment` and `doc`. `mop verbs` has all of them.
+`try`, `return`, `assignment`, `operation`, `literal`, `comment` and `doc`. `mop verbs` has all of them.
 
 ## Easy mistakes
 

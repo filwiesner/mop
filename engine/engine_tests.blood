@@ -150,7 +150,7 @@ test "rules see the bodies of functions" {
 }
 
 test "conditions that can never be true are refused" {
-    for (body, is_possible) in [("Found is function\nFound has argument Value", false), ("Found is function\nFound has parameter Param\nParam has argument Any", false), ("Found calls \"a\"\nnot Found has parameter Param", false), ("Found calls \"a\"\nFound is \"suspend\"", false), ("any {\nFound is function\nFound calls \"a\"\n}\nFound has argument Value", true), ("Found has receiver Scope", true), ("Found is function\nFound has operand Side", false), ("Found is call\nFound is forced", false), ("Found is annotation\nFound lines 1", false), ("Found is function\nFound has body Body\nBody is empty", true), ("Found is property\nFound has body Body", false), ("Found is property\nFound has accessor Getter", true), ("Found is function\nFound has accessor Getter", false)] {
+    for (body, is_possible) in [("Found is function\nFound has argument Value", false), ("Found is function\nFound has parameter Param\nParam has argument Any", false), ("Found calls \"a\"\nnot Found has parameter Param", false), ("Found calls \"a\"\nFound is \"suspend\"", false), ("any {\nFound is function\nFound calls \"a\"\n}\nFound has argument Value", true), ("Found has receiver Scope", true), ("Found is function\nFound has operand Side", false), ("Found is call\nFound is forced", false), ("Found is annotation\nFound lines 1", false), ("Found is function\nFound has body Body\nBody is empty", true), ("Found is property\nFound has body Body", false), ("Found is property\nFound has accessor Getter", true), ("Found is function\nFound has accessor Getter", false), ("Found is call\nFound is spread", false), ("Found is literal\nFound is number", true), ("Found is literal\nFound is string", false), ("Found is fallthrough\nFound is alone", true)] {
         let p = Program.link(parse_definitions("matcher a.b(Found) {\nreason \"r\"\nwhen {\n$body\n}\n}")?)?
         assert (try p.check_sense()).is_ok() == is_possible
     }
@@ -1156,4 +1156,42 @@ test "delegate protocols are for classes, as SwiftLint sees it" {
         let f = read_all(.Swift, "A.swift", code.clone(), false).finish()
         assert !p.run(k, f).is_empty() == is_found
     }
+}
+
+/// What a rule body reports in a file, as the code of each.
+priv fn found_code(lang: Lang, body: str, code: str) -> str fails { Problem, BadDefinition } {
+    let p = Program.link(parse_definitions("rule x {\nfiled 2026-12-24\nreason \"r\"\nwhen { $body }\ninfo at Found \"m\"\nkotlin { bad \"x\" }\n}")?)?
+    let f = read_code(lang, "a", code.clone(), true)
+    std.text.join([f.written(one.entity) for one in p.run(0, f)], " ")
+}
+
+test "fallthrough, as SwiftLint sees it" {
+    let code = "func a() { switch b { case 1: fallthrough; case 2: c()\nfallthrough\ncase 3: if d { fallthrough }; default: e() } }"
+    assert found_code(.Swift, "Found is fallthrough", code)? == "fallthrough fallthrough fallthrough"
+    let only = "Choice is switch\nChoice has branch Found\nFound contains-directly fallthrough Jump\nJump is alone"
+    assert found_code(.Swift, only, code)? == "fallthrough"
+    assert found_code(.Swift, only, "switch b { case 1: c()\nfallthrough\ncase 2: break\ndefault: d() }")? == ""
+    assert refused_when("when kotlin { Found is fallthrough }") == "nothing is `fallthrough` in Kotlin"
+    assert refused("Found has fallthrough Any").contains("use `contains`")
+}
+
+test "spread arguments, as detekt sees them" {
+    let code = "fun a(b: Array<Int>) { c(*b); c(1, d = *e()); c(*arrayOf(1)); c(b * b) }"
+    assert found_code(.Kotlin, "Call has argument Found\nFound is spread", code)? == "b e() arrayOf(1)"
+    assert found_code(.Kotlin, "Found is spread\nnot {\nFound evaluates-to Make\nMake calls /^(a|[a-z]+A)rrayOf$/\n}", code)? == "b e()"
+    assert refused_when("when swift { Found is spread }") == "nothing is `spread` in Swift"
+}
+
+test "numbers without a name, as detekt and SwiftLint see them" {
+    let body = "Found is literal\nFound is number\nnot Found written /^-?[012]$/\nnot {\nConstant is property\nnot Constant is local\nConstant contains literal Found\n}"
+    assert found_code(.Kotlin, body, "const val A = 42\nfun b(c: Int): Int { val d = c * 60; if (c == -7) e(1, 5_000); return -1 }")? == "60 -7 5_000"
+    assert found_code(.Swift, body, "let a = 42\nfunc b(c: Int) -> Int { let d = c * 60; if c == -7 { e(1, f[9]) }; return -1 }")? == "60 -7 9"
+    assert refused("Found has literal Any").contains("use `contains`")
+}
+
+test "numbers that are a whole argument are still found as arguments" {
+    let code = "fun a() { b(1, c = 2 + 3, \"4\") }"
+    assert found_code(.Kotlin, "Call has argument Found\nFound is number", code)? == "1"
+    assert found_code(.Kotlin, "Found is operand\nFound is number", code)? == "2 3"
+    assert found_code(.Kotlin, "Found is literal\nFound is number", code)? == found_code(.Kotlin, "Found is number\nFound is literal", code)?
 }

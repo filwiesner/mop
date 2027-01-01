@@ -156,7 +156,11 @@ fn SwiftParser.statement(mut p: SwiftParser, parent: u64) -> u64 {
         }
         .Break => p.jump("break", parent)
         .Continue => p.jump("continue", parent)
-        .Fallthrough => p.advance()
+        .Fallthrough => {
+            let me = p.open_flow("fallthrough", "fallthrough", parent, NONE)
+            p.advance()
+            p.close_flow(me)
+        }
         _ => {
             if p.is_one_of(p.at, " yield discard then ") && !p.tokens[p.at + 1].newline && p.ahead(1) is .Name | .This | .And | .Literal | .Quote {
                 p.advance()

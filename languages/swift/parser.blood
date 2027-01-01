@@ -33,6 +33,8 @@ pub struct SwiftParser {
     /// The first name and type in the last pattern, for `catch`.
     caught_name: str = ""
     caught_type: Vec<TypeForm> = []
+    /// The last `-` that belongs to the number after it, or `NONE`.
+    minus: u64 = NONE
     depth: u64 = 0
     /// Where the rest of the file was left out, if it was.
     gave_up_at: Option<u64> = .None

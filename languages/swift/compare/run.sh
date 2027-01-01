@@ -16,8 +16,8 @@ fi
 "$here/../../../mop" facts "$repo" | grep -E '^[^	]*\.swift	' > "$out/mop-raw.txt" || true
 # The same six columns as the compiler's: names without what's before them, what it's in by place, and written types.
 awk -F'\t' '
-  BEGIN { OFS = "\t"; split("class struct enum actor protocol enum-entry extension function init deinit parameter property accessor type result supertype annotation argument call reference macro lambda assignment operation ternary if guard switch return throw break continue loop do catch defer try await", k, " "); for (i in k) kinds[k[i]] = 1
-    split("lambda assignment ternary if guard switch return throw break continue loop do catch defer try await extension type result supertype", k, " "); for (i in k) nameless[k[i]] = 1
+  BEGIN { OFS = "\t"; split("class struct enum actor protocol enum-entry extension function init deinit parameter property accessor type result supertype annotation argument call reference literal macro lambda assignment operation ternary if guard switch return throw break continue fallthrough loop do catch defer try await", k, " "); for (i in k) kinds[k[i]] = 1
+    split("lambda assignment ternary if guard switch return throw break continue fallthrough loop do catch defer try await extension type result supertype", k, " "); for (i in k) nameless[k[i]] = 1
     split("class struct enum actor protocol enum-entry extension function init deinit parameter property accessor supertype macro", k, " "); for (i in k) holders[k[i]] = 1 }
   $3 == "not-fully-checked" { print $1, $2, $3; next }
   !($3 in kinds) { next }

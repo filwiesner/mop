@@ -243,6 +243,16 @@ final class Facts: SyntaxVisitor {
     return .visitChildren
   }
 
+  // Numbers
+
+  /// A number, with the `-` right before it.
+  func number(_ n: some ExprSyntaxProtocol) -> SyntaxVisitorContinueKind {
+    if let p = n.parent?.as(PrefixOperatorExprSyntax.self), p.operator.text == "-" { say("literal", p.trimmedDescription, p, of: n) } else { say("literal", n.trimmedDescription, n, of: n) }
+    return .visitChildren
+  }
+  override func visit(_ n: IntegerLiteralExprSyntax) -> SyntaxVisitorContinueKind { number(n) }
+  override func visit(_ n: FloatLiteralExprSyntax) -> SyntaxVisitorContinueKind { number(n) }
+
   // Operators
 
   func operation(_ name: String, _ n: some SyntaxProtocol) -> SyntaxVisitorContinueKind {
@@ -284,6 +294,7 @@ final class Facts: SyntaxVisitor {
   override func visit(_ n: ThrowStmtSyntax) -> SyntaxVisitorContinueKind { statement("throw", n) }
   override func visit(_ n: BreakStmtSyntax) -> SyntaxVisitorContinueKind { statement("break", n) }
   override func visit(_ n: ContinueStmtSyntax) -> SyntaxVisitorContinueKind { statement("continue", n) }
+  override func visit(_ n: FallThroughStmtSyntax) -> SyntaxVisitorContinueKind { statement("fallthrough", n) }
   override func visit(_ n: WhileStmtSyntax) -> SyntaxVisitorContinueKind { statement("loop", n) }
   override func visit(_ n: RepeatStmtSyntax) -> SyntaxVisitorContinueKind { statement("loop", n) }
   override func visit(_ n: DoStmtSyntax) -> SyntaxVisitorContinueKind { statement("do", n) }
