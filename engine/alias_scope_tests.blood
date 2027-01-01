@@ -176,15 +176,19 @@ priv fn names_by_type(code: str) -> str {
 
 test "a file with only some entities knows which names its types get" {
     let p = "protocol P { associatedtype Item }\n"
-    assert names_by_type("${p}protocol Q: P { }\nstruct A: Q { }\nstruct B: P { typealias Item = Int }\nstruct C { }") == "A:Item P:Item Q:Item"
+    assert names_by_type("${p}protocol Q: P { var a: Item { get } }\nstruct A: Q { let a: Item }\nstruct B: P { typealias Item = Int\nlet a: Item }\nstruct C { let a: Item }") == "A:Item P:Item Q:Item"
     // What follows a type gets its alias, also when that's from an extension.
-    assert names_by_type("${p}protocol Q: P { }\nextension Q { typealias Item = Int }\nstruct A: Q { }") == "A:Item P:Item"
-    assert names_by_type("protocol A: B { }\nprotocol B: A { associatedtype Item }") == "A:Item B:Item"
+    assert names_by_type("${p}protocol Q: P { }\nextension Q { typealias Item = Int\nvar a: Item { b } }\nstruct A: Q { let a: Item }") == "A:Item P:Item"
+    assert names_by_type("protocol A: B { var a: Item { get } }\nprotocol B: A { associatedtype Item }") == "A:Item B:Item"
+    let both = "var a: T { b }\nvar c: U { d }"
     // Only an extension needs the type parameters, and it also gets those around the type.
-    assert names_by_type("struct Box<T> { struct Part<U> { } }\nextension Box { }\nextension Box.Part { }") == "Box.Part:T Box.Part:U Box:T"
+    assert names_by_type("struct Box<T> { struct Part<U> { } }\nextension Box { $both }\nextension Box.Part { $both }") == "Box.Part:T Box.Part:U Box:T"
+    let inner = "let a: Item\nlet b: Inner"
     // The closest type with that name is the one it follows.
-    assert names_by_type("${p}enum Outer { protocol P { associatedtype Inner }\nstruct A: P { } }\nstruct B: P { }") == "B:Item Outer.A:Inner Outer.P:Inner P:Item"
-    assert names_by_type("${p}func f() { struct A: P { } }") == "P:Item"
+    assert names_by_type("${p}enum Outer { protocol P { associatedtype Inner }\nstruct A: P { $inner } }\nstruct B: P { $inner }") == "B:Item Outer.A:Inner Outer.P:Inner P:Item"
+    assert names_by_type("${p}func f() { struct A: P { let a: Item } }") == "P:Item"
+    // What no type in it asks about is left out.
+    assert names_by_type("${p}struct A: P { let a: Other }\nstruct B: P { let a: [Item.Part?] }") == "B:Item P:Item"
 }
 
 test "what a superclass declares hides an alias in its subclasses" {
@@ -221,10 +225,54 @@ test "a repeated inherited name hides the outer alias at every use" {
     assert swift_fits("typed \"String\"", [code])? == "outside"
 }
 
+test "classes only keep the inherited names that their aliases ask about" {
+    let members = ""
+    let children = ""
+    for i in 0..1000 {
+        members.push("typealias V$i = Int\n")
+        children.push("class Child$i: Base { typealias Made = Label\ntypealias Own = V$i }\n")
+    }
+    let read = read_code(.Swift, "a.swift", "typealias Label = String\nclass Base {\n$members}\n$children", false)
+    let .Some(source) = alias_source(read) else {
+        assert false
+        return
+    }
+    let hidden_names: view Vec<HiddenName> = source.file.hidden_names
+    assert hidden_names.len() == 1000
+    for one in hidden_names {
+        assert source.file.type_path(one.around) == one.name.replace("V", "Child")
+    }
+}
+
+test "an alias from another file knows every inherited name it's made of" {
+    let base = "typealias Value = String\ntypealias Label = String\nclass Base { typealias Value = Int\ntypealias Unused = Int }\nclass Middle: Base { }\n"
+    for (child, place, name, expected) in [
+        ("class Child: Middle { typealias Made = NAME }", "Child", "Value", "")
+        ("class Child: Middle { typealias Made = NAME }", "Child", "Label", "a")
+        ("class Child: Middle { struct Part { typealias Made = NAME } }", "Child.Part", "Value", "")
+        ("class Child: Middle { struct Part { typealias Value = Label\ntypealias Made = NAME } }", "Child.Part", "Value", "a")
+        ("class Child: Middle { }\nextension Child { typealias Made = NAME }", "Child", "Value", "")
+        ("class Child: Middle { struct Part { } }\nextension Child.Part { typealias Made = NAME }", "Child.Part", "Value", "")
+        ("typealias Same<T> = T\nclass Child: Middle { typealias Made = Same<NAME> }", "Child", "Value", "")
+        ("typealias Same<T> = T\nclass Child: Middle { typealias Made = Same<NAME> }", "Child", "Label", "a")
+        ("protocol P { associatedtype Value }\nprotocol Q: P { }\nstruct Child: Q { typealias Made = NAME }", "Child", "Value", "")
+        ("protocol P { associatedtype Value }\nextension P { struct Part { typealias Made = NAME } }", "P.Part", "Value", "")
+    ] {
+        let code = "$base${child.replace("NAME", name)}"
+        assert swift_fits("typed \"String\"", ["let a: $place.Made", code.clone()])? == expected
+        assert swift_fits("typed \"String\"", ["let a: $place.Made\n$code"])? == expected
+    }
+    // What calling it gives is looked up in that file too.
+    for (name, expected) in [("Value", ""), ("Label", "a")] {
+        let code = "${base}class Child: Middle { typealias Made = () -> $name }"
+        assert swift_fits("returns \"String\"", ["let a: Child.Made", code])? == expected
+    }
+}
+
 test "a type parameter somewhere else doesn't change what a type gets" {
     let p = "protocol P { }\nextension P { typealias Item = Int }\n"
     for other in ["", "struct Box<Item> { }\n"] {
-        assert names_by_type("$p${other}struct A: P { }\nextension A { }") == ""
+        assert names_by_type("$p${other}struct A: P { let a: Item }\nextension A { var b: Item { c } }") == ""
         assert hidden(.Swift, "$p${other}struct A: P { let a: Item }\nextension A { var b: Item { c } }") == ""
     }
     // Only the extension of a class gets its type parameters, and not what follows that class.
@@ -240,7 +288,7 @@ test "a type parameter somewhere else doesn't change what a type gets" {
 test "many types with their own names don't take long" {
     let code = ""
     for i in 0..3000 {
-        code.push("struct Box$i<T$i> { typealias Value = T$i }\nextension Box$i { }\nprotocol P$i { associatedtype Item$i }\nstruct S$i: P$i { }\n")
+        code.push("struct Box$i<T$i> { typealias Value = T$i }\nextension Box$i { var a: T$i { b } }\nprotocol P$i { associatedtype Item$i }\nstruct S$i: P$i { let a: Item$i }\n")
     }
     let read = read_code(.Swift, "a.swift", move code, false)
     let f: view SourceFile = read.with_aliases()

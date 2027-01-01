@@ -31,7 +31,7 @@ pub fn SourceFile.shadows_alias(f: SourceFile, at: u64, head: str, scopes: TypeS
             if closest != NONE && o <= closest {
                 break
             }
-            if HOME_MARKS.has(f.entities[o].kind()) && f.names_gotten(o, head, scopes).contains(head) {
+            if HOME_MARKS.has(f.entities[o].kind()) && f.gets_name(o, head, scopes) {
                 closest = o
                 break
             }
@@ -150,25 +150,29 @@ pub fn SourceFile.parts_in(f: SourceFile, e: u64, kind: u64) -> Vec<u64> {
     out
 }
 
-/// Every name that hides an alias in one of the entities `kept`, for a file that only has those.
+/// The names that hide an alias from a type written in one of the entities `kept`, for a file that only has those. What no
+/// type there asks about is left out: thousands of classes can each get thousands of names from the same superclass.
 pub fn SourceFile.all_hidden_names(f: SourceFile, kept: Vec<u64>, scopes: TypeScopes) -> Vec<HiddenName> {
     let out: Vec<HiddenName> = [HiddenName { around: one.around, name: one.name.clone() } for one in f.hidden_names]
-    if f.lang != .Swift {
+    if scopes.gettable.len() == 0 {
         return out
     }
-    let around = [e for e in kept if HOME_MARKS.has(f.entities[e].kind())]
-    let (from, to) = f.places(TYPE_PARAMETER)
-    if around.is_empty() || scopes.gettable.len() == 0 && f.hidden_names.is_empty() && from == to {
-        return out
-    }
-    let known: Set<str> = Set.new()
+    let looked_at: Set<str> = Set.new()
     for one in f.hidden_names {
-        let _ = known.insert("${one.around} ${one.name}")
+        let _ = looked_at.insert("${one.around} ${one.name}")
     }
-    for e in around {
-        for name in f.names_gotten(e, "", scopes) {
-            if known.insert("$e $name") {
-                out.push(HiddenName { around: e, name: name.clone() })
+    for e in kept {
+        if !TYPE_NAME_MARKS.has(f.entities[e].kind()) {
+            continue
+        }
+        let written: view str = f.entities[e].name
+        let head = written[..written.find(".") ?? written.len()].clone()
+        if !scopes.gettable.contains(head) {
+            continue
+        }
+        for o in f.owners(e) {
+            if HOME_MARKS.has(f.entities[o].kind()) && looked_at.insert("$o $head") && f.gets_name(o, head, scopes) {
+                out.push(HiddenName { around: o, name: head.clone() })
             }
         }
     }
@@ -180,7 +184,7 @@ priv struct PathNames {
     /// The declaration of the type, or `NONE` when only extensions of it are here.
     declared: u64 = NONE
     /// The type parameters and associated types, which extensions get.
-    own: Vec<str> = []
+    own: Set<str> = Set.new()
     /// The associated types and the aliases for some associated type, which whatever follows it gets.
     given: Set<str> = Set.new()
     /// The types and aliases declared directly in it.
@@ -235,7 +239,7 @@ pub fn TypeScopes.of(f: SourceFile) -> TypeScopes {
         let _ = associated.insert(one.name.clone())
         let _ = out.gettable.insert(one.name.clone())
         if number_of.lookup(one.around) is .Some(number) {
-            out.all[number].own.push(one.name.clone())
+            let _ = out.all[number].own.insert(one.name.clone())
             let _ = out.all[number].given.insert(one.name.clone())
         }
     }
@@ -243,7 +247,7 @@ pub fn TypeScopes.of(f: SourceFile) -> TypeScopes {
     for place in from..to {
         let e = f.entities[f.at_place(place)]
         if number_of.lookup(e.inside()) is .Some(number) {
-            out.all[number].own.push(e.name.clone())
+            let _ = out.all[number].own.insert(e.name.clone())
             let _ = out.gettable.insert(e.name.clone())
         }
     }
@@ -301,32 +305,32 @@ priv fn TypeScopes.number_named(scopes: TypeScopes, written: str, scope: str) ->
     scopes.numbers.lookup(written)
 }
 
-/// The names that type or extension `e` gets from what it extends or follows. Some can be there more than once.
-/// A class can have thousands of types and as many uses of one, so with a `head` only that one is taken from superclasses.
-priv fn SourceFile.names_gotten(f: SourceFile, e: u64, head: str, scopes: TypeScopes) -> Vec<str> {
-    let out: Vec<str> = []
+/// Whether type or extension `e` gets `name` from what it extends or follows.
+priv fn SourceFile.gets_name(f: SourceFile, e: u64, name: str, scopes: TypeScopes) -> bool {
     let path = f.type_path(e)
     if f.entities[e].kind() != EXTENSION {
-        scopes.add_followed(path, path, head, mut out)
-        return out
+        return scopes.follows_one_with(name, path, path)
     }
     // `extension Outer.Inner` also sees what `Outer` has.
     let from = path.clone()
     while !path.is_empty() {
-        if scopes.numbers.lookup(path) is .Some(number) {
-            for name in scopes.all[number].own {
-                out.push(name.clone())
-            }
+        if scopes.numbers.lookup(path) is .Some(number) && scopes.all[number].own.contains(name) {
+            return true
         }
-        scopes.add_followed(path, from, head, mut out)
+        if scopes.follows_one_with(name, path, from) {
+            return true
+        }
         path = outer_path(path)
     }
-    out
+    false
 }
 
-/// Adds what the type at `path` gets from everything that it follows. `from` is that type, or one in it that's looked from.
-priv fn TypeScopes.add_followed(scopes: TypeScopes, path: str, from: str, head: str, mut out: Vec<str>) {
-    let .Some(number) = scopes.numbers.lookup(path) else { return }
+/// Whether the type at `path` gets `name` from anything that it follows. `from` is that type, or one in it that's looked from.
+priv fn TypeScopes.follows_one_with(scopes: TypeScopes, name: str, path: str, from: str) -> bool {
+    let .Some(number) = scopes.numbers.lookup(path) else { return false }
+    // With its own alias, the type says itself what an associated type is.
+    let is_given = scopes.all[number].given.contains(name)
+    let closest = scopes.closest_with(name, from)
     // Generated code can have a long line of protocols, so this doesn't call itself.
     let seen: Set<u64> = Set.new()
     let _ = seen.insert(number)
@@ -336,25 +340,18 @@ priv fn TypeScopes.add_followed(scopes: TypeScopes, path: str, from: str, head: 
         if !seen.insert(next) {
             continue
         }
-        for name in scopes.all[next].given.items_view() {
-            // With its own alias, the type says itself what it is.
-            if !scopes.all[number].given.contains(name) {
-                out.push(name.clone())
-            }
+        if !is_given && scopes.all[next].given.contains(name) {
+            return true
         }
-        let inherited: view Set<str> = scopes.all[next].inherited
-        let names: Vec<str> = if head.is_empty() { inherited.items_view().to_vec() } else if inherited.contains(head) { [head.clone()] } else { [] }
-        for name in names {
-            let closest = scopes.closest_with(name, from)
-            // A closer one overrides it, and in a class inside of its own superclass it's the same one.
-            if closest.len() < path.len() && (closest.is_empty() || scopes.numbers.lookup(closest) != .Some(next)) {
-                out.push(name.clone())
-            }
+        // A closer one overrides it, and in a class inside of its own superclass it's the same one.
+        if scopes.all[next].inherited.contains(name) && closest.len() < path.len() && (closest.is_empty() || scopes.numbers.lookup(closest) != .Some(next)) {
+            return true
         }
         for more in scopes.all[next].follows {
             left.push(more)
         }
     }
+    false
 }
 
 /// The path of the closest type from `path` outwards that has `name` directly in it, or nothing.
