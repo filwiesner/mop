@@ -19,22 +19,6 @@ const WORDS_TEXT: str = """
       }
     }
 
-    matcher typed(Thing, name) {
-      reason "Has this type: it says so, or it's clear from the rest of the file, as in `val state = Foo()`. For types without a name there are the words `function-type` and `tuple`."
-      when {
-        any {
-          all {
-            Thing has type Type
-            Type named name
-          }
-          all {
-            Thing is property
-            Thing inferred name
-          }
-        }
-      }
-    }
-
     matcher mentions(Call, Thing) {
       reason "Passes this, or something made from it, to the call. What's in lambdas doesn't count."
       when {
@@ -47,28 +31,6 @@ const WORDS_TEXT: str = """
           all {
             Value contains-directly call Inner
             Inner named Thing
-          }
-        }
-      }
-    }
-
-    matcher returns(Code, name) {
-      reason "Returns this type: it says so, or it's clear from the rest of the file, as in `fun load() = Foo()`. For something with a function type, what that returns. Also takes `function-type` and `tuple`."
-      when {
-        any {
-          all {
-            any {
-              Code has result Result
-              all {
-                Code has type Type
-                Type has result Result
-              }
-            }
-            Result named name
-          }
-          all {
-            Code is function
-            Code inferred name
           }
         }
       }

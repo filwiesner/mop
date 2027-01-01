@@ -371,12 +371,16 @@ Item is nullable
 
 - `(Int) -> Unit` has no name. It's a `function-type`, with an `input` for each parameter, a `result`, and in Kotlin maybe
   a `receiver`, as in `RowScope.() -> Unit`. Swift's `(Int, Int)` is a `tuple`, with a `type-argument` for each value.
-  Both words go without quotes: `Type is function-type`, `Param typed function-type`, `Fun returns tuple`.
+  Both words go without quotes: `Type is function-type`, `Param typed function-type`, `Fun returns tuple`. So does
+  `nullable`: `Param typed nullable`.
 - Swift's `[Int]` is named `"Array"`, `[String: Int]` is `"Dictionary"` and `()` is `"Void"`. To find only one way of
   writing it, use `written`: `Type written /^Array</`.
 - `some View` and `any View` are both named `"View"`, and are `"some"` and `"any"`. Swift's `View!` is `forced`.
 - A function that doesn't say what it returns still has a `result` named `"Unit"` or `"Void"`, but that isn't
   `written` as anything.
+- The names that `mop` makes up for `[Int]`, `[String: Int]`, `()` and an unwritten result aren't looked up, so a
+  `typealias Array<T> = Box<T>` or `typealias Unit = String` doesn't change what those are. Where the code says `Array<Int>`
+  or `Unit`, the alias counts.
 - In Swift, `protocol A: B, C`, `protocol A: B & C` and `protocol A where Self: B & C` mean the same, so each has the
   supertypes `B` and `C`. An extension's `where Self: B` is only a condition, which rules can't see yet.
 - A `type-parameter` has a `type` for each thing it has to be: `T` in `<T : Shape>` has the type `Shape`, and in Swift's
@@ -393,12 +397,132 @@ fun load() = listOf("a", "b")       // returns "List"
 - `mop` understands a constructor, a text, number or `true`, a cast, a comparison, a function or property from the
   same file, and Kotlin's own functions such as `listOf`. A call that starts with a capital letter counts as a
   constructor.
-- It doesn't look into other files or libraries, so `val stops = repository.stops()` has no type. Neither does anything
-  that isn't clear, such as an `if` or a chain of calls.
+- It doesn't infer a call's result from another file or a library, so `val stops = repository.stops()` has no type.
+  Neither does anything that isn't clear, such as an `if` or a chain of calls.
 - That's why `not Property typed "Foo"` is also true when the type isn't known. To report something because of the type
   it has, say which types are wrong instead of which are right.
-- `has type` and `has result` only find types that are written down, and `inferred` only the others.
+- `has type` and `has result` don't find types that were worked out. To find only those, add `not`:
+
+  ```
+  Property is property
+  Property typed "List"
+  not Property has type Type
+  ```
+
+  For a function:
+
+  ```
+  Fun is function
+  Fun returns "List"
+  not Fun has result Result
+  ```
+
+  Keep `Fun is function`: a parameter with a function type can satisfy the other two lines too. Kotlin block bodies
+  and Swift functions have a `result` even for an unwritten `"Unit"` or `"Void"`. The second example finds Kotlin
+  expression bodies such as `fun load() = listOf("a")`.
 - `mop facts FILE` shows the types it worked out, as in `inferred=List`.
+
+### Type aliases
+
+A `typealias` gives a type another name. Rules can check the type where the alias is used.
+
+`is`, `has` and `named` are about the code as it's written. `typed`, `returns` and `resolves-to` are about
+what the type means, so they follow aliases, including those in other project files:
+
+| About the code | About the type |
+|---|---|
+| `Type named "Username"` | `Type resolves-to "String"` |
+| `Property is nullable`, `Type is nullable`: there's a `?` right there | `Property typed nullable`, `Fun returns nullable`, `Type resolves-to nullable` |
+| `Type is function-type`, `Type is tuple` | `Property typed function-type`, `Fun returns tuple`, `Type resolves-to function-type` |
+
+`written`, `extends` and `returns-value` don't follow aliases either. With `typealias Done = Unit`, `fun save(): Done` still
+counts as returning a value.
+
+For example:
+
+```kotlin
+typealias Saved = String?
+typealias Username = Saved
+val name: Username = null
+val copy = name
+```
+
+Both properties are `typed "Username"`, `typed "Saved"`, `typed "String"` and `typed nullable`. Neither `is nullable`,
+because there's no `?` on them. Only `name` has a written type, so `not Property has type Type` leaves just `copy`. To check
+the spelling, use `Property has type Type` and `Type named "Username"` or `Type written "Username"`. There's just one
+such `type`, on `name`.
+
+The result of `as?` can be null even when its target type has no `?`. In `val label = value as? String`,
+both `label` and `val copy = label` match `typed nullable`. The written `String` doesn't match
+`Type is nullable`. Swift's `if let`, `guard let` and `while let` take one null away: with
+`if let label = value as? String`, `label` isn't `typed nullable`.
+
+With `typealias Callback<T> = (T) -> Unit` and `typealias OnClick = Callback<Int>`, a parameter of type `OnClick`
+is `typed function-type` and `returns "Unit"`. The parameter's written type `OnClick` has no `input` or `result`.
+The same applies to Swift aliases for function types and tuples.
+
+For example, `kotlin.no-swallowed-cancellation` checks for a broad `catch` in a coroutine. With
+`typealias Failure = Exception` in another file, `catch (e: Failure)` still matches `Catch typed "Exception"`.
+
+Lookup uses the scope and imports where each name appears. It stops at a cycle, after 128 expansions or when there's
+no clear declaration. Swift files are treated as one module. Rules can't see Swift's `associatedtype`. A conformance or
+generic extension split across files can hide a name that mop still takes for an alias.
+
+- **Qualified names.** Mop looks up `Box.Value` as a whole. With `typealias Alias = Box`, it won't expand the
+  `Alias` part of `Alias.Value`. A rule can miss that `Alias.Value` stands for `String` even when it knows
+  `Box.Value` does.
+- **Inherited Swift types.** A type or alias in a superclass hides an alias with the same name outside of the class.
+  Mop knows that when both classes are in the same file, but doesn't look up what the inherited name stands for. When
+  the superclass is in another file, it can still take the name for the outer alias.
+- **Nested Swift optionals.** Mop tracks whether a type can be null, without counting every `?`. After unwrapping
+  `String??` once, `typed nullable` can miss that the value is still optional.
+- **Overloads.** When two functions in the same scope both return `Label`, mop can follow `Label` through a call
+  to either one. If the annotations differ, for example `Box<Int>` and `Box<String>`, it can keep the name
+  `Box` without knowing which argument was used.
+
+#### Comparing a type yourself
+
+`typed` starts from a declaration. For a type inside another one, or a supertype, there's `resolves-to`. It's true of the
+name that's written and of everything that's an alias for:
+
+```
+Property has type Type
+Type has type-argument Item
+Item resolves-to "String"
+```
+
+That finds `List<Username>` as well as `List<String>`. `Class has supertype Parent` with `Parent resolves-to "Base"` is
+`extends` that follows aliases. `resolves-to` needs a type that's written down.
+
+#### What calling something gives
+
+`returns` works for a function, for a function type, and for everything that has one, such as a parameter or property. With
+`typealias Load = () -> Username`, `val load: Load` and its written type both `returns "String"`, and so does
+`val copy = load`.
+
+For a function, it's about the function's own result. With `fun make(): Load`, `make` `returns function-type` and not
+`returns "String"`. Its `result` does: `Make has result Result`, `Result returns "String"`.
+
+`nullable` is about the same type. With `val find: () -> User?`, `find` `returns nullable`, but isn't `typed nullable`. With
+`val find: (() -> User)?` it's the other way around.
+
+#### Coming from mop 0.2.3
+
+Rules you already have can report more or less than before:
+
+- **`typed` and `returns` follow aliases.** With `not`, they find less.
+- **`returns` knows inferred function types, also without aliases.** With `val load: () -> String`, `val copy = load` also
+  `returns "String"`.
+- **`typed` and `returns` are verbs.** Replace `returns(Fun, "String")` with `Fun returns "String"`, and the same for
+  `typed`. See `mop verbs` for their arguments.
+- **`inferred` is gone.** Specify the kind as in the [examples above](#types). For a property, use `Property typed "String"`
+  and `not Property has type Type`. For a function, use `Fun returns "String"` and `not Fun has result Result`.
+  To negate the check, keep the kind outside `not { }` and put both other conditions inside.
+
+`is nullable` still means a `?` in the code. Use `typed nullable` or `returns nullable` to also find aliases and inferred
+types.
+
+Run `mop check` after updating. Entries in `.mop/ignore` that no longer match anything are pointed out.
 
 ## Comments
 
@@ -472,8 +596,10 @@ folder with `.mop` or `.git`:
 | `Fun used-in team.screen` | Does something that `team.screen` finds use this Kotlin function or Swift type? | name |
 | `Fun used-outside team.screen` | Does something else use it? | name |
 | `State is passed` | Does a call give this Swift property a value by name, as in `Row(isOpen: true)`? | names of the type and property |
+| `Param typed "String"`, and others that [follow type aliases](#type-aliases) | Is the type an alias for this? | name, scope and imports |
 
-They read all of it, also when you check one file or folder. Findings are only reported in what you check.
+These conditions can make `mop` read the whole project even when you check one file or folder. For type comparisons
+alone it searches other files in the same language for aliases. Findings are only reported in what you check.
 
 ### From a call to its function
 
@@ -640,11 +766,11 @@ matcher team.launches-in(Call, name) {
 ```
 
 Any matcher whose first parameter is code can be used like a verb: `Button team.launches-in "onClick"` is the same as
-`team.launches-in(Button, "onClick")`. Many of mop's own words are made this way, such as `typed`, `annotated` and
-`returns`, and `mop show typed` prints how. Names without a dot belong to mop, so that new words never clash with yours.
+`team.launches-in(Button, "onClick")`. Some of mop's own words are made this way, such as `annotated` and
+`extends`, and `mop show extends` prints how. Names without a dot belong to mop, so that new words never clash with yours.
 
 Names from the code go in quotes there too. Without quotes, a matcher only takes mop's own words: a kind, as in
-`Call takes call Work`, or `function-type` and `tuple`.
+`Call takes call Work`, or `function-type`, `tuple` and `nullable`.
 
 ### Private matchers
 
@@ -744,9 +870,10 @@ A rule that runs into one of these finds too little or too much, and nothing say
   `property` or `parameter` to go with it.
 - **When code runs.** A lambda may run now, later, often or never, and [`runs-before`](#order) doesn't know about rounds
   of a loop.
-- **Most types**, unless they're [clear from the file](#types).
+- **Most types**, unless they're [clear from the file](#types). Of a library's type aliases, only the name is known.
 - **Declarations in other files.** `Param has type Type` and `Type named Model` find a class only in the same file. Just
-  the conditions [about the whole project](#one-file-or-the-whole-project) go further, and of those only
+  the conditions [about the whole project](#one-file-or-the-whole-project) go further, such as `typed` for
+  [type aliases](#type-aliases), and of those only
   `Call calls Helper` gives a name to what's there.
 - **Calls that [aren't clear](#from-a-call-to-its-function)**, and the code of libraries.
 

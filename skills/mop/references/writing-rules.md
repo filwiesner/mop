@@ -107,8 +107,9 @@ rule shop.no-run-blocking {
 | a part of it | `Fun has parameter Param`, `Call has argument Arg`, `Arg has lambda Block` |
 | that a function has code, unlike an `abstract` one | `Fun has body Body` |
 | that a property is computed, or what it does when it changes | `Prop has accessor Getter`, `Getter named "get"`. In Kotlin also `not Getter uses "field"`, because with that it stores a value |
-| its type | `Param typed "Modifier"`, `Fun returns "Flow"`. Without quotes for types that have no name: `Param typed function-type`, `Fun returns tuple` |
-| a supertype, as written on the class itself | `Type extends "ViewModel"` |
+| its type | `Param typed "Modifier"`, `Fun returns "Flow"`. Without quotes: `Param typed function-type`, `Fun returns tuple`, `Param typed nullable` |
+| what calling a parameter or property gives | `Param returns "Unit"` |
+| a supertype, as written on the class itself | `Type extends "ViewModel"`. Through aliases: `Type has supertype Parent`, `Parent resolves-to "ViewModel"` |
 | an annotation | `Fun annotated "Composable"` |
 | anywhere inside it | `Fun contains call Inner` |
 | inside it, but not in a lambda or branch | `Fun contains-directly return Out` |
@@ -243,9 +244,35 @@ not {
 `val state = Foo()`. `val names = repository.load()` has none, and `not Names typed "List"` is true for it. So say which
 types are wrong, not which are right. `mop facts FILE | grep inferred` shows what it worked out.
 
+**Inferred types.** Combine type comparisons with the absence of a written type:
+
+```
+Prop is property
+Prop typed "String"
+Prop typed nullable
+not Prop has type Type
+```
+
+For functions, use `Fun is function`, `Fun returns "Flow"` and `not Fun has result Result`. Keep the kind to exclude
+callbacks. An implicit `Unit` or `Void` counts as a `result`. To find inferred `Unit`, use `Fun returns "Unit"` with
+`not Fun has result Result`. Don't use `returns-value`: it excludes `Unit` and `Void`.
+
 **`has` or `contains`.** Parts and members use `has`. Code inside a body uses `contains`.
 
 **`named` or `written`.** `scope.launch { }` is `named "launch"`. It's `written "scope.launch"`.
+
+**What's written or what it means.** After 0.2.3, `typed`, `returns` and `resolves-to` follow type aliases, also
+from other files. `is`, `has`, `named`, `written`, `extends` and `returns-value` only look at the code. With
+`typealias Saved = String?`:
+
+- `val name: Saved` is `typed "Saved"`, `typed "String"` and `typed nullable`, and so is `val copy = name`. Neither
+  `is nullable`, because there's no `?` on them.
+- `fun load(): Saved` `returns "String"` and `returns nullable`.
+- For the name in the code, use `Property has type Type` and `Type named "Saved"`.
+- For a type you've named yourself, such as a type argument or supertype, use `Item resolves-to "String"`.
+
+**`returns` is about what a call gives.** For `val load: () -> User`, `Load returns "User"`, and so does its type. For a
+function it's the function's own result: `fun make(): () -> User` `returns function-type`, not `returns "User"`.
 
 **`calls` or `named`.** `Call calls Helper` finds the function that's really called, in any file. `Call named Helper` only
 compares names in one file, so `model.edit()` fits every `edit()`.
@@ -333,8 +360,11 @@ Tell the person when one of these matters for the guideline. Also put it in a co
   `val (a, b) = pair`. Only the code that uses them is there, as a `reference`. There's no `property` or `parameter` for
   them.
 - **When a lambda runs**, or whether it does, and what an earlier round of a loop did.
-- **Most types** that aren't written down, and the code of libraries.
-- **Declarations in other files.** `Param has type Type` and `Type named Model` find a class only in the same file.
+- **Most types** that aren't written down, and the code of libraries, including its type aliases.
+- **Aliases used as qualifiers.** With `typealias Alias = Box`, mop doesn't expand `Alias` in `Alias.Value`.
+  In Swift it can also miss that a value is still optional after unwrapping a nested optional once.
+- **Declarations in other files**, apart from what [type aliases](#easy-mistakes) stand for. `Param has type Type` and
+  `Type named Model` find a class only in the same file.
   `Call calls Helper` does go to a function in another file. `Call calls shop.some-matcher`, `used-in` and
   `used-outside` look at the whole project too, but don't give you a name for what's there.
 

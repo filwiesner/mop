@@ -174,7 +174,7 @@ test "broken code never hangs or crashes the parser" {
 
 /// `Marks` has one bit for each.
 test "there are few enough kinds and words" {
-    assert KIND_COUNT + count_words(WORDS) <= 128
+    assert KIND_COUNT + count_words(WORDS) <= BUILTIN_NAME
 }
 
 test "Kotlin can have any character in it" {
@@ -631,13 +631,14 @@ test "Swift code says which types it mentions, and where" {
         }
         extension Home { static let all = [Side.self, Host<Main>(Main.init)] }
         #Preview { let x = Home() }
+        struct Row { typealias Made = Side }
         """, false)
     let found: Vec<str> = []
     for m in f.mentions {
         found.push("${if m.owner == NONE { "-" } else { f.entities[m.owner].name }}:${m.name}")
     }
-    assert std.text.join(found, " ") == "Home:View row:Row body:View body:Card body:Header body:Name all:Side all:Host all:Main Preview:Home"
-    assert outline(f).ends_with("macro Preview\n  property x local\n    call Home\n")
+    assert std.text.join(found, " ") == "Home:View row:Row body:View body:Card body:Header body:Name all:Side all:Host all:Main Preview:Home Row:Made Row:Side"
+    assert outline(f).ends_with("macro Preview\n  property x local\n    call Home\nstruct Row top-level\n")
 }
 
 test "Swift calls keep their receiver and argument names" {
@@ -880,6 +881,51 @@ test "types in Swift" {
     assert f.names_in(0, "type-argument") == ["B"]
     let both = read_all(.Swift, "a.swift", "class A: @unchecked Sendable & B { }", false)
     assert [both.entities[e.inside].name.clone() for e in both.entities if e.kind == "annotation" && e.name == "unchecked"] == ["Sendable", "B"]
+}
+
+/// What's only there for looking up types, with its code.
+priv fn whole(f: Reading) -> Reading {
+    let out = f.whole[0].clone()
+    out.src = f.src.clone()
+    out
+}
+
+test "type aliases are set aside" {
+    let f = kotlin("@A(1) internal typealias B<@C T> = D<T>?\nclass E { private typealias F = (G) -> H }\nfun i() { j() }\n")
+    assert f.error_at is .None && f.type_aliases == ["B", "F"]
+    assert outline(f) == "class E top-level\nfunction i: Unit top-level\n  call j\n" && types(f) == ""
+    assert outline(whole(f)) == "typealias B: D @A internal top-level nullable\nclass E top-level\n  typealias F private\nfunction i: Unit top-level\n  call j\n"
+    assert types(whole(f)) == "type-parameter @C T; type D<T>? (nullable); type-argument T; type (G) -> H (function-type); input G; result H"
+    let s = read_all(.Swift, "a.swift", "@A typealias B<T> = [T: (C, d: D)] where T: E\nprotocol F { associatedtype G: H = (I, J); typealias K = G }\nfunc l() { typealias M = N; o() }\n", false)
+    assert s.error_at is .None && s.type_aliases == ["B", "G", "K", "M"]
+    assert outline(s) == "protocol F top-level\nfunction l: Void top-level\n  call o\n" && types(s) == ""
+    assert outline(whole(s)) == "typealias B: Dictionary @A top-level\nprotocol F top-level\n  typealias K: G\nfunction l: Void top-level\n  typealias M: N local\n  call o\n"
+    assert types(whole(s)) == "type-parameter T; type E; type [T: (C, d: D)]; type-argument T; type-argument (C, d: D) (tuple); type-argument C; type-argument D; type G; type N"
+    // What's in front of one documents it, and isn't a comment.
+    for (lang, code) in [(Lang.Kotlin, "/** A. */\ntypealias B = C\n// D\n"), (Lang.Swift, "/// A.\ntypealias B = C\n// D\n")] {
+        let one = read_all(lang, "a", code.clone(), false)
+        assert [one.written(i) for i in 0..one.entities.len() if one.entities[i].kind is "doc" | "comment"] == ["D"]
+    }
+    // A comment in one is in what's around it. Everything after it still points at the right place.
+    for lang in [Lang.Kotlin, .Swift] {
+        let code = if lang == .Kotlin { "class A { typealias B = /* C */ (D) -> E\nfun f() { if (g) { h() } else { i() } } }" } else { "class A { typealias B = /* C */ (D) -> E\nfunc f() { if g { typealias J = K; h() } else { i() } } }" }
+        let one = read_all(lang, "a", code, false)
+        assert notes(one) == "/* [A]: C"
+        for i in 0..one.entities.len() {
+            let e = one.entities[i]
+            assert e.next > i && e.next <= one.entities.len() && (e.inside == NONE || (e.inside < i && one.entities[e.inside].next >= e.next))
+            let same = one.whole[0].entities[one.numbers[i]]
+            assert same.kind == e.kind && same.name == e.name && same.at == e.at
+        }
+        assert one.arms.len() == 2
+        for a in one.arms {
+            assert one.entities[a.from].kind == "branch" && one.entities[a.from].next == a.to
+        }
+    }
+    for code in ["typealias", "typealias A", "typealias A =", "typealias A<", "typealias = B", "typealias A = (B, ", "typealias A = (B) ->"] {
+        assert kotlin("@C $code").entities.is_empty()
+        assert read_all(.Swift, "a.swift", "@C $code", false).entities.is_empty()
+    }
 }
 
 test "modifiers in Kotlin" {

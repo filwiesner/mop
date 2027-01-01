@@ -18,6 +18,26 @@ const MOST_HOPS: u64 = 5
 const FUNCTION_TYPE: u64 = term("function-type")
 const TUPLE: u64 = term("tuple")
 
+/// What's known of whether something can be null, apart from what its type says.
+@derive(Copy, Eq)
+pub enum Nullability {
+    /// Only its type says so.
+    AsWritten
+    /// `a as? Foo` can be null, though `Foo` can't.
+    Always
+    /// Swift's `if let` takes the null away.
+    Never
+}
+
+/// A type that isn't written where it's asked about.
+pub struct Inferred {
+    /// A `type_label`. Empty when the type isn't clear.
+    name: str = ""
+    /// The annotation or constructor that gave the name, for its scope and type arguments, or `NONE`.
+    origin: u64 = NONE
+    nullability: Nullability = .AsWritten
+}
+
 /// What type `t` is called. One without a name goes by mop's word for it, as in `<tuple>`. Names in code can't start
 /// with a `<`.
 priv fn SourceFile.type_label(f: SourceFile, t: u64) -> str {
@@ -27,68 +47,89 @@ priv fn SourceFile.type_label(f: SourceFile, t: u64) -> str {
 
 /// The type of a property or function that doesn't say it, or nothing when that isn't clear. It's a `type_label`.
 pub fn SourceFile.inferred_type(f: SourceFile, e: u64) -> str {
+    f.inferred_at(e).name
+}
+
+/// The same with where it's from.
+pub fn SourceFile.inferred_at(f: SourceFile, e: u64) -> Inferred {
     let kind = f.entities[e].kind()
     if kind != PROPERTY && kind != FUNCTION {
-        return ""
+        return Inferred {}
     }
-    if f.has_part(e, if kind == FUNCTION { RESULT } else { TYPE }) { "" } else { f.type_of_value(e, MOST_HOPS) }
+    if f.has_part(e, if kind == FUNCTION { RESULT } else { TYPE }) { Inferred {} } else { f.type_of_value(e, MOST_HOPS) }
 }
 
 /// The type something is declared with, or the one it's inferred to have.
 pub fn SourceFile.type_of(f: SourceFile, e: u64, hops: u64) -> str {
+    f.type_at_origin(e, hops).name
+}
+
+priv fn SourceFile.type_at_origin(f: SourceFile, e: u64, hops: u64) -> Inferred {
     let one = f.entities[e]
     // The type that's written is of one of them.
     if f.has_modifier(e, "vararg") || f.has_modifier(e, "...") {
-        return ""
+        return Inferred {}
     }
     let written = f.part_of(e, if one.kind() == FUNCTION { RESULT } else { TYPE })
     if written == NONE {
-        return if one.kind() == PARAMETER || hops == 0 { "" } else { f.type_of_value(e, hops - 1) }
+        return if one.kind() == PARAMETER || hops == 0 { Inferred {} } else { f.type_of_value(e, hops - 1) }
     }
     let name = f.type_label(written)
     // The `T` in `fun <T> load(): T` is up to the caller.
     for i in e + 1..one.next() {
         if f.entities[i].kind() == TYPE_PARAMETER && f.entities[i].inside() == e && f.entities[i].name == name {
-            return ""
+            return Inferred {}
         }
     }
-    name
+    Inferred { name, origin: written }
 }
 
 /// The type of what a property starts with, or of what `fun a() = …` returns.
-priv fn SourceFile.type_of_value(f: SourceFile, e: u64, hops: u64) -> str {
+priv fn SourceFile.type_of_value(f: SourceFile, e: u64, hops: u64) -> Inferred {
     let one = f.entities[e]
     if one.kind() == PROPERTY {
         // Without a starting value, it's a getter or `by lazy { }`. Swift's `(a, b)` takes something apart.
         let start = f.part_of(e, DEFAULT)
         if start == NONE || one.name.starts_with("(") {
-            return ""
+            return Inferred {}
         }
         let value = f.entities[start]
         if value.is(STRING) {
-            return "String"
+            return Inferred { name: "String" }
         }
         if value.is(BOOLEAN) {
-            return truth(f.lang)
+            return Inferred { name: truth(f.lang) }
         }
         if value.is(NUMBER) {
-            return number_type(f.written(start), f.lang)
+            return Inferred { name: number_type(f.written(start), f.lang) }
         }
     }
     let values = f.values_of(e)
     if values.len() != 1 {
-        return ""
+        return Inferred {}
     }
     let c = values[0]
     let kind = f.entities[c].kind()
+    let out = Inferred {}
     if kind == OPERATION {
-        f.type_of_operation(c)
+        out.name = f.type_of_operation(c)
+        if f.entities[c].name is "as" | "as?" | "as!" {
+            out.origin = f.part_of(c, TYPE)
+            out.nullability = if f.entities[c].name == "as?" { .Always } else { .AsWritten }
+        }
     } else if kind == REFERENCE {
         let d = f.declaration_of(c)
-        if d == NONE { "" } else { f.type_of(d, hops) }
+        if d != NONE {
+            out = f.type_at_origin(d, hops)
+        }
     } else {
-        f.type_of_call(c, e, hops)
+        out = f.call_type_at(c, e, hops)
     }
+    if one.kind() == PROPERTY && one.inside() != NONE && f.entities[one.inside()].kind() == CONDITION {
+        // `if let a = b` takes one null away. After `as?` that's the cast's own, and its target can still be nullable.
+        out.nullability = if out.nullability == .Always { .AsWritten } else { .Never }
+    }
+    out
 }
 
 priv fn truth(lang: Lang) -> str {
@@ -132,6 +173,10 @@ pub fn SourceFile.type_of_operation(f: SourceFile, o: u64) -> str {
 
 /// `user` is the declaration that starts with call `c` or returns it.
 pub fn SourceFile.type_of_call(f: SourceFile, c: u64, user: u64, hops: u64) -> str {
+    f.call_type_at(c, user, hops).name
+}
+
+priv fn SourceFile.call_type_at(f: SourceFile, c: u64, user: u64, hops: u64) -> Inferred {
     let name = f.entities[c].name.clone()
     let has_receiver = f.has_part(c, RECEIVER)
     let is_init = f.lang == .Swift && name.ends_with(".init")
@@ -142,35 +187,35 @@ pub fn SourceFile.type_of_call(f: SourceFile, c: u64, user: u64, hops: u64) -> s
         // The type it's in.
         for o in f.owners(c) {
             if TYPE_MARKS.has(f.entities[o].kind()) || f.entities[o].kind() == EXTENSION {
-                return f.entities[o].name.clone()
+                return Inferred { name: f.entities[o].name.clone() }
             }
         }
-        return ""
+        return Inferred {}
     }
     let is_type = names_of(name).all({ n => starts_large(n) })
     if is_type && (is_init || name.contains(".")) {
-        return name
+        return Inferred { name, origin: c }
     }
     if has_receiver {
         // Only something in this very object is known.
         if name.starts_with("self.") {
             name = name[5..].clone()
         } else if f.entities[f.part_of(c, RECEIVER)].name != "this" {
-            return ""
+            return Inferred {}
         }
     }
     if name.is_empty() || name.contains(".") {
-        return ""
+        return Inferred {}
     }
     let (is_declared, found) = f.result_of(name, c, hops)
     if is_declared || has_receiver {
         return found
     }
     if !is_type {
-        return if f.lang == .Kotlin { library_type(name) } else { "" }
+        return Inferred { name: if f.lang == .Kotlin { library_type(name) } else { "" } }
     }
     // `@Composable fun Title() = Text("a")` doesn't give anyone a `Text`.
-    if f.entities[user].kind() == FUNCTION && f.is_composable(user) { "" } else { name }
+    if f.entities[user].kind() == FUNCTION && f.is_composable(user) { Inferred {} } else { Inferred { name, origin: c } }
 }
 
 priv fn starts_large(name: str) -> bool {
@@ -187,19 +232,19 @@ priv fn SourceFile.is_composable(f: SourceFile, e: u64) -> bool {
 }
 
 /// Whether this file declares something that call `c` to `name` could be to, and what that returns if it's clear.
-priv fn SourceFile.result_of(f: SourceFile, name: str, c: u64, hops: u64) -> (bool, str) {
+priv fn SourceFile.result_of(f: SourceFile, name: str, c: u64, hops: u64) -> (bool, Inferred) {
     // A parameter or variable can hold a function.
     for kind in [PROPERTY, PARAMETER] {
         let (from, to) = f.places(kind)
         for place in from..to {
             let d = f.at_place(place)
             if f.entities[d].name == name && f.is_visible(d, c) {
-                return (true, "")
+                return (true, Inferred {})
             }
         }
     }
     let is_declared = false
-    let result = ""
+    let result = Inferred {}
     let (from, to) = f.places(FUNCTION)
     for place in from..to {
         let d = f.at_place(place)
@@ -207,14 +252,36 @@ priv fn SourceFile.result_of(f: SourceFile, name: str, c: u64, hops: u64) -> (bo
             continue
         }
         // What an extension is called on isn't known.
-        let one = if f.has_part(d, RECEIVER) || !f.takes_arguments(d, c) || hops == 0 { "" } else { f.type_of(d, hops) }
-        if one.is_empty() || (is_declared && one != result) {
-            return (true, "")
+        let one = if f.has_part(d, RECEIVER) || !f.takes_arguments(d, c) || hops == 0 { Inferred {} } else { f.type_at_origin(d, hops) }
+        if one.name.is_empty() || (is_declared && one.name != result.name) {
+            return (true, Inferred {})
+        }
+        // Once two overloads disagree, a later one can't restore the lost origin.
+        if !is_declared {
+            result = one
+        } else if result.nullability != one.nullability || !f.same_result(result.origin, one.origin) {
+            result = Inferred { name: one.name.clone() }
         }
         is_declared = true
-        result = one
     }
     (is_declared, result)
+}
+
+/// Two identical result annotations in the same scope mean the same thing. A local declaration
+/// between them or a function's own type parameters could change what a name refers to.
+priv fn SourceFile.same_result(f: SourceFile, a: u64, b: u64) -> bool {
+    if a == b {
+        return true
+    }
+    if a == NONE || b == NONE || f.entities[a].kind() != RESULT || f.entities[b].kind() != RESULT {
+        return false
+    }
+    let (x, y) = (f.entities[a].inside(), f.entities[b].inside())
+    if x == NONE || y == NONE || f.entities[x].kind() != FUNCTION || f.entities[y].kind() != FUNCTION {
+        return false
+    }
+    f.entities[x].parent() == f.entities[y].parent() && !f.entities[x].is(LOCAL) && !f.entities[y].is(LOCAL) &&
+        !f.has_part(x, TYPE_PARAMETER) && !f.has_part(y, TYPE_PARAMETER) && f.written(a) == f.written(b)
 }
 
 /// Whether code at `c` is in what `d` is declared in.

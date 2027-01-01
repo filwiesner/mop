@@ -32,6 +32,21 @@ pub struct Program {
     /// The rules that can report something in another file.
     priv reports_away: Set<u64> = Set.new()
     calls: Calls = Calls {}
+    /// Whether any of the rules that run compares types, and which definitions do, themselves or through others.
+    asks_aliases: bool = false
+    priv comparing: Vec<bool> = []
+    /// The comparisons, each once, and the bits of those that matter to matchers that are followed or to what could be
+    /// found with them.
+    priv questions: Vec<Atom> = []
+    priv followed_questions: u64 = 0
+    aliases: AliasIndex = AliasIndex {}
+    /// By `questions_about_aliases`.
+    alias_questions: u64 = 0
+    /// The numbers of files that asked about a name that turned out to be an alias that could fit. What was found in them
+    /// before that was known can be wrong.
+    priv unsettled: Set<u64> = Set.new()
+    /// Those where it matters to `followed_questions`.
+    priv to_follow: Set<u64> = Set.new()
     /// The files that rules need others for, and those that calls lead to.
     pub files: Vec<SourceFile> = []
     /// The places of those by the numbers of the files.
@@ -44,8 +59,9 @@ pub struct Program {
 
 /// What a file or a project uses. Files and entities are numbers here, because a large project has a million uses.
 priv struct Uses {
-    /// "kotlin name" of a function or "swift name" of a type, and its place in `all`.
-    names: Map<str, u64> = Map.new()
+    /// The names of Kotlin's functions and of Swift's types, and their places in `all`.
+    functions: Map<str, u64> = Map.new()
+    types_by_name: Map<str, u64> = Map.new()
     all: Vec<Vec<Use>> = []
     /// What the uses in each file can be in.
     owners: Vec<Vec<Owner>> = []
@@ -78,8 +94,11 @@ priv struct FileUses {
     /// Kotlin functions and Swift types.
     declared: Vec<(str, u64)> = []
     owners: Vec<Owner> = []
-    /// Names, and the closest owner they're used in. Each is listed once.
-    used: Vec<(str, u32)> = []
+    /// Every name that's used, once, and the place in `used` of its last use.
+    names: Vec<(str, u32)> = []
+    /// The closest owner each name is used in, and the place of the use before it, or `SMALL_NONE`. A name is listed once
+    /// for each owner.
+    used: Vec<(u32, u32)> = []
     passed: Vec<u64> = []
 }
 
@@ -126,6 +145,7 @@ pub fn Program.link(move definitions: Vec<Definition>) -> Program fails { BadDef
     let patterns: Vec<regex.Matcher> = []
     let compiled: Map<str, u64> = Map.new()
     let numbered: u64 = 0
+    let questions: Vec<Atom> = []
     // Before anything changes the order of the lines, which decides what they mean here.
     for d in definitions {
         if d.texts.is_empty() {
@@ -137,7 +157,6 @@ pub fn Program.link(move definitions: Vec<Definition>) -> Program fails { BadDef
         }
     }
     let reports_away = follow_functions(mut definitions)?
-    let called_in: Vec<Lang> = [lang for lang in [Lang.Kotlin, Lang.Swift] if definitions.any({ d => d.follows_calls_in().contains(lang) })]
     add_outlines(mut definitions)
     for d in 0..definitions.len() {
         // Those with texts are only used through their copies.
@@ -146,7 +165,7 @@ pub fn Program.link(move definitions: Vec<Definition>) -> Program fails { BadDef
         }
         for v in 0..definitions[d].variants.len() {
             let conditions = std.mem.take(mut definitions[d].variants[v].conditions)
-            compile_all(mut conditions, mut patterns, mut compiled, mut numbered) catch {
+            compile_all(mut conditions, mut patterns, mut compiled, mut numbered, mut questions) catch {
                 Problem { line, why } => fail BadDefinition { name: definitions[d].name.clone(), problem: Problem { line, why } }
             }
             definitions[d].variants[v].conditions = move conditions
@@ -156,10 +175,10 @@ pub fn Program.link(move definitions: Vec<Definition>) -> Program fails { BadDef
     for i in 0..definitions.len() {
         by_name.insert(definitions[i].name.clone(), i)
     }
-    let asks = definitions.any({ d => asks_for_uses(d) })
     let outlines = [by_name.lookup(outline_of(d.name)) ?? NONE for d in definitions]
-    let p = Program { definitions, originals, patterns, by_name, outlines, asks_for_uses: asks, called_in, reports_away }
-    p.follows = p.followed()
+    let p = Program { definitions, originals, patterns, by_name, outlines, reports_away, questions }
+    p.comparing = [p.behind(d.name).any({ n => p.find(n) is .Some(k) && p.definitions[k].compares_types() }) for d in p.definitions]
+    p.run_only([i for i in 0..p.definitions.len()])
     for d in p.definitions {
         if !d.texts.is_empty() {
             continue
@@ -175,7 +194,7 @@ pub fn Program.link(move definitions: Vec<Definition>) -> Program fails { BadDef
             }
         }
     }
-    for name in p.followed() {
+    for name in p.follows {
         for u in p.behind(name) {
             let .Some(i) = p.find(u) else { continue }
             let negated: Vec<str> = []
@@ -191,6 +210,45 @@ pub fn Program.link(move definitions: Vec<Definition>) -> Program fails { BadDef
         }
     }
     p
+}
+
+/// Says which rules will run, so that nothing is worked out for those that don't.
+pub fn Program.run_only(mut p: Program, rules: Vec<u64>) {
+    p.asks_aliases = rules.any({ r => p.follows_aliases(r) })
+    let reached: Set<str> = Set.new()
+    for r in rules {
+        for n in p.behind(p.definitions[r].name) {
+            let _ = reached.insert(n.clone())
+        }
+    }
+    let follows: Vec<str> = []
+    let called_in: Vec<Lang> = []
+    let uses = false
+    for d in p.definitions {
+        if !reached.contains(d.name) {
+            continue
+        }
+        for v in d.variants {
+            followed_rules(v.conditions, mut follows)
+        }
+        called_in.append_move([lang for lang in d.follows_calls_in() if !called_in.contains(lang)])
+        uses = uses || asks_for_uses(d)
+    }
+    p.follows = follows
+    p.called_in = called_in
+    p.asks_for_uses = uses
+    p.followed_questions = 0
+    for n in reached.items_view() {
+        let .Some(k) = p.find(n) else { continue }
+        if !p.takes_others(k) && !p.follows.contains(n) {
+            continue
+        }
+        for u in p.behind(n) {
+            if p.find(u) is .Some(used) {
+                p.followed_questions = p.followed_questions | p.definitions[used].question_bits()
+            }
+        }
+    }
 }
 
 /// The definitions this was linked from, which can be linked again with others.
@@ -234,7 +292,7 @@ priv fn may_match_dot(text: str) -> bool {
 }
 
 /// Compiles the regexes in some conditions, each only once, and numbers the conditions.
-priv fn compile_all(mut conditions: Vec<Condition>, mut patterns: Vec<regex.Matcher>, mut compiled: Map<str, u64>, mut numbered: u64) fails { Problem } {
+priv fn compile_all(mut conditions: Vec<Condition>, mut patterns: Vec<regex.Matcher>, mut compiled: Map<str, u64>, mut numbered: u64, mut questions: Vec<Atom>) fails { Problem } {
     for i in 0..conditions.len() {
         conditions[i] = match std.mem.replace(mut conditions[i], .Not([])) {
             .Test(a) => {
@@ -243,7 +301,7 @@ priv fn compile_all(mut conditions: Vec<Condition>, mut patterns: Vec<regex.Matc
                 numbered += 1
                 if next.is_regex {
                     next.pattern = compile_once(next.text, next.line, mut patterns, mut compiled)?
-                    if (next.verb is .Named | .Calls | .Inferred) && may_match_dot(next.text) {
+                    if (next.verb is .Named | .Calls || next.compares_type()) && may_match_dot(next.text) {
                         // After the match, there's no dot up to the end.
                         next.reaching = compile_once("(?:${next.text})[^.]*$$", next.line, mut patterns, mut compiled) catch {
                             // With `(?x)`, a comment at the end hides the `)`. The regex itself is fine.
@@ -251,26 +309,29 @@ priv fn compile_all(mut conditions: Vec<Condition>, mut patterns: Vec<regex.Matc
                         }
                     }
                 }
+                if next.compares_type() {
+                    next.number_question(mut questions)
+                }
                 .Test(next)
             }
             .Not(inner) => {
                 let next = inner
-                compile_all(mut next, mut patterns, mut compiled, mut numbered)?
+                compile_all(mut next, mut patterns, mut compiled, mut numbered, mut questions)?
                 .Not(next)
             }
             .Any(inner) => {
                 let next = inner
-                compile_all(mut next, mut patterns, mut compiled, mut numbered)?
+                compile_all(mut next, mut patterns, mut compiled, mut numbered, mut questions)?
                 .Any(next)
             }
             .All(inner) => {
                 let next = inner
-                compile_all(mut next, mut patterns, mut compiled, mut numbered)?
+                compile_all(mut next, mut patterns, mut compiled, mut numbered, mut questions)?
                 .All(next)
             }
             .AtLeast { count, variable, inside, line } => {
                 let next = inside
-                compile_all(mut next, mut patterns, mut compiled, mut numbered)?
+                compile_all(mut next, mut patterns, mut compiled, mut numbered, mut questions)?
                 .AtLeast { count, variable, inside: next, line }
             }
             .Use { matcher, args, texts, gives_text, line } => .Use { matcher, args, texts, gives_text, line }
@@ -454,17 +515,7 @@ priv fn Atom.is_about_passing(a: Atom) -> bool {
     a.verb == .Is && a.term == PASSED
 }
 
-/// The matchers named by `calls`, `used-in` and `used-outside`.
-priv fn Program.followed(p: Program) -> Vec<str> {
-    let out: Vec<str> = []
-    for d in p.definitions {
-        for v in d.variants {
-            followed_rules(v.conditions, mut out)
-        }
-    }
-    out
-}
-
+/// Adds the matchers named by `calls`, `used-in` and `used-outside`.
 priv fn followed_rules(conditions: Vec<Condition>, mut out: Vec<str>) {
     for c in conditions {
         match c {
@@ -644,8 +695,30 @@ pub fn Program.takes_others(p: Program, k: u64) -> bool {
     p.outlines[k] != NONE
 }
 
+/// Whether what this definition finds can change with the type aliases in other files.
+pub fn Program.follows_aliases(p: Program, k: u64) -> bool {
+    p.comparing[k]
+}
+
+/// Whether what a rule found in a file before all aliases were known has to be worked out again.
+pub fn Program.is_unsettled(p: Program, file: u64) -> bool {
+    p.unsettled.contains(file)
+}
+
+/// The numbers of the files that have to be held for what's followed, because of an alias.
+pub fn Program.left_to_hold(p: Program) -> Vec<u64> {
+    [n for n in p.to_follow.items_view() if !p.held.contains(n)]
+}
+
 /// What other files need to know about one, so that most don't have to be kept.
 pub struct Glance {
+    /// The types it declares, and its aliases. Empty when no rule compares types.
+    type_names: Vec<TypeName> = []
+    alias_source: Vec<AliasSource> = []
+    /// Names that imports give to something else.
+    renamed: Vec<str> = []
+    /// By `asked_names`.
+    asked: Vec<u64> = []
     path: str
     lang: Lang
     package: str
@@ -666,6 +739,7 @@ pub fn Program.glance(p: Program, f: SourceFile, rules: Vec<u64>, mut answers: A
     let finds: Vec<Find> = []
     let unsure: Vec<str> = []
     let is_needed = false
+    answers.is_early = p.asks_aliases
     for n in p.follows {
         let .Some(k) = p.find(n) else { continue }
         if p.takes_others(k) {
@@ -681,7 +755,21 @@ pub fn Program.glance(p: Program, f: SourceFile, rules: Vec<u64>, mut answers: A
     for r in rules {
         is_needed = is_needed || (p.takes_others(r) && p.could_find(r, f, mut answers))
     }
-    Glance { path: f.path.clone(), lang: f.lang, package: f.package.clone(), uses: if p.asks_for_uses { uses_in(f) } else { FileUses {} }, calls: if p.called_in.contains(f.lang) { [calls_in(f)] } else { [] }, finds, unsure, is_needed }
+    let out = Glance { path: f.path.clone(), lang: f.lang, package: f.package.clone(), uses: if p.asks_for_uses { uses_in(f) } else { FileUses {} }, calls: if p.called_in.contains(f.lang) { [calls_in(f)] } else { [] }, finds, unsure, is_needed }
+    if p.asks_aliases {
+        out.type_names = type_names(f)
+        out.renamed = [i.name.clone() for i in f.aliases]
+        if alias_source(f) is .Some(source) {
+            out.alias_source.push(source)
+        }
+        out.take_asked(answers)
+    }
+    out
+}
+
+/// Takes what's been asked about the file so far. Rules can ask more after the glance.
+pub fn Glance.take_asked(mut g: Glance, answers: Answers) {
+    g.asked = answers.asked_names()
 }
 
 priv fn Program.could_find(p: Program, k: u64, f: SourceFile, mut answers: Answers) -> bool {
@@ -695,7 +783,7 @@ priv fn Program.could_find(p: Program, k: u64, f: SourceFile, mut answers: Answe
 
 /// Whether checking one file takes facts from the others.
 pub fn Program.needs_project(p: Program) -> bool {
-    !p.follows.is_empty() || p.asks_for_calls()
+    !p.follows.is_empty() || p.asks_for_calls() || p.asks_aliases
 }
 
 /// Works out what `calls` refers to in a project.
@@ -747,6 +835,13 @@ pub fn Program.start_learning(mut p: Program, move glances: Vec<Glance>) -> Lear
     p.held = Map.new()
     p.asked = Set.new()
     p.resolved = Map.new()
+    p.aliases = AliasIndex {}
+    p.alias_questions = 0
+    p.unsettled = Set.new()
+    p.to_follow = Set.new()
+    if p.asks_aliases {
+        p.take_aliases(mut glances)
+    }
     for i in 0..glances.len() {
         for n in glances[i].unsure {
             p.give_up(n, glances[i].path)
@@ -758,8 +853,43 @@ pub fn Program.start_learning(mut p: Program, move glances: Vec<Glance>) -> Lear
         }
     }
     p.calls = if p.asks_for_calls() { calls_together(mut glances, p.packages) } else { Calls {} }
-    let left = [n.clone() for n in p.follows if p.find(n) is .Some(k) && p.takes_others(k)]
+    let left = [n.clone() for n in p.follows if p.find(n) is .Some(k) && (p.takes_others(k) || (p.comparing[k] && !p.to_follow.is_empty()))]
     Learning { left, now: [], is_circular: false, is_growing: false, seen: Set.new() }
+}
+
+priv fn Program.take_aliases(mut p: Program, mut glances: Vec<Glance>) {
+    let renamed: Set<str> = Set.new()
+    let names: Vec<Vec<TypeName>> = []
+    for i in 0..glances.len() {
+        for n in glances[i].renamed {
+            let _ = renamed.insert(n.clone())
+        }
+        names.push(std.mem.take(mut glances[i].type_names))
+    }
+    p.aliases = AliasIndex.of_project(move names, [g.package.clone() for g in glances], move renamed)
+    for i in 0..glances.len() {
+        for source in move std.mem.take(mut glances[i].alias_source) {
+            p.aliases.sources.insert(i, source)
+        }
+    }
+    let outlook = Outlook {}
+    p.alias_questions = p.questions_about_aliases(mut outlook)
+    for i in 0..glances.len() {
+        let asked = std.mem.take(mut glances[i].asked)
+        let open = p.open_questions(i, asked, mut outlook)
+        if open == 0 {
+            continue
+        }
+        let _ = p.unsettled.insert(i)
+        if open & p.followed_questions != 0 {
+            let _ = p.to_follow.insert(i)
+            glances[i].finds = [one for one in move std.mem.take(mut glances[i].finds) if !p.comparing[one.matcher]]
+        }
+    }
+    // Only needed to tell which files to check again.
+    p.aliases.hints = []
+    p.aliases.asked_as = Map.new()
+    p.aliases.renamed = Set.new()
 }
 
 /// A matcher comes after the ones it depends on, which always have less behind them. Matchers that depend on each
@@ -785,12 +915,20 @@ pub fn Program.next_to_find(p: Program, mut l: Learning) -> Option<Vec<u64>> {
 /// What each of these matchers finds in a file, or nothing when that has too many combinations to try.
 pub fn Program.finds_in(p: Program, matchers: Vec<u64>, f: SourceFile, mut answers: Answers) -> Vec<Option<Vec<Find>>> {
     let out: Vec<Option<Vec<Find>>> = []
+    // `answers` can be about more files, and the numbers of their entities are the same.
+    let inferred: Map<u64, Inferred> = Map.new()
     for k in matchers {
-        // Answers can change with every find, so only what calls are to is kept.
-        let fresh = Answers.new()
+        // The glance at the file already found this one's, unless an alias can change them.
+        if !p.takes_others(k) && !(p.numbers.lookup(f.path) is .Some(me) && p.to_follow.contains(me)) {
+            out.push(.Some([]))
+            continue
+        }
+        // Answers can change with every find, so only what calls are to and inferred types are kept.
+        let fresh = Answers { inferred: std.mem.replace(mut inferred, Map.new()) }
         answers.pass_on(mut fresh)
         out.push(p.finds_of(k, f, mut fresh))
         fresh.pass_on(mut answers)
+        inferred = std.mem.replace(mut fresh.inferred, Map.new())
     }
     out
 }
@@ -832,22 +970,22 @@ priv fn Program.follows_itself(p: Program, name: str) -> bool {
 
 priv fn asks_for_uses(d: Definition) -> bool {
     for v in d.variants {
-        if any_about_uses(v.conditions) {
+        if any_atom(v.conditions, { a => a.verb is .UsedIn | .UsedOutside || a.is_about_passing() }) {
             return true
         }
     }
     false
 }
 
-priv fn any_about_uses(conditions: Vec<Condition>) -> bool {
+pub fn any_atom(conditions: Vec<Condition>, fits: Atom -> bool) -> bool {
     for c in conditions {
         let found = match c {
-            .Test(a) => a.verb is .UsedIn | .UsedOutside || a.is_about_passing()
+            .Test(a) => fits(a)
             .Use { .. } => false
-            .Not(inner) => any_about_uses(inner)
-            .Any(inner) => any_about_uses(inner)
-            .All(inner) => any_about_uses(inner)
-            .AtLeast { inside, .. } => any_about_uses(inside)
+            .Not(inner) => any_atom(inner, fits)
+            .Any(inner) => any_atom(inner, fits)
+            .All(inner) => any_atom(inner, fits)
+            .AtLeast { inside, .. } => any_atom(inside, fits)
         }
         if found {
             return true
@@ -882,7 +1020,8 @@ priv fn uses_in(f: SourceFile) -> FileUses {
             out.declared.push((f.entities[i].name.clone(), i))
         }
     }
-    let seen: Map<str, Vec<u32>> = Map.new()
+    // Names, and their places in `names`.
+    let seen: Map<str, u32> = Map.new()
     if f.error_at is .Some(_) {
         // The parser lost track somewhere, so any word could be a use.
         for name in names_in(f.src) {
@@ -965,17 +1104,35 @@ priv fn Program.is_passed(p: Program, f: SourceFile, s: u64) -> bool {
     p.uses.passed.contains(passing(f.entities[e.parent()].name, e.name))
 }
 
-priv fn FileUses.add(mut u: FileUses, name: str, owner: u32, mut seen: Map<str, Vec<u32>>) {
-    let owners = seen.lookup(name) ?? []
-    if !owners.contains(owner) {
-        owners.push(owner)
-        seen.insert(name.clone(), owners)
-        u.used.push((name.clone(), owner))
+priv fn FileUses.add(mut u: FileUses, name: str, owner: u32, mut seen: Map<str, u32>) {
+    let me = u.used.len().to_u32()
+    let .Some(known) = seen.lookup(name) else {
+        seen.insert(name.clone(), u.names.len().to_u32())
+        u.names.push((name.clone(), me))
+        u.used.push((owner, SMALL_NONE))
+        return
     }
+    let last = u.names[known.to_u64()].1
+    let at = last
+    while at != SMALL_NONE {
+        let (one, before) = u.used[at.to_u64()]
+        if one == owner {
+            return
+        }
+        at = before
+    }
+    u.used.push((owner, last))
+    u.names[known.to_u64()].1 = me
 }
 
 /// The closest owner of code in entity `at`, as a place in `owners`.
 priv fn FileUses.owner_at(mut u: FileUses, f: SourceFile, at: u64, mut known: Map<u64, u32>) -> u32 {
+    if at == NONE {
+        return SMALL_NONE
+    }
+    if known.lookup(at) is .Some(place) {
+        return place
+    }
     let last = SMALL_NONE
     let all = f.owners(at)
     all.reverse()
@@ -988,6 +1145,7 @@ priv fn FileUses.owner_at(mut u: FileUses, f: SourceFile, at: u64, mut known: Ma
         last = (u.owners.len() - 1).to_u32()
         known.insert(o, last)
     }
+    known.insert(at, last)
     last
 }
 
@@ -996,9 +1154,11 @@ priv fn together(mut files: Vec<Glance>) -> Uses {
     let out = Uses {}
     for i in 0..files.len() {
         for (name, e) in files[i].uses.declared {
-            let full = "${files[i].lang.name()} $name"
-            if !out.names.contains(full) {
-                out.names.insert(full, out.all.len())
+            if out.place_of(files[i].lang, name) is .None {
+                match files[i].lang {
+                    .Kotlin => out.functions.insert(name.clone(), out.all.len())
+                    .Swift => out.types_by_name.insert(name.clone(), out.all.len())
+                }
                 out.all.push([])
             }
             if files[i].lang == .Swift {
@@ -1007,9 +1167,13 @@ priv fn together(mut files: Vec<Glance>) -> Uses {
         }
     }
     for i in 0..files.len() {
-        for (name, owner) in files[i].uses.used {
-            if out.names.lookup("${files[i].lang.name()} $name") is .Some(k) {
+        for (name, last) in files[i].uses.names {
+            let .Some(k) = out.place_of(files[i].lang, name) else { continue }
+            let at = last
+            while at != SMALL_NONE {
+                let (owner, before) = files[i].uses.used[at.to_u64()]
                 out.all[k].push(Use { file: i.to_u32(), owner })
+                at = before
             }
         }
         // What each file uses isn't needed after this, and in a large project it's a lot.
@@ -1020,6 +1184,14 @@ priv fn together(mut files: Vec<Glance>) -> Uses {
         }
     }
     out
+}
+
+/// Where the uses of a name are in `all`.
+priv fn Uses.place_of(u: Uses, lang: Lang, name: str) -> Option<u64> {
+    match lang {
+        .Kotlin => u.functions.lookup(name)
+        .Swift => u.types_by_name.lookup(name)
+    }
 }
 
 /// Everything a use is in: files and entities. An extension belongs to the type it extends, when only one has
@@ -1047,7 +1219,7 @@ priv fn Program.is_used(p: Program, a: Atom, f: SourceFile, s: u64) -> bool {
     if !has_known_uses(f.lang, e) {
         return false
     }
-    let .Some(i) = p.uses.names.lookup("${f.lang.name()} ${e.name}") else { return false }
+    let .Some(i) = p.uses.place_of(f.lang, e.name) else { return false }
     let me = p.numbers.lookup(f.path) ?? NONE
     let matcher = p.find(a.text) ?? NONE
     let is_private = f.has_modifier(s, "private") || f.has_modifier(s, "fileprivate")
@@ -1419,6 +1591,16 @@ priv fn unbound(d: Definition) -> Vec<u64> {
 /// What matchers with one or two variables found in a file, so that rules asking the same don't
 /// work it out again.
 pub struct Answers {
+    /// Whether this is before all files have been read, so that nobody knows yet which names are aliases. The names that
+    /// were taken for ordinary types are in `asked`, so if none of them is an alias, everything here is right.
+    is_early: bool = false
+    asked: Map<u64, u64> = Map.new()
+    /// From the first time that one of the file's names could be an alias.
+    own_types: Vec<OwnTypes> = []
+    /// What types in the file are aliases for.
+    types: TypeMemo = TypeMemo {}
+    /// Name and source of an inferred type, shared by every type comparison in the file.
+    inferred: Map<u64, Inferred> = Map.new()
     known: Map<(u64, u64, u64), Vec<Vec<u64>>> = Map.new()
     /// Everything that a condition and the checks right after it are true of, by its number.
     true_of: Map<u64, Vec<u64>> = Map.new()
@@ -1474,7 +1656,7 @@ pub fn Answers.new() -> Answers {
 }
 
 /// Whether that was too much to work out. The next question starts afresh.
-priv fn Answers.has_given_up(mut a: Answers) -> bool {
+pub fn Answers.has_given_up(mut a: Answers) -> bool {
     let was_too_much = a.gave_up
     a.is_partial = a.is_partial || was_too_much
     a.gave_up = false
@@ -1973,7 +2155,7 @@ priv fn Program.file_holds(p: Program, a: Atom, f: SourceFile, mut answers: Answ
 
 /// Whether a type or function written in the code is the one the condition names. What a regex
 /// matches can start at any part of the name, but has to reach the last one: in `A.B`, `^B` and `^A.B` do, but not `^A`.
-priv fn Program.is_named(p: Program, a: Atom, f: SourceFile, written: str, mut answers: Answers) -> bool {
+pub fn Program.is_named(p: Program, a: Atom, f: SourceFile, written: str, mut answers: Answers) -> bool {
     if a.pattern == NONE {
         return f.names(written, a.text)
     }
@@ -2035,6 +2217,7 @@ priv fn Program.holds(p: Program, a: Atom, f: SourceFile, s: u64, mut answers: A
     let e = f.entities[s]
     match a.verb {
         .Is => if a.term == PASSED { p.is_passed(f, s) } else { is_a(f, s, a.term) }
+        .Typed | .ResolvesTo | .Returns => p.matches_type(a, f, s, mut answers)
         .HasModifier => f.has_modifier(s, a.text)
         // Names of types are looked up through the imports.
         .Named => if TYPE_NAME_MARKS.has(e.kind()) { p.is_named(a, f, e.name, mut answers) } else { p.text_matches(a, f.short_name(s), mut answers) }
@@ -2046,11 +2229,6 @@ priv fn Program.holds(p: Program, a: Atom, f: SourceFile, s: u64, mut answers: A
         .UsedIn => p.is_used(a, f, s)
         .UsedOutside => p.is_used(a, f, s)
         .Uses => p.uses_name(a, f, s, e.next(), mut answers)
-        .Inferred => {
-            let type = f.inferred_type(s)
-            // Mop's own words and names never match each other.
-            if type.starts_with("<") { a.term != NONE && type == "<${a.text}>" } else { a.term == NONE && p.is_named(a, f, type, mut answers) }
-        }
         .Lines => a.allows(f.lines(s, a.enough()))
         .LineLength => a.allows(f.line_length(s, a.enough()))
         _ => false

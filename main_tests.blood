@@ -95,6 +95,70 @@ test "a check follows calls to other files, and reports what's in the files it w
     }
 }
 
+test "a check follows aliases in other files, also for matchers that are followed" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.with_prefix("mop")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = portable(dir.path())
+        for folder in [".mop/rules", "app", "lib"] {
+            std.sys.Fs.make_dir_all(std.path.join(root, folder))?
+        }
+        for (path, text) in [
+            (".mop/config", "rules .mop/rules\n"),
+            (".mop/rules/a.mop", """
+                matcher team.text(Fun) {
+                  reason "Test."
+                  when {
+                    Fun is function
+                    Fun returns "String"
+                  }
+                }
+                rule team.calls-text {
+                  filed 2026-12-31
+                  reason "Test."
+                  when { Call calls team.text }
+                  info at Call "m"
+                  swift { bad "func a() -> String { a() }" }
+                }
+                rule team.maybe {
+                  filed 2026-12-31
+                  reason "Test."
+                  when {
+                    Saved is property
+                    Saved typed nullable
+                  }
+                  info at Saved "m"
+                  swift { bad "var a: Int?" }
+                }
+                rule team.never {
+                  filed 2026-12-31
+                  reason "Test."
+                  when {
+                    Saved is property
+                    not Saved typed nullable
+                  }
+                  info at Saved "m"
+                  swift { bad "var a: Int" }
+                }
+                """),
+            ("app/a.swift", "let a: Name\nlet b: Other\n"),
+            ("app/b.swift", "func b() { title() }\n"),
+            ("app/c.swift", "func c() { size() }\n"),
+            ("lib/d.swift", "func title() -> Name { x }\nfunc size() -> Other { x }\n"),
+            ("lib/e.swift", "typealias Name = Chain\ntypealias Other = Int\n"),
+            ("lib/f.swift", "typealias Chain = String?\n")
+        ] {
+            std.sys.write_text(std.path.join(root, path), text)?
+        }
+        // `team.never` would report `a` too if nobody knew what `Name` is.
+        let app = "app/a.swift:1 team.maybe, app/a.swift:2 team.never, app/b.swift:1 team.calls-text"
+        assert checked(root, ".")? == app
+        assert checked(root, "app")? == app
+        assert checked(root, "app/a.swift")? == "app/a.swift:1 team.maybe, app/a.swift:2 team.never"
+        assert checked(root, "lib")? == ""
+    }
+}
+
 test "a second function that fits makes a call unclear, also in a check" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
         let dir = std.r#test.TempDir.with_prefix("mop")?

@@ -3,6 +3,19 @@
 These are the rules and settings behind [the comparison](../speed.md#next-to-other-linters), so you can check or repeat it.
 Set `MOP` to this folder.
 
+## Type resolution
+
+Run `python3 "$MOP/type_resolution.py" ./mop-before ./mop-after` with release binaries that resolve aliases.
+It checks the exact findings and reports median wall time in milliseconds over five runs after warm-up.
+In Swift, the same generic aliases are declared inside structs, in extensions, then in extensions with the same alias
+name on every struct. It also times properties that use an alias by its unqualified name, in Swift structs and in Kotlin
+classes (the `kotlin-` rows), once with the same alias name in every type and once with a unique name in each.
+Each row is a single generated Swift or Kotlin file with one use per alias.
+
+Add `--inherited` on macOS to run a separate regression check instead, which reports median wall time and peak memory
+(resident set size) per `mop find` process. A base class declares 200, 400 or 800 aliases and as many classes extend
+it, each with its own alias. The control leaves out `: Base`. Each run has to find exactly one property.
+
 ## Kotlin
 
 `Checks.kt` is used by both ktlint and detekt. Compile each with its own version of Kotlin, 2.5.0 for ktlint 2.0.0 and

@@ -29,6 +29,7 @@ If the message points at `warning at Exit`, check whether `Exit` only occurs ins
 
 3. Inspect `mop facts FILE` where the result first differs. Check `named` against `written`, and whether the thing
    you want is a `reference` or a `call`. A `receiver` or `default` needs [special handling](writing-rules.md#easy-mistakes).
+   A type written as an alias is only `named` after the alias. `typed` and `resolves-to` also know what it stands for.
 4. If the rule follows calls, test with the caller and helper in separate files. In 0.2.3 and older, a cross-file
    matcher can miss findings or produce `far 0` even when its examples pass. Update `mop`, or keep the two-file
    reproduction and report the limitation. Replacing `calls` with `named` can match an unrelated function.
@@ -41,6 +42,8 @@ If the message points at `warning at Exit`, check whether `Exit` only occurs ins
   `runs-before`, require the same function to contain both things.
 - **Only namesakes trigger it.** Try a different receiver and a parameter with the same name. `uses` can match
   both. See [easy mistakes](writing-rules.md#easy-mistakes).
+- **A type alias triggers it.** `typed` and `returns` look at what the alias stands for. To ask for the
+  name in the code, use `Thing has type Type` and `Type named "Name"`. For a `?` in the code, use `Thing is nullable`.
 
 Add the smallest example of the false positive as `good` and keep a similar `bad` example. Run `mop test` and the
 original check again. If the two cases look identical in `mop facts`, describe what the rule can't distinguish.

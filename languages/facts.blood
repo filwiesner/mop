@@ -21,7 +21,7 @@ fn place_in(list: str, word: str) -> u64 {
     let from: u64 = 1
     for i in 1..list.len() {
         if list.byte(i) == ' ' {
-            if list[from..i] == word {
+            if i - from == word.len() && list[from..i] == word {
                 return place
             }
             place += 1
@@ -41,7 +41,12 @@ fn count_words(list: str) -> u64 {
     n
 }
 
-pub const KIND_COUNT: u64 = count_words(KINDS)
+/// What a type alias is in `SourceFile.with_aliases`. Rules have no word for it, because they never see one.
+pub const TYPE_ALIAS: u64 = count_words(KINDS)
+pub const KIND_COUNT: u64 = TYPE_ALIAS + 1
+/// On a type whose name isn't in the code, as with the `Array` of `[A]`, so that no alias can stand for it. Rules have no
+/// word for it. It has the last bit of `Marks`.
+pub const BUILTIN_NAME: u64 = 127
 pub const CALL: u64 = term("call")
 pub const OPERATION: u64 = term("operation")
 pub const REFERENCE: u64 = term("reference")
@@ -220,6 +225,8 @@ pub struct SourceFile {
     aliases: Vec<Import>
     /// Names of type aliases, and of Swift's associated types.
     pub type_aliases: Vec<str>
+    /// Names that hide an alias in all of a type. Rules can't see what declares them.
+    pub hidden_names: Vec<HiddenName>
     /// Only for Swift. A name is listed once for each declaration that mentions it.
     pub mentions: Vec<Mention>
     pub arms: Vec<Arm>
@@ -231,6 +238,79 @@ pub struct SourceFile {
     /// All entities, one kind after the other, and where each kind starts.
     by_kind: Vec<u32>
     starts: Vec<u32>
+    /// The same file with its type aliases, if it has any, and which number each entity has there.
+    whole: Vec<SourceFile>
+    numbers: Vec<u64>
+}
+
+/// The file to look up types in. Rules run on the one without aliases, so that they can't find them or what's in them.
+pub fn SourceFile.with_aliases(f: SourceFile) -> view SourceFile {
+    if f.whole.is_empty() {
+        return f
+    }
+    f.whole[0]
+}
+
+/// The number of entity `e` in `with_aliases`.
+pub fn SourceFile.number_with_aliases(f: SourceFile, e: u64) -> u64 {
+    if f.whole.is_empty() { e } else { f.numbers[e] }
+}
+
+/// A name that means something else than a type alias in entity `around`, such as one of Swift's associated types.
+pub struct HiddenName {
+    pub around: u64
+    pub name: str
+}
+
+/// Only these entities and what's said before them, for looking at types. They're in order, and what's around one is there
+/// too. `scopes` are those of `f`.
+pub fn SourceFile.only(f: SourceFile, numbers: Vec<u64>, scopes: TypeScopes) -> SourceFile {
+    let places: Map<u64, u32> = Map.new()
+    for i in 0..numbers.len() {
+        places.insert(numbers[i], i.to_u32())
+    }
+    let entities = Vec.with_capacity<Entity>(numbers.len())
+    let of_kind: Vec<Vec<u32>> = [[] for _ in 0..KIND_COUNT]
+    for i in 0..numbers.len() {
+        let e = f.entities[numbers[i]].clone()
+        e.parent = places.lookup(e.parent()) ?? SMALL_NONE
+        e.inside = places.lookup(e.inside()) ?? SMALL_NONE
+        let next = i + 1
+        while next < numbers.len() && numbers[next] < e.next() {
+            next += 1
+        }
+        e.next = small(next)
+        e.link = SMALL_NONE
+        e.value = SMALL_NONE
+        of_kind[e.kind()].push(i.to_u32())
+        entities.push(move e)
+    }
+    // What an extension or a type gets from a protocol can't be told from these entities alone.
+    let hidden_names: Vec<HiddenName> = []
+    for one in f.all_hidden_names(numbers, scopes) {
+        if places.lookup(one.around) is .Some(around) {
+            hidden_names.push(HiddenName { around: around.to_u64(), name: one.name.clone() })
+        }
+    }
+    let (by_kind, starts) = by_kind_in_order(of_kind)
+    SourceFile {
+        path: f.path.clone(), lang: f.lang, package: f.package.clone(), imports: f.imports.clone(), entities, links: []
+        modifiers: f.modifiers.clone(), aliases: f.aliases.clone(), type_aliases: f.type_aliases.clone(), hidden_names, mentions: [], arms: []
+        snippet: f.snippet, error_at: f.error_at, src: "", by_kind, starts, whole: [], numbers: []
+    }
+}
+
+/// All of these one after the other, and where each starts.
+pub fn by_kind_in_order(of_kind: Vec<Vec<u32>>) -> (Vec<u32>, Vec<u32>) {
+    let by_kind: Vec<u32> = []
+    let starts: Vec<u32> = [0]
+    for all in of_kind {
+        for i in all {
+            by_kind.push(i)
+        }
+        starts.push(by_kind.len().to_u32())
+    }
+    (by_kind, starts)
 }
 
 /// Gives back memory in a file that stays around after the first look at it. `mentions` are only for that look, and a
