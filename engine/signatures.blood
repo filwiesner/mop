@@ -146,6 +146,16 @@ priv fn calls_in(f: SourceFile) -> FileCalls {
         out.unread = declared_words(f.src, if f.lang == .Kotlin { "fun" } else { "func" })
         out.aliases.append_move(declared_words(f.src, "typealias"))
     }
+    // All files have these in memory at the same time, so there's no room for more in them.
+    let (first, last) = f.places(FUNCTION)
+    out.functions = Vec.with_capacity(last - first)
+    let held: u64 = 0
+    for one in f.entities {
+        if one.is(PROPERTY) && !one.is(LOCAL) {
+            held += 1
+        }
+    }
+    out.properties = Vec.with_capacity(held)
     for e in 0..f.entities.len() {
         let one = f.entities[e]
         let kind = one.kind()
@@ -205,6 +215,7 @@ priv fn SourceFile.signature(f: SourceFile, e: u64) -> Signature {
         rest: if f.lang == .Swift && f.has_modifier(e, "async") { "async" } else { "" }
     }
     let any_type: Vec<str> = []
+    let parameters: Vec<u64> = []
     let i = e + 1
     while i < one.next() {
         let part = f.entities[i]
@@ -216,7 +227,7 @@ priv fn SourceFile.signature(f: SourceFile, e: u64) -> Signature {
                 any_type.push(part.name.clone())
                 out.rest.push(" <${f.written(i)}")
             } else if part.kind() == PARAMETER {
-                out.takes.push(f.taken(i))
+                parameters.push(i)
                 let type = f.part_of(i, TYPE)
                 out.gives_scope = out.gives_scope || (type != NONE && f.has_part(type, RECEIVER))
             } else if part.kind() == RESULT && f.lang == .Swift {
@@ -224,6 +235,10 @@ priv fn SourceFile.signature(f: SourceFile, e: u64) -> Signature {
             }
         }
         i = f.beside(i)
+    }
+    out.takes = Vec.with_capacity(parameters.len())
+    for param in parameters {
+        out.takes.push(f.taken(param))
     }
     // `fun <T> T.edit()` is on anything.
     if !any_type.is_empty() {
