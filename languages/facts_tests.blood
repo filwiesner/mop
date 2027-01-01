@@ -5,8 +5,8 @@ priv fn outline(f: Reading) -> str {
     let out = ""
     for i in 0..f.entities.len() {
         let e = f.entities[i]
-        // Other tests are about names.
-        if (e.kind == "reference" && !e.words.contains("callable")) || is_part(e.kind) || (is_flow(e.kind) && !(e.kind is "try" | "catch")) {
+        // Other tests are about names and numbers.
+        if e.kind == "literal" || (e.kind == "reference" && !e.words.contains("callable")) || is_part(e.kind) || (is_flow(e.kind) && !(e.kind is "try" | "catch")) {
             continue
         }
         let at = e.parent
@@ -443,6 +443,7 @@ test "branches and loops in Swift" {
         switch > branch
         switch > condition 1 (number)
         switch > branch
+        fallthrough (alone)
         switch > branch (leaving else)
         for
         loop > subject l
@@ -1013,4 +1014,49 @@ test "showing code doesn't copy all of it" {
     assert shown_without_copies(argument, first(argument, "argument")) == "c + d"
     let comment = read_kotlin("a.kt", "/*${space}* a$space* b$space*/\nval a = 1", false).finish()
     assert shown_without_copies(comment, first(comment, "comment")) == "a b"
+}
+
+/// Every number, with what it's in.
+priv fn numbers(f: Reading) -> str {
+    assert f.error_at is .None
+    for i in 0..f.entities.len() {
+        assert f.entities[i].kind != "literal" || (f.entities[i].words == ["number"] && f.written(i) == f.entities[i].name && f.src[f.entities[i].at..].starts_with(f.entities[i].name))
+    }
+    std.text.join(["${if e.parent == NONE { "-" } else { f.entities[e.parent].name.clone() }}:${e.name}" for e in f.entities if e.kind == "literal"], " ")
+}
+
+test "numbers in Kotlin are literals wherever they are" {
+    assert numbers(kotlin("val a = 1_000L\nfun b(c: Int = 0xFF): Int { d[2] = e - 3; if (f > -4) return .5f; return 6 }")) == "a:1_000L c:0xFF b:2 b:3 b:-4 b:.5f b:6"
+    assert numbers(kotlin("fun a() = when (b) { 1, in 2..3 -> c(-4, *d(5)); else -> \"6 $${7}\" }")) == "a:1 a:2 a:3 c:-4 d:5 a:7"
+    assert numbers(kotlin("fun a() { b-1; b - 1; -2.dp; - 3; +4; - -5; c { 6 } }")) == "a:1 a:1 a:2 a:3 a:4 a:-5 c:6"
+    assert numbers(kotlin("@A(1) fun b() { c('2', \"3\", true, null, d4, `5`) }")) == ""
+}
+
+test "numbers in Swift are literals wherever they are" {
+    assert numbers(read_swift("a.swift", "let a = 1_000\nfunc b(c: Int = 0xFF) -> Double { d[2] = e - 3; if f > -4 { return 0.5 }; return 6 }", false)) == "a:1_000 c:0xFF b:2 b:3 b:-4 b:0.5 b:6"
+    assert numbers(read_swift("a.swift", "func a() { switch b { case 1, 2...3: c(-4, d: 0o5); default: e(\"6 \\(7)\") } }", false)) == "a:1 a:2 a:3 c:-4 c:0o5 e:7"
+    assert numbers(read_swift("a.swift", "enum A: Int { case b = 1 }\nfunc c() { d-1; -2.magnitude; +4; e { 6 } }", false)) == "b:1 c:1 c:2 c:4 e:6"
+    assert numbers(read_swift("a.swift", "@available(iOS 15, *) func a() { if #available(iOS 16, *) { b.0.1(c: true, d: nil, e: \"2\", f: $0, g: /3/) } }", false)) == ""
+}
+
+test "numbers don't change what's around them" {
+    let f = kotlin("fun a() { b(1 + 2 * 3) }")
+    assert parts(f) == "function > body b(1 + 2 * 3)\ncall > argument 1 + 2 * 3\noperation > operand 1 number left\noperation > operand 2 * 3 right\noperation > operand 2 number left\noperation > operand 3 number right\nfunction > result Unit"
+    for i in 0..f.entities.len() {
+        let e = f.entities[i]
+        assert e.next > i && (e.inside == NONE || (e.inside < i && f.entities[e.inside].next >= e.next))
+    }
+}
+
+test "spread arguments in Kotlin" {
+    assert parts(kotlin("val a = b(*c, d = *e(), f * g, 1)")) == "call > argument c spread\ncall > argument e() spread\ncall > argument f * g\noperation > operand f left\noperation > operand g right\ncall > argument 1 number\nproperty > default b(*c, d = *e(), f * g, 1)"
+}
+
+test "fallthrough is a statement" {
+    let f = read_swift("a.swift", "func a() { switch b { case 1: fallthrough; case 2: c()\nfallthrough\ndefault: d(`fallthrough`) } }", false)
+    assert f.error_at is .None
+    let found = [e.clone() for e in f.entities if e.kind == "fallthrough"]
+    assert [e.words.clone() for e in found] == [["alone"], []]
+    assert found.all({ e => e.parent == 0 && f.src[e.from..e.to] == "fallthrough" })
+    assert !f.arms.any({ a => a.leaves })
 }

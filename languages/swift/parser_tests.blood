@@ -11,7 +11,7 @@ priv fn swift_code(code: str) -> str {
     let out: Vec<str> = []
     for i in 0..f.entities.len() {
         let e = f.entities[i]
-        if is_part(e.kind) || e.kind is "reference" | "operation" | "comment" {
+        if is_part(e.kind) || e.kind is "reference" | "literal" | "operation" | "comment" {
             continue
         }
         let words = [w.clone() for w in e.words if w != "local" && w != "top-level" && w != "unused" && w != "alone"]

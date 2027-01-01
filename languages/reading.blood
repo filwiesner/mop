@@ -3,8 +3,8 @@ namespace mop
 /// One thing rules can talk about, with all that's known while its file is read. `finish` keeps what rules need.
 pub struct Draft {
     /// `function`, `parameter`, `property`, `class`, `interface`, `object`, `enum`, `enum-entry`,
-    /// `struct`, `protocol`, `extension`, `call`, `reference` as in `a.b`, `macro` as in `#Preview`, `import`,
-    /// `context` as in `context(a: A)`, or one from `is_part` or `is_flow`.
+    /// `struct`, `protocol`, `extension`, `call`, `reference` as in `a.b`, `literal` as in `42`,
+    /// `macro` as in `#Preview`, `import`, `context` as in `context(a: A)`, or one from `is_part` or `is_flow`.
     pub kind: str
     pub name: str
     /// Byte offset findings point at.
@@ -172,7 +172,7 @@ priv fn is_type_kind(kind: str) -> bool {
 }
 
 pub fn is_statement(kind: str) -> bool {
-    kind is "if" | "guard" | "when" | "switch" | "loop" | "try" | "do" | "defer" | "await" | "return" | "throw" | "break" | "continue" | "assignment" | "operation" | "ternary"
+    kind is "if" | "guard" | "when" | "switch" | "loop" | "try" | "do" | "defer" | "await" | "return" | "throw" | "break" | "continue" | "fallthrough" | "assignment" | "operation" | "ternary"
 }
 
 /// Statements such as branches and loops, and their parts. Code in them still belongs to the call or
@@ -357,6 +357,19 @@ priv fn Reading.parts_of(mut f: Reading, e: u64) {
         f.entities[d].from = from
         f.entities[d].to = to
     }
+}
+
+/// Adds the number from byte `from` to `to`. Names, strings and the like that are also tokens of their own add nothing.
+/// `sign` is where the `-` right before it is, or `NONE`.
+pub fn Reading.number(mut f: Reading, from: u64, to: u64, sign: u64, node: u64, parent: u64) {
+    let c = f.src.byte(from)
+    // Kotlin also has `.5f`.
+    if !std.text.is_ascii_digit(c) && c != '.' {
+        return
+    }
+    let start = if sign == NONE { from } else { sign }
+    let me = f.enter(Draft { kind: "literal", name: f.src[start..to].clone(), at: start, node, parent, from: start, to, words: ["number"] })
+    f.leave(me)
 }
 
 /// What kind of literal some code is, if that's all it is.

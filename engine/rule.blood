@@ -61,10 +61,10 @@ pub struct VerbSpec {
 }
 
 /// What a variable can be. `type` is any of class, interface, object, enum, struct, protocol and actor.
-pub const KINDS: str = " function init deinit constructor parameter property accessor context class interface object enum enum-entry struct protocol actor extension type-declaration import comment call reference macro if guard when switch loop do defer try catch await return throw break continue assignment operation ternary branch condition subject body finally target value operand doc tag type type-argument type-parameter annotation supertype receiver input result argument lambda default "
+pub const KINDS: str = " function init deinit constructor parameter property accessor context class interface object enum enum-entry struct protocol actor extension type-declaration import comment call reference literal macro if guard when switch loop do defer try catch await return throw break continue fallthrough assignment operation ternary branch condition subject body finally target value operand doc tag type type-argument type-parameter annotation supertype receiver input result argument lambda default "
 
 /// What `is` can ask about besides kinds. The languages' own modifiers are in quotes: `Fun is "suspend"`.
-pub const WORDS: str = " top-level local last nullable delegated safe-call callable repeated passed rethrows null string number boolean empty else alone leaving unused left right forced optional labelled function-type tuple "
+pub const WORDS: str = " top-level local last nullable delegated safe-call callable repeated passed rethrows null string number boolean empty else alone leaving unused left right forced optional labelled spread function-type tuple "
 
 /// Modifiers that mop knows of. Others work too, so these are only for finding mistakes.
 pub const KOTLIN_MODIFIERS: str = " public private protected internal open final abstract sealed enum annotation data inner value companion fun override suspend inline noinline crossinline infix operator tailrec external const lateinit vararg reified expect actual val var in out // /* /** "
@@ -118,8 +118,8 @@ priv fn not_in(word: str, lang: Lang) -> str {
 }
 
 /// Kinds and words that mop only finds in one of the languages.
-const ONLY_KOTLIN: str = " context constructor interface object when finally delegated safe-call callable "
-const ONLY_SWIFT: str = " struct protocol actor extension deinit macro guard switch do defer await ternary passed tuple "
+const ONLY_KOTLIN: str = " context constructor interface object when finally delegated safe-call callable spread "
+const ONLY_SWIFT: str = " struct protocol actor extension deinit macro guard switch do defer await fallthrough ternary passed tuple "
 
 /// The only language with this kind or word, if it isn't in both.
 pub fn only_in(word: str) -> Option<Lang> {
@@ -1002,7 +1002,7 @@ priv fn Parser.one_condition(mut p: Parser, mut d: Definition) -> Condition fail
 pub fn wrong_relation(a: Atom) -> str {
     if a.verb == .Encloses && is_part(a.text) {
         "`${a.text}` is a part of something, so use `has`"
-    } else if a.verb == .Has && a.text is "comment" | "call" | "reference" | "macro" | "defer" | "try" | "import" | "if" | "guard" | "when" | "switch" | "loop" | "do" | "await" | "return" | "throw" | "break" | "continue" | "assignment" | "operation" | "ternary" {
+    } else if a.verb == .Has && a.text is "comment" | "call" | "reference" | "literal" | "macro" | "defer" | "try" | "import" | "if" | "guard" | "when" | "switch" | "loop" | "do" | "await" | "return" | "throw" | "break" | "continue" | "fallthrough" | "assignment" | "operation" | "ternary" {
         "`${a.text}` is code inside something, so use `contains`, or `encloses` for the closest one around it"
     } else {
         ""

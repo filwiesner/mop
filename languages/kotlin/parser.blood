@@ -31,6 +31,8 @@ pub struct KotlinParser {
     tail: u64 = NONE
     /// The same for every branch, `catch` and body of a `try`.
     tails: Map<u64, u64> = Map.new()
+    /// The last `-` that belongs to the number after it, or `NONE`.
+    minus: u64 = NONE
     depth: u64 = 0
     /// Where the rest of the file was left out, if it was.
     gave_up_at: Option<u64> = .None
@@ -1517,7 +1519,9 @@ priv fn KotlinParser.operand(mut p: KotlinParser, parent: u64) -> u64 {
         if p.kind() is .Sign | .Bang | .BangBang | .IncDec {
             if p.kind() == .IncDec {
                 changed = p.at
-            } else if !(p.kind() == .Sign && p.ahead(1) == .Literal && !(p.ahead(2) is .Dot | .SafeDot)) {
+            } else if p.kind() == .Sign && p.ahead(1) == .Literal && !(p.ahead(2) is .Dot | .SafeDot) {
+                p.minus = if p.text(p.at) == "-" && p.is_glued(p.at + 1) { p.at } else { NONE }
+            } else {
                 signs.push(p.at)
                 if p.kind() == .BangBang {
                     // Here it's two of `!`.
@@ -1815,7 +1819,8 @@ priv fn KotlinParser.arguments(mut p: KotlinParser, parent: u64, is_call: bool) 
             p.skip(2)
         }
         let me = if is_call { p.open(move argument) } else { NONE }
-        if p.kind() == .Star {
+        let is_spread = p.kind() == .Star
+        if is_spread {
             p.advance()
         }
         let from = p.tokens[p.at].start
@@ -1826,6 +1831,9 @@ priv fn KotlinParser.arguments(mut p: KotlinParser, parent: u64, is_call: bool) 
             p.file.entities[me].from = from
             p.file.entities[me].to = to
             p.file.entities[me].words = literal_words(p.file.src[from..to])
+            if is_spread {
+                p.file.entities[me].words.push("spread")
+            }
             p.close(me)
         }
         if p.kind() is .CloseParen | .CloseBracket && p.kind() != end {
@@ -1870,7 +1878,12 @@ priv fn KotlinParser.other_primary(mut p: KotlinParser, parent: u64) {
         return
     }
     match p.kind() {
-        .Literal => p.advance()
+        .Literal => {
+            let t = p.tokens[p.at]
+            let sign = if p.minus != NONE && p.minus + 1 == p.at { p.tokens[p.minus].start } else { NONE }
+            p.file.number(t.start, t.end, sign, p.at, parent)
+            p.advance()
+        }
         .Quote => p.string(parent)
         .OpenBracket => {
             p.arguments(parent, false)

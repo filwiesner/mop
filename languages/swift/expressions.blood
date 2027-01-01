@@ -221,7 +221,9 @@ fn SwiftParser.operand(mut p: SwiftParser, parent: u64) -> u64 {
         let name = p.operator_text(p.at)
         if name == "&" {
             is_reference = true
-        } else if !(name is "-" | "+" && p.kind_at(after) == .Literal && p.kind_at(after + 1) != .Dot) {
+        } else if name is "-" | "+" && p.kind_at(after) == .Literal && p.kind_at(after + 1) != .Dot {
+            p.minus = if name == "-" && p.is_glued(after) { p.at } else { NONE }
+        } else {
             signs.push(p.at)
         }
         p.at = after
@@ -603,7 +605,12 @@ fn SwiftParser.captures(mut p: SwiftParser, parent: u64) {
 /// Reads a value that isn't a plain name. Returns what `expression` does, if it's in parentheses.
 fn SwiftParser.primary(mut p: SwiftParser, parent: u64) -> u64 {
     match p.kind() {
-        .Literal => p.advance()
+        .Literal => {
+            let t = p.tokens[p.at]
+            let sign = if p.minus != NONE && p.tokens[p.minus].after == p.at { p.tokens[p.minus].start } else { NONE }
+            p.file.number(t.start, t.end, sign, p.at, parent)
+            p.advance()
+        }
         .Quote => p.string(parent)
         .OpenParen => return p.parenthesized(parent)
         .OpenBracket => p.collection(parent)
