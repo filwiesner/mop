@@ -51,6 +51,34 @@ test "a look that failed is tried again within an hour" {
     assert is_old(0, 0, false) && is_old(0, 0, true)
 }
 
+test "mop looks for newer rules when it can't tell when it last did" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("mop")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        assert is_due(dir.path(), DAY_NS) && !is_due(dir.path(), NEVER)
+        std.sys.write_text(looked_file(dir.path()), "")?
+        assert !is_due(dir.path(), DAY_NS)
+        // This isn't UTF-8.
+        std.sys.Fs.write(looked_file(dir.path()), [0xFF])?
+        assert is_due(dir.path(), DAY_NS)
+    }
+}
+
+test "rules are only remembered for later where that's allowed" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("mop")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let l = Library { program: combine(parse_definitions(definition("one", "is"))?, [])?, url: "git@example.com:a/b.git", commit: "1" }
+        let cache = std.path.join(dir.path(), "cache")
+        assert l.keep_for("/p", cache)
+        assert read_copy(kept_file(l.url, "/p", cache), l.url) is .Some(k) && k.commit == "1"
+        // Nothing can be written inside a file.
+        let blocked = std.path.join(dir.path(), "file")
+        std.sys.write_text(blocked, "")?
+        assert !l.keep_for("/p", blocked)
+    }
+}
+
 test "several rules can be turned on for one run" {
     let text = definition("m", "is").replace("filed", "optional\nfiled")
     let p = Program.link(parse_definitions("$text${text.replace("team.x", "team.y")}${text.replace("team.x", "other.z")}")?)?
@@ -192,7 +220,7 @@ test "only the mop-rules folder of a repository is shared" {
 test "rules that are never looked for only change when asked" {
     provide { std.sys.Host } {
         let dir = std.r#test.TempDir.with_prefix("mop-never")?
-        defer dir.close() catch { _ => {} }
+        defer std.r#test.TempDir.close_quiet(move dir)
         let repo = std.path.join(portable(dir.path()), "rules")
         let cache = std.path.join(portable(dir.path()), "cache")
         let url = if repo.starts_with("/") { "file://$repo" } else { "file:///$repo" }

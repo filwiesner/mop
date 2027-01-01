@@ -96,12 +96,12 @@ priv fn Reading.column(f: Reading, at: u64) -> u64 {
 
 /// Which comment documents the declaration that starts at byte `at`, or `NONE`.
 pub fn Reading.doc_before(f: Reading, at: u64) -> u64 {
-    let at = at
+    let after = at
     let i = f.first_comment(at)
     while i > 0 {
         i -= 1
         let c = f.comments[i]
-        if !is_blank(f.src, c.to, at) {
+        if !is_blank(f.src, c.to, after) {
             return NONE
         }
         if c.opener is "///" | "/**" {
@@ -110,7 +110,7 @@ pub fn Reading.doc_before(f: Reading, at: u64) -> u64 {
         if f.lang == .Swift {
             return NONE
         }
-        at = c.from
+        after = c.from
     }
     NONE
 }

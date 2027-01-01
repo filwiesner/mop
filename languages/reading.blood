@@ -486,14 +486,14 @@ pub fn Reading.finish(move r: Reading) -> SourceFile {
         // Where a starting value is belongs to the `default`.
         let is_own = kind != PROPERTY && kind != PARAMETER
         let link = NONE
-        let values: Vec<u64> = [calls.lookup(v) ?? NONE for v in e.values if calls.contains(v)]
+        let values: Vec<u64> = [i for v in e.values if calls.lookup(v) is .Some(i)]
         let value = if values.len() == 1 { values[0] } else { NONE }
         if value != NONE {
             values = []
         }
         let found = Links {
             values
-            modifies: [calls.lookup(v) ?? NONE for v in e.modifies if calls.contains(v)]
+            modifies: [i for v in e.modifies if calls.lookup(v) is .Some(i)]
         }
         if !found.values.is_empty() || !found.modifies.is_empty() {
             link = links.len()

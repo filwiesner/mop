@@ -1,7 +1,7 @@
 namespace mop
 
 /// The names a search finds in some Kotlin, joined with spaces, or why it can't be run.
-priv fn found(conditions: str, show: str) -> str fails { Problem, BadDefinition } {
+priv fn found(conditions: str, show: str) -> str fails { Problem } {
     let known = parse_definitions("""
         matcher t.launching(Fun) {
         reason "r"
