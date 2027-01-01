@@ -60,6 +60,10 @@ pub const BODY: u64 = term("body")
 const ACCESSOR: u64 = term("accessor")
 const CONDITION: u64 = term("condition")
 const GUARD: u64 = term("guard")
+const LOOP: u64 = term("loop")
+const CATCH: u64 = term("catch")
+const CONSTRUCTOR: u64 = term("constructor")
+const SUBJECT: u64 = term("subject")
 const CODE_MARKS: Marks = marks(" branch body ")
 pub const RESULT: u64 = term("result")
 pub const SUPERTYPE: u64 = term("supertype")
@@ -366,7 +370,7 @@ pub fn SourceFile.is_known_at(f: SourceFile, d: u64, i: u64) -> bool {
 }
 
 /// Whether a Kotlin lambda takes something with this name, as in `{ name -> … }` or `{ (a, name) -> … }`.
-priv fn SourceFile.lambda_takes(f: SourceFile, lambda: u64, name: str) -> bool {
+pub fn SourceFile.lambda_takes(f: SourceFile, lambda: u64, name: str) -> bool {
     let is_taken = false
     let from = NONE
     for i in f.entities[lambda].at() + 1..f.src.len() {

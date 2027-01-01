@@ -156,6 +156,53 @@ test "conditions that can never be true are refused" {
     }
 }
 
+/// The line of each call to Java's `Thread.sleep` in some real Kotlin code.
+priv fn java_sleeps(code: str, is_snippet: bool) -> str fails { Problem, BadDefinition } {
+    let p = Program.link(parse_definitions("rule x {\nfiled 2026-12-31\nreason \"r\"\nwhen { Found calls \"java.lang.Thread.sleep\" }\ninfo at Found \"m\"\nkotlin { bad \"x\" }\n}")?)?
+    let f = read_code(.Kotlin, "a.kt", code.clone(), is_snippet)
+    std.text.join(["${position(f.src, f.entities[x.entity].at()).0}" for x in p.run(0, f)], " ")
+}
+
+test "a value with the name of a type isn't the type that Kotlin imports by itself" {
+    let sleep = "Thread.sleep(1)"
+    for code in [
+        "fun test(Thread: Fake) { $sleep }"
+        "fun test(Thread: Fake) { run { $sleep } }"
+        "fun test() { val Thread = Fake(); $sleep }"
+        "val Thread = Fake()\nfun test() { $sleep }"
+        "class A(val Thread: Fake) { fun test() { $sleep } }"
+        "class A(Thread: Fake) { val a = $sleep\ninit { $sleep } }"
+        "class A { val Thread = Fake()\ninner class B { fun test() { $sleep } } }"
+        "class A { companion object { val Thread = Fake() }\nclass B { fun test() { $sleep } } }"
+        "object A { val Thread = Fake()\nclass B { fun test() { $sleep } } }"
+        "fun test() { all.forEach { Thread -> $sleep } }"
+        "fun test() { for (Thread in all) { $sleep } }"
+        "fun test() { try { a() } catch (Thread: Exception) { $sleep } }"
+        "package a\nimport java.lang.*\nfun test(Thread: Fake) { $sleep }"
+    ] {
+        assert java_sleeps(code, false)? == ""
+        assert java_sleeps(code, true)? == ""
+    }
+    // Here the value isn't there, or it's only a type.
+    for (code, lines) in [
+        ("fun test() { $sleep }", "1")
+        ("fun test() {\n$sleep\nval Thread = Fake() }", "2")
+        ("fun other(Thread: Fake) {}\nfun test() { $sleep }", "2")
+        ("class A(Thread: Fake) {\nfun test() { $sleep }\nval a get() = $sleep }", "2 3")
+        ("class A(val Thread: Fake) {\nclass B { fun test() { $sleep } }\ncompanion object { fun test() { $sleep } } }", "2 3")
+        ("val Row.Thread get() = Fake()\nfun test() { $sleep }", "2")
+        ("fun test() { all.forEach { Thread -> a() }\n$sleep }", "2")
+        ("fun test() { for (Thread in all) { a() }\n$sleep\nfor (a: Thread in all) { $sleep } }", "2 3")
+        ("fun test(thread: Thread) { $sleep }", "1")
+        // What's imported by name is what's meant.
+        ("import java.lang.Thread\nfun test() { $sleep }", "2")
+        ("import x.Thread\nfun test() { $sleep }", "")
+        ("fun test(Thread: Fake) { java.lang.$sleep }", "1")
+    ] {
+        assert java_sleeps(code, false)? == lines
+    }
+}
+
 test "snippets match qualified names without imports" {
     let code = "@Composable\nfun a() {}\nfun b() {}\n"
     assert reported("Found annotated \"Composable\"", code)? == "a"
