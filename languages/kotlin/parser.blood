@@ -528,8 +528,8 @@ priv fn KotlinParser.type_itself(mut p: KotlinParser) -> TypeForm {
                 p.skip(2)
                 t.arguments.append_move(p.type_arguments())
             }
-            if p.only_declares && last_segment(t.name) is "private" | "internal" {
-                // The type is missing, and this is for what comes next.
+            if p.only_declares && p.file.src[p.tokens[p.at - 1].start..p.tokens[p.at - 1].end] is "private" | "internal" {
+                // The type is missing, and this is for what comes next. A type can have this name in backticks.
                 p.trouble()
             }
         } else {

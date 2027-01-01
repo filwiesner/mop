@@ -552,8 +552,8 @@ fn SwiftParser.type_part(mut p: SwiftParser, start: u64) -> TypeForm {
             p.skip(2)
             t.arguments.append_move(p.type_arguments())
         }
-        if p.only_declares && last_segment(t.name) is "private" | "fileprivate" | "internal" {
-            // The type is missing, and this is for what comes next.
+        if p.only_declares && (p.says(p.at - 1, "private") || p.says(p.at - 1, "fileprivate") || p.says(p.at - 1, "internal")) {
+            // The type is missing, and this is for what comes next. A type can have this name in backticks.
             p.trouble()
         }
     } else if p.kind() == .Literal {

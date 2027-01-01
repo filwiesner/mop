@@ -132,6 +132,7 @@ pub fn Draft.bind(mut e: Draft, name: str, bound: TypeForm) {
 pub fn Reading.add_alias(mut f: Reading, e: Draft, t: TypeForm) {
     let is_known = f.unfinished.is_empty() && !e.types.any({ one => one.0 == "type-parameter" && one.1.name == t.name })
     f.type_aliases.push(e.name.clone())
+    f.alias_scopes.push(std.text.join([f.entities[i].name.clone() for i in f.unfinished if HOME_MARKS.has(term(f.entities[i].kind))], "."))
     f.alias_types.push(if !is_known || !t.all_of.is_empty() { "" } else if t.words.contains("function-type") { "<function-type>" } else if t.words.contains("tuple") { "<tuple>" } else { t.name.clone() })
 }
 
@@ -165,6 +166,8 @@ pub struct Reading {
     pub type_aliases: Vec<str> = []
     /// What each of those stands for.
     pub alias_types: Vec<str> = []
+    /// The paths of the types that those are in.
+    pub alias_scopes: Vec<str> = []
     pub entities: Vec<Draft> = []
     /// Only for Swift. A name is listed once for each declaration that mentions it.
     pub mentions: Vec<Mention> = []
@@ -559,6 +562,7 @@ pub fn Reading.finish(move r: Reading) -> SourceFile {
         imports: r.imports.clone()
         type_aliases: r.type_aliases.clone()
         alias_types: r.alias_types.clone()
+        alias_scopes: r.alias_scopes.clone()
         aliases: [i.clone() for i in r.imports if !i.name.is_empty() && last_segment(i.path) != i.name]
         entities
         links

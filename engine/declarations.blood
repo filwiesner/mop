@@ -49,6 +49,10 @@ struct Known {
     unread_types: Set<str> = Set.new()
     /// As in `DeclarationOutline`, with their package or module.
     unclear_aliases: Set<str> = Set.new()
+    /// The same without the types they're in, because another type can inherit them.
+    inherited_aliases: Set<str> = Set.new()
+    /// Types that have a supertype.
+    extending: Set<str> = Set.new()
     /// The keys of `functions` by their last part.
     paths: Map<str, Vec<str>> = Map.new()
     /// Every part of those names, without mop's own. What mop's own give never depends on the rest of the project.
@@ -113,8 +117,10 @@ struct DeclarationOutline {
     types: Vec<str> = []
     /// Their names and what they stand for, as it's written.
     aliases: Vec<(str, str)> = []
-    /// The names of aliases that it can't say that of, such as those in a type.
+    /// The paths of aliases that it can't say that of, such as those in a type.
     unclear_aliases: Vec<str> = []
+    /// The paths of types that have a supertype, here or in an extension.
+    extending: Vec<str> = []
     functions: Vec<Offered> = []
     unread: Vec<Unread> = []
     /// Without an import or the package, no name in the file is clear.
@@ -279,7 +285,14 @@ fn DeclarationOutline.add(mut out: DeclarationOutline, f: SourceFile, above: u64
             out.types.push(f.type_aliases[a].clone())
             out.aliases.push((f.type_aliases[a].clone(), f.alias_types[a].clone()))
         } else {
-            out.unclear_aliases.push(f.type_aliases[a].clone())
+            out.unclear_aliases.push(joined(f.alias_scopes[a], f.type_aliases[a]))
+        }
+    }
+    let (from, to) = f.places(SUPERTYPE)
+    for place in from..to {
+        let type = f.entities[f.at_place(place)].inside()
+        if type != NONE && HOME_MARKS.has(f.entities[type].kind()) {
+            out.extending.push(f.type_path(type))
         }
     }
     // The result of a function doesn't need others, and mop's own are read with this.
@@ -524,6 +537,15 @@ priv fn Known.add(mut k: Known, move all: Vec<(DeclaredIn, Vec<DeclarationOutlin
             }
             for name in one.unclear_aliases {
                 let _ = k.unclear_aliases.insert(joined(o.package, name))
+                // `extension Foundation.URL` in Foundation itself is about `URL`.
+                let _ = k.unclear_aliases.insert(joined(o.package, std.text.strip_prefix(name, "${o.package}.") ?? name))
+                if !path_around(name).is_empty() {
+                    let _ = k.inherited_aliases.insert(joined(o.package, last_segment(name)))
+                }
+            }
+            for type in one.extending {
+                let _ = k.extending.insert(joined(o.package, type))
+                let _ = k.extending.insert(joined(o.package, std.text.strip_prefix(type, "${o.package}.") ?? type))
             }
             for type in one.types {
                 let _ = k.types.insert(joined(o.package, type))
@@ -607,14 +629,19 @@ priv fn Known.full_name(k: Known, o: DeclaredIn, written: str, scope: str) -> st
     let rest: view str = written[head.len()..]
     let here = joined(o.package, head)
     let unplaced = "$UNPLACED${last_segment(written)}"
-    if !scope.is_empty() && k.unclear_aliases.contains(here) {
-        return unplaced
-    }
     let around = scope.clone()
     while !around.is_empty() {
-        let path = "${joined(o.package, around)}.$head"
+        let type = joined(o.package, around)
+        let path = "$type.$head"
+        if k.unclear_aliases.contains(path) {
+            return unplaced
+        }
         if k.types.contains(path) {
             return ".$path$rest"
+        }
+        // It could inherit an alias from a supertype, and one that isn't known here could have any.
+        if k.inherited_aliases.contains(here) && (k.extending.contains(type) || !k.types.contains(type)) {
+            return unplaced
         }
         around = path_around(around).to_owned()
     }
@@ -627,6 +654,9 @@ priv fn Known.full_name(k: Known, o: DeclaredIn, written: str, scope: str) -> st
     }
     if o.lang == .Kotlin && !imported.is_empty() {
         return imported
+    }
+    if k.unclear_aliases.contains(here) {
+        return unplaced
     }
     if k.types.contains(here) {
         return ".$here$rest"

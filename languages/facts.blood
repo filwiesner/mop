@@ -222,6 +222,8 @@ pub struct SourceFile {
     pub type_aliases: Vec<str>
     /// What each of those stands for, as `Reading.add_alias` has it.
     alias_types: Vec<str>
+    /// The paths of the types that those are in.
+    alias_scopes: Vec<str>
     /// Only for Swift. A name is listed once for each declaration that mentions it.
     pub mentions: Vec<Mention>
     pub arms: Vec<Arm>

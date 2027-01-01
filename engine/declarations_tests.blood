@@ -548,6 +548,40 @@ test "a type in the type around a function goes before one from an import" {
     assert types_with(swift, .Swift, "import A\nlet a = Factory.key()\nlet b = key()\nlet c = user()\nlet d = Other.user()") == "a: A.Factory.Key, b: B.Key, c: A.User, d: User"
 }
 
+/// What `A.get()` and `Out.In.get()` give, in a Swift module that also has a `User` of its own.
+priv fn user_of(declared: str) -> str {
+    types_with([("E.swift.mop", "struct User {}\n$declared")], .Swift, "import E\nlet a = A.get()\nlet b = Out.In.get()")
+}
+
+test "an alias in a type only matters where code can mean it" {
+    let other = "struct B {\ntypealias User = Int\nstatic func make() -> User\n}"
+    assert user_of("struct A {\nstruct User {}\nstatic func get() -> User\n}\n$other") == "a: E.A.User"
+    assert user_of("struct A: P {\nstruct User {}\nstatic func get() -> User\n}\n$other") == "a: E.A.User"
+    assert user_of("struct A {\nstatic func get() -> User\n}\n$other") == "a: E.User"
+    // It's the alias itself, or could be one that's inherited.
+    for unclear in ["struct A {\ntypealias User = Int\nstatic func get() -> User\n}", "struct A {\nstatic func get() -> User\n}\nextension A {\ntypealias User = Int\n}", "class A: B {\nstatic func get() -> User\n}\n$other", "struct A {\nstatic func get() -> User\n}\nextension A: B {}\n$other", "struct A {\nstatic func get() -> User\n}\nextension E.A {\ntypealias User = Int\n}", "struct A {\nstatic func get() -> User\n}\nextension E.A: B {}\n$other"] {
+        assert user_of(unclear) == "a: User"
+    }
+    // The closest one counts.
+    assert user_of("struct Out {\ntypealias User = Int\nstruct In {\nstruct User {}\nstatic func get() -> User\n}\n}\n$other") == "b: E.Out.In.User"
+    assert user_of("struct Out {\nstruct User {}\nstruct In {\ntypealias User = Int\nstatic func get() -> User\n}\n}\n$other") == "b: User"
+    assert user_of("struct Out {\nstruct User {}\nclass In: B {\nstatic func get() -> User\n}\n}\n$other") == "b: User"
+    let kotlin = "package e\nobject A {\nclass User\nfun get(): User\n}\nobject B {\ntypealias User = Int\nfun make(): User\n}"
+    assert types_with([("e.kotlin.mop", kotlin)], .Kotlin, "import e.*\nval a = A.get()\nval b = B.make()") == "a: e.A.User, b: User"
+}
+
+test "a type can have the name of a modifier in backticks" {
+    for word in ["private", "internal"] {
+        assert types_with([("a.kotlin.mop", "package a\nclass `$word`\nfun fetch(): `$word`\nfun after(): `$word`")], .Kotlin, "import a.*\nval x = fetch()\nval y = after()") == "x: a.$word, y: a.$word"
+    }
+    for word in ["private", "fileprivate", "internal"] {
+        assert types_with([("E.swift.mop", "struct `$word` {}\nfunc fetch() -> `$word`\nfunc after() -> `$word`")], .Swift, "import E\nlet x = fetch()\nlet y = after()") == "x: E.$word, y: E.$word"
+    }
+    // Without them it's for what comes next.
+    assert types_with([("a.kotlin.mop", "package a\nclass A\nfun fetch():\nprivate fun no(): A")], .Kotlin, "import a.*\nval x = fetch()\nval y = no()") == ""
+    assert types_with([("E.swift.mop", "struct A {}\nfunc fetch() ->\nprivate func no() -> A")], .Swift, "import E\nlet x = fetch()\nlet y = no()") == ""
+}
+
 test "an import only gives another name to what code starts with" {
     let files: Vec<(str, str)> = [("api.kotlin.mop", "package api\nclass User\nobject Session {\nfun currentUser(): User\n}\nfun other(): kotlin.Int")]
     assert types_with(files, .Kotlin, "import api.Session\nimport api.other as currentUser\nval a = Session.currentUser()\nval b = currentUser()") == "a: api.User, b: kotlin.Int"
