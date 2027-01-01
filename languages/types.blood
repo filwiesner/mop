@@ -27,7 +27,7 @@ priv fn SourceFile.type_label(f: SourceFile, t: u64) -> str {
 
 /// The type of a property or function that doesn't say it, or nothing when that isn't clear. It's a `type_label`, or
 /// starts with a dot when it's from a library in `known`. See `Declarations.full_name`.
-pub fn SourceFile.inferred_type(f: SourceFile, e: u64, known: Declarations) -> str {
+pub fn SourceFile.inferred_type(f: SourceFile, e: u64, known: Libraries) -> str {
     let kind = f.entities[e].kind()
     if kind != PROPERTY && kind != FUNCTION {
         return ""
@@ -36,7 +36,7 @@ pub fn SourceFile.inferred_type(f: SourceFile, e: u64, known: Declarations) -> s
 }
 
 /// The type something is declared with, or the one it's inferred to have.
-pub fn SourceFile.type_of(f: SourceFile, e: u64, hops: u64, known: Declarations) -> str {
+pub fn SourceFile.type_of(f: SourceFile, e: u64, hops: u64, known: Libraries) -> str {
     let one = f.entities[e]
     // The type that's written is of one of them.
     if f.has_modifier(e, "vararg") || f.has_modifier(e, "...") {
@@ -57,7 +57,7 @@ pub fn SourceFile.type_of(f: SourceFile, e: u64, hops: u64, known: Declarations)
 }
 
 /// The type of what a property starts with, or of what `fun a() = …` returns.
-priv fn SourceFile.type_of_value(f: SourceFile, e: u64, hops: u64, known: Declarations) -> str {
+priv fn SourceFile.type_of_value(f: SourceFile, e: u64, hops: u64, known: Libraries) -> str {
     let one = f.entities[e]
     if one.kind() == PROPERTY {
         // Without a starting value, it's a getter or `by lazy { }`. Swift's `(a, b)` takes something apart.
@@ -132,7 +132,7 @@ pub fn SourceFile.type_of_operation(f: SourceFile, o: u64) -> str {
 }
 
 /// `user` is the declaration that starts with call `c` or returns it.
-pub fn SourceFile.type_of_call(f: SourceFile, c: u64, user: u64, hops: u64, known: Declarations) -> str {
+pub fn SourceFile.type_of_call(f: SourceFile, c: u64, user: u64, hops: u64, known: Libraries) -> str {
     let name = f.entities[c].name.clone()
     let has_receiver = f.has_part(c, RECEIVER)
     let is_init = f.lang == .Swift && name.ends_with(".init")
@@ -192,7 +192,7 @@ priv fn SourceFile.is_composable(f: SourceFile, e: u64) -> bool {
 }
 
 /// Whether this file declares something that call `c` to `name` could be to, and what that returns if it's clear.
-priv fn SourceFile.result_of(f: SourceFile, name: str, c: u64, hops: u64, known: Declarations) -> (bool, str) {
+priv fn SourceFile.result_of(f: SourceFile, name: str, c: u64, hops: u64, known: Libraries) -> (bool, str) {
     if !f.declared.could_have(name) {
         return (false, "")
     }

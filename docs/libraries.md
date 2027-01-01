@@ -84,7 +84,8 @@ func other() -> URL                   // only typed "URL"
 
 Files can also come from a tool that writes down the API of a library. They can have anything in them: `mop` skips what
 it doesn't use, and reads around a declaration that it doesn't understand. Functions with the same name as one in there
-have no type, because it could be another overload. An `import` or `package` that can't be read leaves out the whole
+have no type, because it could be another overload. When brackets don't pair up, `mop` leaves out everything that could be
+inside something else. An `import` or `package` that can't be read leaves out the whole
 file.
 
 `mop test` also says when two files, for example from different repositories, declare that one function returns different

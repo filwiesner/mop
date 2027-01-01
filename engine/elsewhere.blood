@@ -16,7 +16,7 @@ pub fn Program.asks_for_calls(p: Program) -> bool {
 /// Says which rules will run, so that nothing is worked out for those that don't.
 pub fn Program.run_only(mut p: Program, rules: Vec<u64>) {
     // Which function a call is to can depend on the type of what it's on.
-    p.asks_for_types = !p.declarations.files.is_empty() && rules.any({ r => p.depends_on_types(r) })
+    p.asks_for_types = !p.libraries.declarations.files.is_empty() && rules.any({ r => p.depends_on_types(r) })
     if !p.asks_for_calls() {
         return
     }

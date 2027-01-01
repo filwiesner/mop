@@ -21,7 +21,9 @@ pub struct SwiftParser {
     returns_from: u64 = NONE
     /// Brackets don't pair up, so declarations at the start of a line are trusted over braces.
     unbalanced: bool
-    /// Leave out members that need an object. See `read_code_outline`.
+    /// Nothing but declarations belongs at the top level. A function in the braces of anything else isn't one of the file's.
+    only_declares: bool = false
+    /// Leave out members that need an object. See `ReadAs`.
     is_outline: bool = false
     /// About the block that was read last: whether nothing was in it, it ended by leaving, or something in it returns
     /// or throws, where its code is, and the node of its only statement.
@@ -49,9 +51,10 @@ pub fn read_swift_as(path: str, move src: str, as: ReadAs) -> Reading {
     let is_outline = as == .Outline
     let t = swift_tokens(src)
     let p = SwiftParser {
-        file: Reading { path: path.clone(), lang: .Swift, snippet: as == .Example, src, error_at: t.broken_at, is_unbalanced: t.broken_at is .Some(_), entities: Vec.with_capacity<Draft>(t.all.len() / (if is_outline { 32 } else { 2 })) }
+        file: Reading { path: path.clone(), lang: .Swift, snippet: as == .Example, src, error_at: t.broken_at, entities: Vec.with_capacity<Draft>(t.all.len() / (if is_outline { 32 } else { 2 })) }
         tokens: std.mem.take(mut t.all)
         unbalanced: t.broken_at is .Some(_)
+        only_declares: as is .Declarations | .Outline
         is_outline
     }
     for (from, to) in t.comments {
@@ -548,6 +551,10 @@ fn SwiftParser.type_part(mut p: SwiftParser, start: u64) -> TypeForm {
             t.name.push(".${p.text(p.at + 1)}")
             p.skip(2)
             t.arguments.append_move(p.type_arguments())
+        }
+        if p.only_declares && last_segment(t.name) is "private" | "fileprivate" | "internal" {
+            // The type is missing, and this is for what comes next.
+            p.trouble()
         }
     } else if p.kind() == .Literal {
         // `Matrix<3, 3>`

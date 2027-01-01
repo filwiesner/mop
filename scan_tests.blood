@@ -84,8 +84,8 @@ test "declarations help a scan, and aren't checked themselves" {
         assert scan(p.clone(), locate(root, ".")?, [], false)?.hits.len() == 2
         std.sys.Fs.remove(std.path.join(root, "app/example.mop.kt"))?
         let a = read_code(.Kotlin, "a", "package app\nimport example.*\nval a = currentUser()\n", false)
-        let known = p.declarations.clone()
-        known.learn_project(locate(root, "app/a.kt")?)
+        let known = p.libraries.clone()
+        known.learn_project(locate(root, "app/a.kt")?, source_paths(locate(root, "app/a.kt")?))
         assert a.inferred_type(1, known) == ".example.User"
         // A function in another file counts, also when only this one is checked.
         std.sys.write_text(std.path.join(root, "app/b.kt"), "package app\nfun currentUser() = 1\n")?
@@ -93,7 +93,7 @@ test "declarations help a scan, and aren't checked themselves" {
             assert scan(p.clone(), locate(root, path)?, [], false)?.hits.is_empty()
         }
         // `mop facts` has to say the same.
-        known.learn_project(locate(root, "app/a.kt")?)
+        known.learn_project(locate(root, "app/a.kt")?, source_paths(locate(root, "app/a.kt")?))
         assert a.inferred_type(1, known).is_empty()
     }
 }
@@ -119,8 +119,30 @@ test "a scan follows calls through files that don't need others themselves" {
     }
 }
 
-/// Which properties of `first` have a type named `User`, for a project with these files and a library's declarations. Fails the
-/// test unless a check of the project, its folder or only that file, a search and the facts all agree.
+/// A rule about properties with this type.
+priv fn rule_about(name: str, type: str, examples: str) -> str {
+    "rule $name {\nfiled 2027-01-01\nreason \"r\"\nwhen {\nFound is property\nFound typed \"$type\"\n}\ninfo at Found \"m\"\n$examples\n}\n"
+}
+
+/// Which properties of `first` have this type, going by a rule in `p`. Fails the test unless a check of the project, its folder
+/// or only that file, a search and the facts all agree.
+priv fn typed_in(p: Program, root: str, first: str, type: str) -> str needs { std.sys.Fs, std.tasks.Tasks } fails { Stop, std.sys.IoError, std.Malformed } {
+    let found: Vec<str> = []
+    for path in [".", "app", first.clone()] {
+        found.push(std.text.join([h.name.clone() for h in scan(p.clone(), locate(root, path)?, [], false)?.hits if h.path == first], " "))
+    }
+    found.push(std.text.join([h.name.clone() for h in scan(search_program(p, "Found is property\nFound typed \"$type\"", "")?, locate(root, first)?, [], false)?.hits], " "))
+    for path in [".", first.clone()] {
+        let known = p.libraries.clone()
+        known.learn_project(locate(root, path)?, source_paths(locate(root, path)?))
+        let .Some(f) = read_project_file(std.path.join(root, first), first) else { return "unreadable" }
+        found.push(std.text.join([f.entities[e].name.clone() for e in 0..f.entities.len() if f.entities[e].is(PROPERTY) && last_segment(f.type_of(e, 3, known)) == type], " "))
+    }
+    assert found.all({ one => one == found[0] })
+    found[0].clone()
+}
+
+/// The same for the type `User`, in a project with these files and a library's declarations.
 priv fn users_in(root: str, libraries: Vec<(str, str)>, files: Vec<(str, str)>) -> str needs { std.sys.Fs, std.tasks.Tasks } fails { Stop, std.sys.IoError, std.Malformed, Problem, BadDefinition } {
     if std.sys.Fs.exists(std.path.join(root, "app"))? {
         std.sys.Fs.remove_tree(std.path.join(root, "app"))?
@@ -131,22 +153,66 @@ priv fn users_in(root: str, libraries: Vec<(str, str)>, files: Vec<(str, str)>) 
     for (path, text) in files {
         std.sys.write_text(std.path.join(root, "app/$path"), text)?
     }
-    let first = "app/${files[0].0}"
     let declared = [DeclarationFile { file: l.0.clone(), text: l.1.clone() } for l in libraries]
-    let p = Program.link(parse_definitions("rule x {\nfiled 2027-01-01\nreason \"r\"\nwhen {\nFound is property\nFound typed \"User\"\n}\ninfo at Found \"m\"\nkotlin { bad \"x\" }\n}")?, declared)?
-    let found: Vec<str> = []
-    for path in [".", "app", first.clone()] {
-        found.push(std.text.join([h.name.clone() for h in scan(p.clone(), locate(root, path)?, [], false)?.hits if h.path == first], " "))
+    let p = Program.link(parse_definitions(rule_about("x", "User", "kotlin { bad \"x\" }"))?, Declarations.new(declared))?
+    typed_in(p, root, "app/${files[0].0}", "User")?
+}
+
+/// A project with an `app/a.kt`, and folders with rules that say which type they're about, or only declarations.
+priv fn write_sources(root: str, code: str, sources: Vec<(str, str)>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    for folder in [".git", "app"] {
+        std.sys.Fs.make_dir_all(std.path.join(root, folder))?
     }
-    found.push(std.text.join([h.name.clone() for h in scan(search_program(p, "Found is property\nFound typed \"User\"", "")?, locate(root, first)?, [], false)?.hits], " "))
-    for path in [".", first.clone()] {
-        let known = p.declarations.clone()
-        known.learn_project(locate(root, path)?)
-        let .Some(f) = read_project_file(std.path.join(root, first), first) else { return "unreadable" }
-        found.push(std.text.join([f.entities[e].name.clone() for e in 0..f.entities.len() if f.entities[e].is(PROPERTY) && last_segment(f.type_of(e, 3, known)) == "User"], " "))
+    std.sys.write_text(std.path.join(root, "app/a.kt"), code)?
+    for (path, text) in sources {
+        std.sys.Fs.make_dir_all(std.path.join(root, last_folder(path)))?
+        std.sys.write_text(std.path.join(root, path), text)?
     }
-    assert found.all({ one => one == found[0] })
-    found[0].clone()
+}
+
+priv fn last_folder(path: str) -> str {
+    path[..path.find("/") ?? 0].clone()
+}
+
+test "mop knows Kotlin's own functions wherever rules and declarations come from" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.with_prefix("mop")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = portable(dir.path())
+        let example = "kotlin { bad \"val a: List<Int> = b\" }"
+        write_sources(root, "package app\nval items = listOf(1)\nval written: List<Int> = listOf(1)\nval other = setOf(1)\n", [
+            ("lists/a.mop", rule_about("t.lists", "List", example)), ("plain/a.mop", "matcher t.any(Found) {\nreason \"r\"\nwhen { Found is property }\n}\n"), ("both/a.mop", rule_about("t.lists", "List", example)), ("both/z.kotlin.mop", "package z\nfun q(): Int\n"), ("only/y.kotlin.mop", "package y\nfun q(): Int\n")
+        ])?
+        let url = "https://example.com/a.git"
+        for sources in ["lists", "both", "plain lists", "lists plain", "only lists", "lists only", "only both plain"] {
+            let folders = std.text.split_whitespace(sources)
+            assert typed_in(put_together(root, folders, [], "")?, root, "app/a.kt", "List")? == "items written"
+            // The same when the first of them is a shared repository, also from its copy.
+            let shared = compile(std.path.join(root, folders[0]), Program.empty())?
+            folders[0] = url.clone()
+            assert typed_in(put_together(root, folders, [Library { program: shared, url: url.clone(), commit: "1" }], "")?, root, "app/a.kt", "List")? == "items written"
+        }
+    }
+}
+
+test "examples of rules don't change what's found in a project" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.with_prefix("mop")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = portable(dir.path())
+        let bad = "bad \"val a: User = User()\""
+        for package in ["app", "unrelated"] {
+            let good = "good \"\"\"\npackage $package\nfun getUser(): Int = 1\nval b = getUser()\n\"\"\""
+            for examples in ["$bad\n$good", "$good\n$bad"] {
+                write_sources(root, "package app\nimport api.*\nval x = getUser()\n", [("rules/a.mop", rule_about("t.users", "User", "kotlin {\n$examples\n}")), ("rules/api.kotlin.mop", "package api\nclass User\nfun getUser(): User\n")])?
+                let p = put_together(root, ["rules"], [], "")?
+                assert typed_in(p, root, "app/a.kt", "User")? == "x"
+                // As `mop test` does.
+                let _ = p.clashes(p.authored())
+                assert typed_in(p, root, "app/a.kt", "User")? == "x"
+            }
+        }
+    }
 }
 
 test "a check of one file finds the same as one of the project, and so do a search and the facts" {

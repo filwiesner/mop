@@ -149,7 +149,9 @@ pub enum ReadAs {
     File
     /// The example of a rule.
     Example
-    /// See `read_code_outline`.
+    /// What a library has.
+    Declarations
+    /// The same without members that need an object. That's nearly everything in a library, and making entities of it takes long.
     Outline
 }
 
@@ -171,8 +173,6 @@ pub struct Reading {
     pub snippet: bool = false
     /// Where the parser lost track, if it did. Declarations near it may be missing.
     pub error_at: Option<u64> = .None
-    /// A bracket, text or comment doesn't end, or ends without having started.
-    pub is_unbalanced: bool = false
     pub src: str = ""
     pub comments: Vec<Comment> = []
     /// Entities being read, outermost first.

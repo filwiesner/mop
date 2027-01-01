@@ -4,10 +4,10 @@ priv fn declared(files: Vec<(str, str)>) -> Vec<DeclarationFile> {
     [DeclarationFile { file: f.0.clone(), text: f.1.clone() } for f in files]
 }
 
-priv fn known_from(files: Vec<(str, str)>) -> Declarations {
+priv fn known_from(files: Vec<(str, str)>) -> Libraries {
     let out = Declarations.new(declared(files))
-    out.read_alone()
-    out
+    out.read_alone([.Kotlin, .Swift])
+    Libraries.new(out)
 }
 
 /// The inferred types of everything in some code, as `name: type`.
@@ -27,9 +27,9 @@ priv fn types_with(files: Vec<(str, str)>, lang: Lang, code: str) -> str {
 /// The properties in the first file that fit a condition, when a whole project is checked with these declarations.
 priv fn properties_that(condition: str, files: Vec<(str, str)>, project: Vec<(str, str)>) -> str fails { Problem, BadDefinition } {
     let text = "rule x {\nfiled 2027-01-01\nreason \"r\"\nwhen {\nFound is property\n$condition\n}\ninfo at Found \"m\"\nkotlin { bad \"x\" }\n}"
-    let p = Program.link(parse_definitions(text)?, declared(files))?
+    let p = Program.link(parse_definitions(text)?, Declarations.new(declared(files)))?
     p.run_only([0])
-    p.declarations.read_alone()
+    p.libraries.declarations.read_alone([.Kotlin, .Swift])
     let read: Vec<SourceFile> = []
     for (path, code) in project {
         if Lang.from_path(path) is .Some(lang) {
@@ -216,14 +216,13 @@ test "only rules that ask for types need the project, and a file only when that 
     let other = read_code(.Kotlin, "b.kt", "val a = currentUser()\nval b = listOf(1)", false)
     for (condition, asks) in [("Found typed \"User\"", true), ("Found named \"a\"", false)] {
         let text = "rule x {\nfiled 2027-01-01\nreason \"r\"\nwhen {\nFound is property\n$condition\n}\ninfo at Found \"m\"\nkotlin { bad \"x\" }\n}"
-        let p = Program.link(parse_definitions(text)?, files.clone())?
+        let p = Program.link(parse_definitions(text)?, Declarations.new(files.clone()))?
         p.run_only([0])
-        p.declarations.read_alone()
+        p.libraries.declarations.read_alone([.Kotlin, .Swift])
         assert p.asks_for_types == asks
         for (extra, expected) in [("val b = 1", false), ("package app\nfun currentUser() = 1", false), ("fun currentUser() = 1", asks)] {
             let files: Vec<SourceFile> = [calling.clone(), other.clone(), read_code(.Kotlin, "c.kt", extra.clone(), false)]
             assert !files.any({ f => p.glance(f, [0], mut Answers.new()).is_needed })
-            p.declarations.forget_project()
             assert p.learn_names([names_after_rules(p, f) for f in files]) == (if expected { [0] } else { [] })
         }
         let without = Program.link(parse_definitions(text)?)?
@@ -234,7 +233,7 @@ test "only rules that ask for types need the project, and a file only when that 
 
 test "a followed matcher can ask for a library's types" {
     let text = "matcher t.user(Fun) {\nreason \"r\"\nwhen {\nFun is function\nFun returns \"User\"\n}\n}\nrule x {\nfiled 2027-01-01\nreason \"r\"\nwhen {\nFound is call\nFound calls t.user\n}\ninfo at Found \"m\"\nkotlin { bad \"x\" }\n}"
-    let p = Program.link(parse_definitions(text)?, declared([("users.kotlin.mop", USERS.clone())]))?
+    let p = Program.link(parse_definitions(text)?, Declarations.new(declared([("users.kotlin.mop", USERS.clone())])))?
     for (other, expected) in [("fun other() = 1", "load"), ("fun currentUser() = 1", "")] {
         let files: Vec<SourceFile> = [read_code(.Kotlin, "a.kt", "package app\nfun a() { load() }", false), read_code(.Kotlin, "b.kt", "package app\nimport example.*\nfun load() = currentUser()", false), read_code(.Kotlin, "c.kt", "package app\n$other", false)]
         p.learn(files)
@@ -243,7 +242,7 @@ test "a followed matcher can ask for a library's types" {
 }
 
 test "a library's type isn't taken for one of the project" {
-    let p = Program.link(parse_definitions("matcher t(Call) {\nreason \"r\"\nwhen {\nCall calls Helper\nHelper is function\n}\n}")?, declared([("users.kotlin.mop", USERS.clone())]))?
+    let p = Program.link(parse_definitions("matcher t(Call) {\nreason \"r\"\nwhen {\nCall calls Helper\nHelper is function\n}\n}")?, Declarations.new(declared([("users.kotlin.mop", USERS.clone())])))?
     for (code, is_clear) in [("package app\nfun a() { val b = User()\nb.edit() }", true), ("package app\nimport example.currentUser\nfun a() { val b = currentUser()\nb.edit() }", false)] {
         let files: Vec<SourceFile> = [read_code(.Kotlin, "a.kt", code.clone(), false), read_code(.Kotlin, "b.kt", "package app\nclass User { fun edit() {} }", false)]
         p.learn(files)
@@ -261,8 +260,8 @@ test "declarations come with rules, and stay in the copy of shared ones" {
         // A folder can have only declarations.
         std.sys.write_text(std.path.join(root, "libraries/Example.swift.mop"), "struct User {}\n\nfunc currentUser() -> User\n")?
         let shared = compile(root, Program.empty())?
-        assert shared.authored().is_empty() && shared.declarations.files[0].file == "libraries/Example.swift.mop"
-        let text = copy_text("abc", shared.authored(), shared.declarations.files)
+        assert shared.authored().is_empty() && shared.libraries.declarations.files[0].file == "libraries/Example.swift.mop"
+        let text = copy_text("abc", shared.authored(), shared.libraries.declarations.files)
         let (copy, rest) = declarations_in(text)?
         assert copy_text("abc", [], copy) == text && copy[0].text == "struct User {}\n\nfunc currentUser() -> User\n"
         assert definitions_in(rest, "address")?.is_empty()
@@ -279,7 +278,7 @@ test "declarations come with rules, and stay in the copy of shared ones" {
         let own = std.path.join(root, "own")
         std.sys.Fs.make_dir_all(own)?
         std.sys.write_text(std.path.join(own, "own.mop"), "rule own.user {\nfiled 2027-01-01\nreason \"r\"\nwhen {\nUser typed \"Example.User\"\n}\ninfo at User \"m\"\nswift {\nbad \"let a = currentUser()\"\ngood \"let a = other()\"\n}\n}\n")?
-        assert compile(own, shared)?.declarations.files.len() == 1
+        assert compile(own, shared)?.libraries.declarations.files.len() == 1
         assert (try compile(own, Program.empty())).is_err()
 
         // `kotlin.mop` has rules, like any other name without a dot before the language.
@@ -395,18 +394,18 @@ priv fn contents_of(k: Known) -> Vec<str> {
     out
 }
 
-/// What a check makes of a file with declarations when it cuts that in pieces of `length`, and what reading all of it at once
-/// gives.
+/// What a check makes of a file with declarations when it cuts that in pieces of `length`, and what reading everything in it
+/// at once gives, as for the notes of `mop test`.
 priv fn read_both_ways(file: str, text: str, length: u64) -> (Vec<str>, Vec<str>) {
     let .Some(lang) = declaration_lang(file) else { return ([], ["no declarations"]) }
     let files = declared([(file.clone(), text.clone())])
-    let (pieces, outlines) = provide { std.tasks.Tasks.Deterministic } { read_outlines(files, lang, false, length) }
-    let short = Known { lang }
-    short.add_files(files, pieces, outlines)
-    let outline = DeclarationOutline {}
-    outline.add(read_code(lang, "", text.clone(), false), 0, false)
-    let whole = Known { lang }
-    whole.add_files(files, [DeclarationPiece { file: 0, from: 0, to: text.len(), above: 0 }], [outline])
+    let (short, whole) = (Known { lang }, Known { lang })
+    provide { std.tasks.Tasks.Deterministic } {
+        let (pieces, outlines) = read_outlines(files, lang, false, length)
+        short.add_files(files, pieces, outlines)
+        let (one, all) = read_outlines(files, lang, true, text.len() + 1)
+        whole.add_files(files, one, all)
+    }
     (contents_of(short), contents_of(whole))
 }
 
@@ -446,8 +445,8 @@ test "an overload counts however it's written" {
 test "cutting a file in pieces doesn't change what's in it" {
     // Each could be cut in the wrong place when only looking at lines.
     let cases: Vec<(str, str, str, Vec<str>)> = [
-        ("E.swift.mop", "struct A {}\n", "func f(a: Int) -> A\n", ["/*\nfunc no() -> A\n*/", "func b(a: String = \"{\") -> A\nfunc c() -> A", "func b(a: String = \"}\") -> A\nfunc c() -> A", "func b(\na: Int\n) -> A", "private\nfunc no() -> A", "@available(*, deprecated)\npublic func b() -> A", "func b() ->\nA", "func b() -> A\nwhere T: B", "extension A {\nstatic func b() -> A\n}", "struct B {\n/* } */\nstatic func b() -> A\n}", "#if os(iOS)\nfunc b() -> A\n#endif", "func b() -> A // {\nfunc c() -> A"]),
-        ("a.kotlin.mop", "package e\nclass A\n", "fun f(a: Int): A\n", ["/**\nfun no(): A\n}\n*/", "fun b(a: String = \"\"\"{\nfun no(): A\n\"\"\"): A", "fun b(\na: Int\n): A", "fun b():\nA", "private\nfun no(): A", "internal @B(\"fun x()\") private\nfun no(): A", "object B {\nfun b(): A\n}", "class B {\nfun no(): A\n}", "fun b(c: Char = '}'): A\nfun c(): A"])
+        ("E.swift.mop", "struct A {}\n", "func f(a: Int) -> A\n", ["/*\nfunc no() -> A\n*/", "func b(a: String = \"{\") -> A\nfunc c() -> A", "func b(a: String = \"}\") -> A\nfunc c() -> A", "func b(\na: Int\n) -> A", "private\nfunc no() -> A", "@available(*, deprecated)\npublic func b() -> A", "func b() ->\nA", "func b() -> A\nwhere T: B", "extension A {\nstatic func b() -> A\n}", "struct B {\n/* } */\nstatic func b() -> A\n}", "#if os(iOS)\nfunc b() -> A\n#endif", "func b() -> A // {\nfunc c() -> A", "private /* func old() */\nfunc no() -> A", "private /*\nfunc old() */\nfunc no() -> A", "@A(\"func old()\") private /* func old() */\nfunc no() -> A", "private /* {\n}\nfunc old() */\nfunc no() -> A", "func b(: A) -> A\nprivate\nfunc no() -> A"]),
+        ("a.kotlin.mop", "package e\nclass A\n", "fun f(a: Int): A\n", ["/**\nfun no(): A\n}\n*/", "fun b(a: String = \"\"\"{\nfun no(): A\n\"\"\"): A", "fun b(\na: Int\n): A", "fun b():\nA", "private\nfun no(): A", "internal @B(\"fun x()\") private\nfun no(): A", "object B {\nfun b(): A\n}", "class B {\nfun no(): A\n}", "fun b(c: Char = '}'): A\nfun c(): A", "private /* fun old() */\nfun no(): A", "private /*\nfun old() */\nfun no(): A", "private // fun old()\nfun no(): A", "@B(\"\"\"\nfun old()\"\"\") private\nfun no(): A", "var `a fun b()`: A\nprivate /* }\n}\nfun old() */ fun no(): A", "fun b(: A): A\n} private\nfun no(): A", "private object B {\nfun no(): A\n}", "object {\nfun no(): A\n}"])
     ]
     for (file, first, filler, at_cut) in cases {
         for code in at_cut {
@@ -510,8 +509,74 @@ test "what can't be read or used is left out, and can be listed" {
     files.push(("fine.kotlin.mop", "package fine\nfun load(): kotlin.String"))
     assert types_with(files, .Kotlin, "import fine.*\nval b = load()") == "b: kotlin.String"
 
+    // What comes after a bracket that nothing closes could be in it.
     let swift = "import struct Foundation.URL\n#if os(iOS)\npublic func a() -> URL\n#endif\npublic func b( -> Int\npackage struct P : ~~ { func q(: }\n@available(iOS 13, *)\npublic func c() -> Int\n"
-    assert types_with([("E.swift.mop", swift)], .Swift, "import E\nlet x = a()\nlet y = b()\nlet z = c()") == "x: Foundation.URL, z: Swift.Int"
+    assert types_with([("E.swift.mop", swift)], .Swift, "import E\nlet x = a()\nlet y = b()\nlet z = c()") == "x: Foundation.URL"
     // Without its package, nothing in a file is clear.
     assert types_with([("a.kotlin.mop", "package a.(\nfun b(): Int")], .Kotlin, "import a.*\nval x = b()") == ""
+}
+
+/// Each has something broken, and `no` is never a function that code can call by that name alone.
+const BROKEN_KOTLIN: [str; 15] = [
+    "class B {\nfun no(): A\nfun other(): A\n}\nfun broken(: Int): Int", "object B {\nfun no(): A\n}\nfun broken(: Int): Int", "class B {\nclass C {\nfun no(): A\n}\nfun broken(: Int): Int\n}", "class B {\nfun broken(: Int): Int\nfun no(): A\n}", "object { fun no(): A }",
+    "object : B {\nfun no(): A\n}", "{\nfun no(): A\n}", "class B\nfun no(): A\n}", "class B {\nfun no(): A", "class B {\nfun other(\n}\nfun no(): A", "class B(\nfun no(): A\n}", "class B {\nval a = \"\nfun no(): A\n}", "fun broken(: Int): Int\n}private\nfun no(): A", "object B {\nfun other():\nprivate fun no(): A\n}", "@C(class) private @D(\nobject\n)\nfun no(): A\nfun broken(: Int): Int",
+]
+
+const BROKEN_SWIFT: [str; 10] = [
+    "struct B {\nfunc no() -> A\nfunc other() -> A\n}\nfunc broken(: Int) -> Int", "extension B {\nstatic func no() -> A\n}\nfunc broken(: Int) -> Int", "struct B {\nstruct C {\nfunc no() -> A\n}\nfunc broken(: Int) -> Int\n}", "{\nfunc no() -> A\n}()", "if b {\nfunc no() -> A\n}",
+    "struct B\nfunc no() -> A\n}", "struct B {\nfunc no() -> A", "struct B {\nfunc other(\n}\nfunc no() -> A", "func broken(: Int) -> Int\n} private\nfunc no() -> A", "@C(class: 1) private @D(\nclass: 1\n)\nfunc no() -> A\nfunc broken(: Int) -> Int",
+]
+
+test "what can't be read never moves a function out of what it's in, or makes it public" {
+    for (files, call, all) in [("a.kotlin.mop", "import e.*\nval", [b.clone() for b in BROKEN_KOTLIN]), ("E.swift.mop", "import E\nlet", [b.clone() for b in BROKEN_SWIFT])] {
+        let is_kotlin = files == "a.kotlin.mop"
+        let lang: Lang = if is_kotlin { .Kotlin } else { .Swift }
+        let first = if is_kotlin { "package e\nclass A\nfun fine(): A" } else { "struct A {}\nfunc fine() -> A" }
+        for broken in all {
+            let said = types_with([(files.clone(), "$first\n$broken")], lang, "$call a = no()\n${if is_kotlin { "val" } else { "let" }} b = fine()")
+            // A bracket that closes nothing could be the end of something with everything above it.
+            assert said == "b: ${if is_kotlin { "e" } else { "E" }}.A" || said.is_empty()
+        }
+    }
+}
+
+test "a type in the type around a function goes before one from an import" {
+    let kotlin: Vec<(str, str)> = [("a.kotlin.mop", "package a\nimport b.User\nimport c.*\nobject Factory {\nclass User\nfun create(): User\nobject In { fun deep(): User }\n}\nclass Broken(: Int)\nfun top(): User\nfun broken(): Broken"), ("c.kotlin.mop", "package c\nclass Broken")]
+    assert types_with(kotlin, .Kotlin, "import a.*\nval a = Factory.create()\nval b = Factory.In.deep()\nval c = top()\nval d = broken()") == "a: a.Factory.User, b: a.Factory.User, c: b.User, d: Broken"
+    // In Swift, what the module has goes before every import. Where an alias in a type leads isn't known.
+    let swift: Vec<(str, str)> = [("A.swift.mop", "import struct B.User\nimport struct B.Key\nstruct User {}\nstruct Factory {\nstruct Key {}\nstatic func key() -> Key\nstatic func user() -> User\n}\nstruct Other {\ntypealias User = Int\nstatic func user() -> User\n}\nfunc key() -> Key\nfunc user() -> User")]
+    assert types_with(swift, .Swift, "import A\nlet a = Factory.key()\nlet b = key()\nlet c = user()\nlet d = Other.user()") == "a: A.Factory.Key, b: B.Key, c: A.User, d: User"
+}
+
+test "an import only gives another name to what code starts with" {
+    let files: Vec<(str, str)> = [("api.kotlin.mop", "package api\nclass User\nobject Session {\nfun currentUser(): User\n}\nfun other(): kotlin.Int")]
+    assert types_with(files, .Kotlin, "import api.Session\nimport api.other as currentUser\nval a = Session.currentUser()\nval b = currentUser()") == "a: api.User, b: kotlin.Int"
+    assert types_with(files, .Kotlin, "import api.Session as Now\nimport api.other as Session\nval a = Now.currentUser()\nval b = Session()") == "a: api.User, b: kotlin.Int"
+}
+
+priv fn property_types(f: SourceFile, known: Libraries) -> Vec<str> {
+    [f.inferred_type(e, known) for e in 0..f.entities.len() if f.entities[e].is(PROPERTY)]
+}
+
+test "declarations can be used again, and know nothing of a project" {
+    let files = declared([("api.kotlin.mop", "package api\nclass User\nfun currentUser(): User")])
+    let f = read_code(.Kotlin, "a.kt", "package app\nimport api.*\nval a = currentUser()\nval b = listOf(1)", false)
+    let one = Declarations.new(files.clone())
+    one.read_alone([.Kotlin])
+    let libraries = Libraries.new(one.clone())
+    assert property_types(f, libraries) == [".api.User", ".kotlin.collections.List"]
+    libraries.learn([(.Kotlin, "app.currentUser")])
+    assert property_types(f, libraries) == ["", ".kotlin.collections.List"]
+    // Another project replaces everything about the one before it.
+    libraries.learn([(.Kotlin, "other.currentUser")])
+    assert property_types(f, libraries) == [".api.User", ".kotlin.collections.List"]
+    libraries.learn([(.Kotlin, "app.currentUser")])
+    assert property_types(f, Libraries.new(libraries.declarations.clone())) == [".api.User", ".kotlin.collections.List"]
+    // What was read is only kept without new files, and mop's own always are there.
+    assert one.with([]).kotlin.has_files && !one.with(declared([("b.kotlin.mop", "package b")])).kotlin.has_files
+    let more = Declarations.new([]).with(files)
+    more.read_alone([.Kotlin])
+    assert property_types(f, Libraries.new(more)) == [".api.User", ".kotlin.collections.List"]
+    assert property_types(f, Libraries.new(Declarations.new([]))) == ["", ".kotlin.collections.List"]
+    assert property_types(f, Program.empty().libraries) == ["", ".kotlin.collections.List"]
 }

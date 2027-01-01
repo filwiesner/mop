@@ -292,7 +292,7 @@ priv fn is_absolute(path: str) -> bool {
 
 /// How much is in the rules, such as `12 definitions and 1 file with declarations`.
 priv fn Program.size(p: Program) -> str {
-    let files = p.declarations.files.len()
+    let files = p.libraries.declarations.files.len()
     let declared = if files == 0 { "" } else { " and $files file${if files == 1 { "" } else { "s" }} with declarations" }
     "${p.authored().len()} definitions$declared"
 }
@@ -300,7 +300,7 @@ priv fn Program.size(p: Program) -> str {
 /// Notes on what mop can't use of the files with declarations. Generated ones can have thousands, so there's one line for
 /// each reason, unless `is_all`.
 priv fn say_unused(p: Program, is_all: bool) needs { std.sys.Stdio } fails { std.sys.IoError } {
-    let all = p.declarations.unused()
+    let all = p.libraries.declarations.unused()
     let lines = ""
     let i: u64 = 0
     let is_short = false
@@ -387,9 +387,10 @@ priv fn facts(a: Args) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std
     if a.has("--calls") {
         return called_functions(place)?
     }
-    let known = a.matchers(place)?.declarations
-    known.learn_project(place)
-    for full in source_paths(place) {
+    let paths = source_paths(place)
+    let known = a.matchers(place)?.libraries
+    known.learn_project(place, paths)
+    for full in paths {
         let rel = std.path.relative(place.root, full)
         let .Some(lang) = Lang.from_path(full) else { continue }
         let f = try {

@@ -32,8 +32,8 @@ pub struct Program {
     /// The rules that can report something in another file.
     priv reports_away: Set<u64> = Set.new()
     calls: Calls = Calls {}
-    /// What functions of libraries return.
-    pub declarations: Declarations = Declarations {}
+    /// What functions of libraries return. Every program has at least what mop knows itself.
+    pub libraries: Libraries
     /// The definitions that ask for inferred types, when rules came with declarations. A function elsewhere in the project can
     /// be what's called instead of a library's.
     infer: Set<u64> = Set.new()
@@ -126,8 +126,8 @@ pub struct BadDefinition {
     pub problem: Problem
 }
 
-pub fn Program.link(move definitions: Vec<Definition>, move declared: Vec<DeclarationFile> = []) -> Program fails { BadDefinition } {
-    let has_declarations = !declared.is_empty()
+pub fn Program.link(move definitions: Vec<Definition>, move declarations: Declarations = Declarations.new([])) -> Program fails { BadDefinition } {
+    let has_declarations = !declarations.files.is_empty()
     let originals = definitions.clone()
     definitions.append_move(own_words())
     fill_in(mut definitions)?
@@ -166,7 +166,7 @@ pub fn Program.link(move definitions: Vec<Definition>, move declared: Vec<Declar
     }
     let asks = definitions.any({ d => asks_for_uses(d) })
     let outlines = [by_name.lookup(outline_of(d.name)) ?? NONE for d in definitions]
-    let p = Program { definitions, originals, patterns, by_name, outlines, asks_for_uses: asks, called_in, reports_away, declarations: Declarations.new(declared) }
+    let p = Program { definitions, originals, patterns, by_name, outlines, asks_for_uses: asks, called_in, reports_away, libraries: Libraries.new(declarations) }
     if has_declarations {
         p.infer = p.inferring()
         p.asks_for_types = !p.infer.is_empty() || p.asks_for_calls()
@@ -709,12 +709,12 @@ pub struct LibraryNames {
 /// Empty when no rule asks for types. `answers` are from running the rules on the file, because those often don't get to where
 /// they'd ask.
 pub fn Program.library_names(p: Program, f: SourceFile, answers: Answers) -> LibraryNames {
-    if p.asks_for_types { p.declarations.names_of(f, answers.has_asked_for_types) } else { LibraryNames {} }
+    if p.asks_for_types { p.libraries.names_of(f, answers.has_asked_for_types) } else { LibraryNames {} }
 }
 
 /// The same when it's known whether anything asks for the types in the file.
-pub fn Declarations.names_of(d: Declarations, f: SourceFile, is_asked: bool) -> LibraryNames {
-    LibraryNames { declares: d.declared_like(f), doubts: if is_asked { d.doubts(f) } else { [] }, others: .Some(f.declared.clone()) }
+pub fn Libraries.names_of(l: Libraries, f: SourceFile, is_asked: bool) -> LibraryNames {
+    LibraryNames { declares: l.declarations.declared_like(f), doubts: if is_asked { l.doubts(f) } else { [] }, others: .Some(f.declared.clone()) }
 }
 
 /// Whether the file could declare one of these, which are for one language. `others` doesn't know which one that is.
@@ -722,13 +722,18 @@ pub fn LibraryNames.could_declare(l: LibraryNames, names: Set<str>) -> bool {
     l.others is .Some(all) && names.items_view().any({ n => all.could_have(n) })
 }
 
-/// Takes the names in every file of the project, and says for which of them a library's function turned out to be one of the
-/// project. What was found in those before can be wrong.
-pub fn Program.learn_names(mut p: Program, all: Vec<LibraryNames>) -> Vec<u64> {
+/// Takes the names in every file of the project, and `others` that were looked for. Says for which files a library's function
+/// turned out to be one of the project. What was found in those before can be wrong.
+pub fn Program.learn_names(mut p: Program, all: Vec<LibraryNames>, move others: Vec<(Lang, str)> = []) -> Vec<u64> {
+    p.libraries.learn(declared_by(all, move others))
+    [i for i in 0..all.len() if p.libraries.has_any(all[i].doubts)]
+}
+
+pub fn declared_by(all: Vec<LibraryNames>, move others: Vec<(Lang, str)>) -> Vec<(Lang, str)> {
     for one in all {
-        p.declarations.add_project(one.declares)
+        others.append_move(one.declares.clone())
     }
-    [i for i in 0..all.len() if p.declarations.has_any(all[i].doubts)]
+    others
 }
 
 /// What other files need to know about one, so that most don't have to be kept.
@@ -789,9 +794,10 @@ pub fn Program.needs_project(p: Program) -> bool {
 /// Works out what `calls` refers to in a project.
 pub fn Program.learn(mut p: Program, files: Vec<SourceFile>) {
     if p.asks_for_types {
-        p.declarations.read_alone()
+        p.libraries.declarations.read_alone([lang for lang in [Lang.Kotlin, Lang.Swift] if files.any({ f => f.lang == lang })])
     }
-    p.declarations.forget_project()
+    // The names don't depend on what another project had.
+    p.libraries.learn([])
     let _ = p.learn_names([p.library_names(f, Answers.new()) for f in files])
     let glances: Vec<Glance> = []
     for f in files {
@@ -1230,7 +1236,7 @@ priv fn Program.calls_a(p: Program, name: str, f: SourceFile, c: u64) -> bool {
 }
 
 pub fn Program.empty() -> Program {
-    Program {}
+    Program { libraries: Libraries.new(Declarations.new([])) }
 }
 
 pub fn Program.find(p: Program, name: str) -> Option<u64> {
@@ -2147,14 +2153,14 @@ priv fn Program.holds(p: Program, a: Atom, f: SourceFile, s: u64, mut answers: A
         .Uses => p.uses_name(a, f, s, e.next(), mut answers)
         .Inferred => {
             answers.has_asked_for_types = true
-            let type = f.inferred_type(s, p.declarations)
+            let type = f.inferred_type(s, p.libraries)
             let left = MOST_ALIASES
             // Mop's own words and names never match each other.
             while !type.is_empty() && left > 0 {
                 if if type.starts_with("<") { a.term != NONE && type == "<${a.text}>" } else { a.term == NONE && p.is_named(a, f, type, mut answers) } {
                     return true
                 }
-                type = p.declarations.behind(f.lang, type)
+                type = p.libraries.behind(f.lang, type)
                 left -= 1
             }
             false

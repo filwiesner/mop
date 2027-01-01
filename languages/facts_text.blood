@@ -2,7 +2,7 @@ namespace mop
 
 /// Everything rules can see in a file, one entity per line. Empty details are left out.
 /// `languages/kotlin/compare/` checks this text against the official Kotlin parser.
-pub fn Reading.describe(f: Reading, known: Declarations) -> str {
+pub fn Reading.describe(f: Reading, known: Libraries) -> str {
     let places = Places.new(f)
     let out = ""
     let copy = f.clone()

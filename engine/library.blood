@@ -237,7 +237,7 @@ pub fn compile(path: str, shared: Program) -> Program needs { std.sys.Fs, std.ta
     }
     let p = read_rules(portable(path), move files, shared)?
     p.check_sense()?
-    p.declarations.read(p.types_in_examples(shared.authored().len()))
+    p.libraries.declarations.read(p.types_in_examples(shared.authored().len()))
     let wrong = p.failing_examples(shared.authored().len())
     if !wrong.is_empty() {
         fail Stop { why: std.text.join(wrong, "\n") }
@@ -431,7 +431,7 @@ pub fn put_together(root: str, sources: Vec<str>, fetched: Vec<Library>, at: str
         for l in fetched {
             if l.url == s {
                 is_fetched = true
-                program = combine(program, l.program.authored(), l.program.declarations.files.clone())?
+                program = combine(program, l.program.authored(), l.program.libraries.declarations.files.clone())?
             }
         }
         if !is_fetched {
@@ -461,7 +461,7 @@ fn Library.keep_for(l: Library, root: str, cache: str) -> bool needs { std.sys.F
             return true
         }
         std.sys.Fs.make_dir_all(std.path.join(repository_cache(cache, l.url), "used-by"))?
-        std.sys.Fs.write_atomic(file, std.bytes.of_str(copy_text(l.commit, l.program.authored(), l.program.declarations.files)))?
+        std.sys.Fs.write_atomic(file, std.bytes.of_str(copy_text(l.commit, l.program.authored(), l.program.libraries.declarations.files)))?
         true
     } catch {
         std.sys.IoError { .. } | std.Malformed { .. } => false
@@ -509,15 +509,7 @@ pub fn combine(program: Program, second: Vec<Definition>, move declared: Vec<Dec
         check_new(d, first)?
         all.push(d.clone())
     }
-    let files = program.declarations.files.clone()
-    let has_new = !declared.is_empty()
-    files.append_move(declared)
-    let out = link(move all, move files)?
-    if !has_new {
-        // They don't have to be read again.
-        out.declarations = program.declarations.clone()
-    }
-    out
+    link(move all, program.libraries.declarations.with(declared))?
 }
 
 /// `file:line` for a line of a definition, or just its name when it isn't from a file.
@@ -529,16 +521,16 @@ pub fn at_line(name: str, place: str, line: u64) -> str {
 
 /// What mop knows without any rules.
 pub fn only_own_words() -> Program fails { Stop } {
-    link([], [])?
+    link([], Declarations.new([]))?
 }
 
-priv fn link(move all: Vec<Definition>, move declared: Vec<DeclarationFile>) -> Program fails { Stop } {
+priv fn link(move all: Vec<Definition>, move declarations: Declarations) -> Program fails { Stop } {
     let places: Map<str, str> = Map.new()
     for d in all {
         places.insert(d.name.clone(), d.place.clone())
     }
     try {
-        Program.link(move all, move declared)?
+        Program.link(move all, move declarations)?
     } catch {
         BadDefinition { name, problem } => fail Stop { why: "${at_line(name, places.lookup(name) ?? "", problem.line)}: ${problem.why}" }
     }
@@ -703,7 +695,7 @@ priv fn read_copy(file: str, url: str) -> Option<Library> needs { std.sys.Fs } {
             declared[i].source = url.clone()
         }
         let definitions = definitions_in(rest, url)?
-        Library { program: link(move definitions, move declared)?, url: url.clone(), commit: std.text.strip_prefix(first, "# ") ?? "" }
+        Library { program: link(move definitions, Declarations.new(declared))?, url: url.clone(), commit: std.text.strip_prefix(first, "# ") ?? "" }
     }
 }
 
@@ -745,7 +737,7 @@ priv fn refresh(url: str, dir: str, interactive: bool) needs { std.sys.Fs, std.s
     } catch {
         Stop { why } => fail Stop { why: "commit ${short(commit)} doesn't work here: ${why.replace("$draft/", "")}" }
     }
-    std.sys.Fs.write_atomic(std.path.join(dir, "rules.mop"), std.bytes.of_str(copy_text(commit, p.authored(), p.declarations.files)))?
+    std.sys.Fs.write_atomic(std.path.join(dir, "rules.mop"), std.bytes.of_str(copy_text(commit, p.authored(), p.libraries.declarations.files)))?
     std.sys.Fs.remove_tree(draft)?
 }
 

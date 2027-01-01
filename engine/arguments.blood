@@ -11,7 +11,7 @@ pub struct Arguments {
 }
 
 /// What call `c` gives. Its values are only looked at when `is_asked`.
-pub fn SourceFile.given_to(f: SourceFile, c: u64, is_asked: bool, known: Declarations) -> Arguments {
+pub fn SourceFile.given_to(f: SourceFile, c: u64, is_asked: bool, known: Libraries) -> Arguments {
     let out = Arguments {}
     for i in c + 1..f.entities[c].next() {
         let one = f.entities[i]
@@ -29,7 +29,7 @@ pub fn SourceFile.given_to(f: SourceFile, c: u64, is_asked: bool, known: Declara
 }
 
 /// What argument `a` is, as far as that's clear.
-priv fn SourceFile.value_given(f: SourceFile, a: u64, known: Declarations) -> Value {
+priv fn SourceFile.value_given(f: SourceFile, a: u64, known: Libraries) -> Value {
     let one = f.entities[a]
     if one.is(STRING) {
         return .Text

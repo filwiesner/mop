@@ -5,19 +5,10 @@ pub fn read_code(lang: Lang, path: str, move src: str, snippet: bool) -> SourceF
     (move r).finish()
 }
 
-/// Reads code that only declares things, without the members that need an object. That's nearly everything in a library, and
-/// making entities of it takes long. Also says whether a bracket, text or comment was left open.
-pub fn read_code_outline(lang: Lang, move src: str) -> (SourceFile, bool) {
-    let r = if lang == .Kotlin { read_kotlin_as("", move src, .Outline) } else { read_swift_as("", move src, .Outline) }
-    let is_unbalanced = r.is_unbalanced
-    ((move r).finish(), is_unbalanced)
-}
-
-/// The same with all members.
-pub fn read_code_whole(lang: Lang, move src: str) -> (SourceFile, bool) {
-    let r = read_all(lang, "", move src, false)
-    let is_unbalanced = r.is_unbalanced
-    ((move r).finish(), is_unbalanced)
+/// Reads code that only declares things, as `.Declarations` or an `.Outline` of those.
+pub fn read_declarations(lang: Lang, move src: str, as: ReadAs) -> SourceFile {
+    let r = if lang == .Kotlin { read_kotlin_as("", move src, as) } else { read_swift_as("", move src, as) }
+    (move r).finish()
 }
 
 /// Reads a file with everything there is to know about it.
@@ -56,6 +47,8 @@ pub fn Program.try_examples(mut p: Program, rule: u64) -> Vec<ExampleResult> {
         }
         out.push(ExampleResult { example: e.clone(), why })
     }
+    // Examples aren't part of any project.
+    p.learn([])
     p.asks_for_types = asks
     out
 }
@@ -80,5 +73,6 @@ pub fn Program.clashes(mut p: Program, tested: Vec<Definition>) -> Vec<str> {
             }
         }
     }
+    p.learn([])
     out
 }

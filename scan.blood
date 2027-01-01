@@ -270,12 +270,12 @@ priv fn Place.whole_project(place: Place, more: Vec<str>) -> Place {
 }
 
 /// The files to read for a place, and which of them were asked about. Calls can lead to others, which aren't reported on.
-priv fn paths_to_read(p: Program, place: Place, wanted: Vec<str>) -> (Vec<str>, Set<str>) needs { std.sys.Fs, std.tasks.Tasks } {
+priv fn paths_to_read(needs_project: bool, place: Place, wanted: Vec<str>) -> (Vec<str>, Set<str>) needs { std.sys.Fs, std.tasks.Tasks } {
     let asked: Set<str> = Set.new()
     for w in wanted {
         let _ = asked.insert(w.clone())
     }
-    if !p.needs_project() || place.path == place.root {
+    if !needs_project || place.path == place.root {
         return (wanted.clone(), asked)
     }
     // Someone can ask about a file that Git ignores, for example.
@@ -283,41 +283,41 @@ priv fn paths_to_read(p: Program, place: Place, wanted: Vec<str>) -> (Vec<str>, 
     (paths, asked)
 }
 
-/// Lets these know what the project declares itself, as a check of this place does.
-pub fn Declarations.learn_project(mut d: Declarations, place: Place) needs { std.sys.Fs, std.tasks.Tasks } {
-    let paths = source_paths(place)
-    d.read(languages_of(paths))
-    if d.files.is_empty() {
+/// Learns what the project declares itself, as a check of this place does. `paths` are its `source_paths`.
+pub fn Libraries.learn_project(mut l: Libraries, place: Place, paths: Vec<str>) needs { std.sys.Fs, std.tasks.Tasks } {
+    l.learn([])
+    if l.declarations.files.is_empty() {
         return
     }
-    let names = std.tasks.for_n_bounded(paths.len(), FILES_AT_ONCE, { i => if read_project_file(paths[i], paths[i]) is .Some(f) { d.names_of(f, true) } else { LibraryNames {} } })
-    d.learn_rest(names, paths, place, place.path == place.root)
-    for one in names {
-        d.add_project(one.declares)
-    }
+    l.declarations.read(languages_of(paths))
+    let names = std.tasks.for_n_bounded(paths.len(), FILES_AT_ONCE, { i => if read_project_file(paths[i], paths[i]) is .Some(f) { l.names_of(f, true) } else { LibraryNames {} } })
+    l.learn(declared_by(names, l.declarations.search_rest(names, paths, place, place.path == place.root)))
 }
 
 /// Looks in the project for what the files in `paths` could mean instead of a library's function. Their own `names` are only
 /// enough when they are `is_everything` there is, and when no import gives a function another name.
-priv fn Declarations.learn_rest(mut d: Declarations, names: Vec<LibraryNames>, paths: Vec<str>, place: Place, is_everything: bool) needs { std.sys.Fs, std.tasks.Tasks } {
+priv fn Declarations.search_rest(d: Declarations, names: Vec<LibraryNames>, paths: Vec<str>, place: Place, is_everything: bool) -> Vec<(Lang, str)> needs { std.sys.Fs, std.tasks.Tasks } {
     let doubts: Vec<(Lang, str)> = []
     for one in names {
         doubts.append_move(one.doubts.clone())
     }
     let doubted = d.doubted_names(doubts, is_everything)
-    if !doubted.is_empty() {
-        d.search_for(doubted, if is_everything { [paths[i].clone() for i in 0..paths.len() if doubted.any({ one => names[i].could_declare(one.1) })] } else { source_paths(place.whole_project(paths)) })
+    if doubted.is_empty() {
+        return []
     }
+    search_for(doubted, if is_everything { [paths[i].clone() for i in 0..paths.len() if doubted.any({ one => names[i].could_declare(one.1) })] } else { source_paths(place.whole_project(paths)) })
 }
 
-/// Looks for declarations with these names in some files. Few files have any of them, and only those are parsed.
-priv fn Declarations.search_for(mut d: Declarations, doubted: Vec<(Lang, Set<str>)>, paths: Vec<str>) needs { std.sys.Fs, std.tasks.Tasks } {
+/// What some files declare with these names. Few files have any of them, and only those are parsed.
+priv fn search_for(doubted: Vec<(Lang, Set<str>)>, paths: Vec<str>) -> Vec<(Lang, str)> needs { std.sys.Fs, std.tasks.Tasks } {
+    let out: Vec<(Lang, str)> = []
     for (lang, names) in doubted {
         let files = [path.clone() for path in paths if Lang.from_path(path) == .Some(lang)]
         for some in move std.tasks.for_n_bounded(files.len(), FILES_AT_ONCE, { i => declared_in(files[i], lang, names) }) {
-            d.add_project(some)
+            out.append_move(some)
         }
     }
+    out
 }
 
 /// Nothing for a file that can't be read, because a check knows nothing of those either.
@@ -364,18 +364,19 @@ pub fn scan_listed(move p: Program, place: Place, wanted: Vec<str>, use_too: Vec
         }
     }
     // Reading declarations and listing the rest of the project both take a while, and neither needs the other.
-    let declarations = std.mem.replace(mut p.declarations, Declarations {})
+    let needs_project = p.needs_project()
     let (paths, asked) = scope {
-        let listing = fork { paths_to_read(p, place, wanted) }
+        let listing = fork { paths_to_read(needs_project, place, wanted) }
         if p.asks_for_types {
-            declarations.read(languages_of(wanted))
+            p.libraries.declarations.read(languages_of(wanted))
         }
         listing.join_ok()
     }
     if p.asks_for_types {
-        declarations.read(languages_of(paths))
+        p.libraries.declarations.read(languages_of(paths))
     }
-    p.declarations = move declarations
+    // Files are checked before it's known what the project declares, and some again after that.
+    p.libraries.learn([])
     // Those that can find something in the files that were asked about while they check another one.
     let from_afar = [r for r in running if p.reports_elsewhere(r)]
     // Which rules run on each file that's read.
@@ -384,8 +385,7 @@ pub fn scan_listed(move p: Program, place: Place, wanted: Vec<str>, use_too: Vec
     // What looked like a library's function can be the project's own. Few files have such a call, so they're read again.
     let names = [std.mem.take(mut all[i].names) for i in 0..all.len()]
     // Without rules that need it, the rest of the project wasn't read.
-    p.declarations.learn_rest(names, paths, place, p.needs_project() || place.path == place.root)
-    let again = p.learn_names(names)
+    let again = p.learn_names(names, p.libraries.declarations.search_rest(names, paths, place, needs_project || place.path == place.root))
     let at_again: u64 = 0
     for r in move std.tasks.for_n_bounded(again.len(), FILES_AT_ONCE, { i =>
         let k = again[i]
