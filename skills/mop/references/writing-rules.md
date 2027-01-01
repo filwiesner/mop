@@ -244,9 +244,9 @@ not {
 `val state = Foo()`. `val names = repository.load()` has none, and `not Names typed "List"` is true for it. So say which
 types are wrong, not which are right. `mop facts FILE | grep inferred` shows what it worked out.
 
-**Only types that aren't written.** Use `Prop typed "Flow"` with `not Prop has type Type`, or `Fun returns "Flow"` with
-`not Fun has result Result`. A function without `=` always has a `result`, also an unwritten `"Unit"` or `"Void"`. Up to 0.2.3
-there was `inferred` for this.
+**Only types that aren't written.** Use `Prop is property`, `Prop typed "Flow"` and `not Prop has type Type`. For functions,
+use `Fun is function`, `Fun returns "Flow"` and `not Fun has result Result`. Keep the kind to exclude callbacks.
+An implicit `"Unit"` or `"Void"` still counts as a `result`. Up to 0.2.3 there was `inferred` for this.
 
 **`has` or `contains`.** Parts and members use `has`. Code inside a body uses `contains`.
 

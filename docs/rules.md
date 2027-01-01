@@ -401,12 +401,22 @@ fun load() = listOf("a", "b")       // returns "List"
 - `has type` and `has result` don't find types that were worked out. To find only those, add `not`:
 
   ```
+  Property is property
   Property typed "List"
   not Property has type Type
   ```
 
-  For a function, that's `Fun returns "List"` with `not Fun has result Result`. A function without `=` always has a `result`,
-  also when that's an unwritten `"Unit"` or `"Void"`. So in Swift, only properties have types that aren't written.
+  For a function:
+
+  ```
+  Fun is function
+  Fun returns "List"
+  not Fun has result Result
+  ```
+
+  Keep `Fun is function`: a parameter with a function type can satisfy the other two lines too. Kotlin block bodies
+  and Swift functions have a `result` even for an unwritten `"Unit"` or `"Void"`. The second example finds Kotlin
+  expression bodies such as `fun load() = listOf("a")`.
 - `mop facts FILE` shows the types it worked out, as in `inferred=List`.
 
 ### Type aliases
@@ -499,9 +509,9 @@ Rules you already have can report more or less than before:
   `returns "String"`.
 - **`typed` and `returns` are verbs.** Replace `returns(Fun, "String")` with `Fun returns "String"`, and the same for
   `typed`. See `mop verbs` for their arguments.
-- **`inferred` is gone.** For a property, replace `Property inferred "String"` with `Property typed "String"` and
-  `not Property has type Type`. For a function, use `Fun returns "String"` and `not Fun has result Result`. Inside `not`, put
-  both in one `not { }`.
+- **`inferred` is gone.** Specify the kind as in the [examples above](#types). For a property, use `Property typed "String"`
+  and `not Property has type Type`. For a function, use `Fun returns "String"` and `not Fun has result Result`.
+  To negate the check, keep the kind outside `not { }` and put both other conditions inside.
 
 `is nullable` still means a `?` in the code. Use `typed nullable` or `returns nullable` to also find aliases and inferred
 types.

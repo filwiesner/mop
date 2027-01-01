@@ -801,6 +801,8 @@ test "a function that says nothing gives Unit or Void, and has that as its resul
     assert reported("Found is function\nFound returns \"Unit\"", code)? == "a b c f"
     assert reported("Found is function\nFound has result Result", code)? == "a c f"
     assert reported("Found is function\nFound returns \"Unit\"\nnot Found has result Result", code)? == "b"
+    let callbacks = "fun use(callback: () -> Unit) {}\nval block: () -> Unit = {}\nfun run() = use(block)"
+    assert reported("Found is function\nFound returns \"Unit\"\nnot Found has result Result", callbacks)? == "run"
     assert reported("Found is function\nFound has result Result\nResult written /./", code)? == "c"
     assert reported("Found is property\nFound typed \"Unit\"", code)? == "g"
     let swift = "func a() { }\nfunc b() -> Void { }\nfunc c() -> () { }\nprotocol D { func e() }\nlet f = a()"
