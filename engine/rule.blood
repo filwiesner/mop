@@ -61,7 +61,7 @@ pub struct VerbSpec {
 }
 
 /// What a variable can be. `type` is any of class, interface, object, enum, struct, protocol and actor.
-pub const KINDS: str = " function init deinit constructor parameter property accessor context class interface object enum enum-entry struct protocol actor extension type-declaration import comment call reference macro if guard when switch loop do defer try catch await return throw break continue assignment operation ternary branch condition subject body finally target value operand doc tag type type-argument type-parameter annotation supertype receiver input result argument lambda default "
+pub const KINDS: str = " function init deinit constructor parameter property accessor context class interface object enum enum-entry struct protocol actor extension type-declaration import comment call reference macro if guard when switch loop do defer try catch await return throw break continue assignment operation ternary array dictionary branch condition subject body finally target value operand element entry key doc tag type type-argument type-parameter annotation supertype receiver input result argument lambda default "
 
 /// What `is` can ask about besides kinds. The languages' own modifiers are in quotes: `Fun is "suspend"`.
 pub const WORDS: str = " top-level local last nullable delegated safe-call callable repeated passed rethrows null string number boolean empty else alone leaving unused left right forced optional labelled function-type tuple "
@@ -119,7 +119,7 @@ priv fn not_in(word: str, lang: Lang) -> str {
 
 /// Kinds and words that mop only finds in one of the languages.
 const ONLY_KOTLIN: str = " context constructor interface object when finally delegated safe-call callable "
-const ONLY_SWIFT: str = " struct protocol actor extension deinit macro guard switch do defer await ternary passed tuple "
+const ONLY_SWIFT: str = " struct protocol actor extension deinit macro guard switch do defer await ternary passed tuple array dictionary element entry key "
 
 /// The only language with this kind or word, if it isn't in both.
 pub fn only_in(word: str) -> Option<Lang> {
@@ -179,7 +179,7 @@ pub fn verbs() -> Vec<VerbSpec> {
         VerbSpec { word: "encloses", verb: .Encloses, operand: .KindAndVariable, help: "the closest call or declaration around it: in `Button(onClick = { go() })`, Button encloses call Go" }
         VerbSpec { word: "contains", verb: .Contains, operand: .KindAndVariable, help: "contains at any depth: Fun contains call Inner" }
         VerbSpec { word: "contains-directly", verb: .ContainsDirectly, operand: .KindAndVariable, help: "contains, but not in a lambda, branch or other block in it: Fun contains-directly return Out" }
-        VerbSpec { word: "evaluates-to", verb: .EvaluatesTo, operand: .Variable, help: "all of its value is this call or operation: Right evaluates-to Call" }
+        VerbSpec { word: "evaluates-to", verb: .EvaluatesTo, operand: .Variable, help: "all of its value is this call, operation, reference or Swift collection: Right evaluates-to Call" }
         VerbSpec { word: "inferred", verb: .Inferred, operand: .Pattern, help: "its type isn't written, but the rest of the file makes it clear: State inferred \"MutableStateFlow\" finds `val state = MutableStateFlow(0)`. Types without a name are function-type and tuple: State inferred function-type. `typed` and `returns` include all this" }
         VerbSpec { word: "modifies", verb: .Modifies, operand: .Variable, help: "a call chained onto this one: in `Text(a).padding()`, padding modifies Text (Swift)" }
         VerbSpec { word: "uses", verb: .Uses, operand: .VariableOrPattern, help: "some code in it uses this parameter, variable, \"name\" or /regex/: Fun uses Param" }
@@ -1002,7 +1002,7 @@ priv fn Parser.one_condition(mut p: Parser, mut d: Definition) -> Condition fail
 pub fn wrong_relation(a: Atom) -> str {
     if a.verb == .Encloses && is_part(a.text) {
         "`${a.text}` is a part of something, so use `has`"
-    } else if a.verb == .Has && a.text is "comment" | "call" | "reference" | "macro" | "defer" | "try" | "import" | "if" | "guard" | "when" | "switch" | "loop" | "do" | "await" | "return" | "throw" | "break" | "continue" | "assignment" | "operation" | "ternary" {
+    } else if a.verb == .Has && a.text is "comment" | "call" | "reference" | "macro" | "defer" | "try" | "import" | "if" | "guard" | "when" | "switch" | "loop" | "do" | "await" | "return" | "throw" | "break" | "continue" | "assignment" | "operation" | "ternary" | "array" | "dictionary" {
         "`${a.text}` is code inside something, so use `contains`, or `encloses` for the closest one around it"
     } else {
         ""

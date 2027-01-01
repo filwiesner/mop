@@ -71,7 +71,7 @@ fn SwiftParser.combine(mut p: SwiftParser, first: u64, arms: u64, move o: Operat
     o.operators[last_applied(o.operators, 0, o.operators.len())].node
 }
 
-/// Reads an expression. Returns the node of the call, name or operation that it is, or `NONE`.
+/// Reads an expression. Returns the node of the call, name, operation or collection that it is, or `NONE`.
 fn SwiftParser.expression(mut p: SwiftParser, parent: u64) -> u64 {
     p.deeper()
     let start = p.at
@@ -600,13 +600,13 @@ fn SwiftParser.captures(mut p: SwiftParser, parent: u64) {
     p.expect(.CloseBracket)
 }
 
-/// Reads a value that isn't a plain name. Returns what `expression` does, if it's in parentheses.
+/// Reads a value that isn't a plain name. Returns what `expression` does, if it's in parentheses or brackets.
 fn SwiftParser.primary(mut p: SwiftParser, parent: u64) -> u64 {
     match p.kind() {
         .Literal => p.advance()
         .Quote => p.string(parent)
         .OpenParen => return p.parenthesized(parent)
-        .OpenBracket => p.collection(parent)
+        .OpenBracket => return p.collection(parent)
         .OpenBrace => p.closure(parent)
         .Backslash => {
             // `\Foo.bar`: the names after it are read by `suffixes`.
@@ -679,30 +679,71 @@ fn SwiftParser.parenthesized(mut p: SwiftParser, parent: u64) -> u64 {
     if count == 1 { value } else { NONE }
 }
 
-/// Reads `[a, b]`, `[a: b]`, or a type such as `[A]` in `[A]()`.
-fn SwiftParser.collection(mut p: SwiftParser, parent: u64) {
+/// Whether the brackets here have a colon that isn't part of `a ? b : c`.
+fn SwiftParser.at_dictionary(p: SwiftParser) -> bool {
+    let end = p.after_group(p.at) - 1
+    let ternaries: u64 = 0
+    let i = p.at + 1
+    while i < end {
+        let t = p.tokens[i]
+        if t.kind == .Colon {
+            if ternaries == 0 {
+                return true
+            }
+            ternaries -= 1
+        } else if t.kind == .Question && t.after == i + 1 && !p.is_glued(i) {
+            ternaries += 1
+        }
+        i = if t.close != NONE { std.num.max(i + 1, p.after_group(i)) } else if p.is_operator(i) { t.after } else { i + 1 }
+    }
+    false
+}
+
+/// Reads `[a, b]`, `[a: b]`, or a type such as `[A]` in `[A]()`. Returns its node, or `NONE` for a type.
+fn SwiftParser.collection(mut p: SwiftParser, parent: u64) -> u64 {
     let after = p.after_group(p.at)
     let is_type = p.kind_at(after) == .OpenParen && !p.tokens[after].newline || (p.kind_at(after) == .Dot && (p.says(after + 1, "self") || p.says(after + 1, "init")))
     if is_type {
         p.skip_group()
-        return
+        return NONE
     }
+    let node = p.at
+    let is_dictionary = p.at_dictionary()
+    let me = p.open_flow(if is_dictionary { "dictionary" } else { "array" }, "", parent, NONE)
     let outer = p.enter_group()
     p.advance()
     if p.kind() == .Colon {
+        // `[:]`
         p.advance()
+    }
+    if p.kind() == .CloseBracket {
+        p.file.say(me, "empty")
     }
     while p.kind() != .CloseBracket && !p.is_over() {
         let start = p.at
-        let _ = p.expression(parent)
-        if p.kind() == .Colon {
-            p.advance()
-            let _ = p.expression(parent)
+        if is_dictionary {
+            let entry = p.open_flow("entry", "", parent, me)
+            p.item("key", parent, entry)
+            p.expect(.Colon)
+            p.item("value", parent, entry)
+            p.close_flow(entry)
+        } else {
+            p.item("element", parent, me)
         }
         p.separator(start, .CloseBracket)
     }
     p.leave_block(outer)
     p.expect(.CloseBracket)
+    p.close_flow(me)
+    node
+}
+
+/// Reads an expression as this part of `owner`, which is a collection or an entry in one.
+fn SwiftParser.item(mut p: SwiftParser, kind: str, parent: u64, owner: u64) {
+    let me = p.open_flow(kind, "", parent, owner)
+    let value = p.expression(parent)
+    p.evaluates(me, value)
+    p.close_flow(me)
 }
 
 /// Reads `#selector(a)`, `#Preview { }` or `#line`.

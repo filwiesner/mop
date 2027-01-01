@@ -122,3 +122,42 @@ test "attributes are named without their arguments" {
         assert f.names_in(0, "annotation") == [name.clone()]
     }
 }
+
+/// The collections in some code, their parts and the code of those.
+priv fn collections(code: str) -> str {
+    let f = swift(code)
+    assert f.error_at is .None
+    std.text.join(["${e.kind} ${f.src[e.from..e.to]}" for e in f.entities if e.kind is "array" | "dictionary" | "element" | "entry" | "key" | "value"], "|")
+}
+
+test "collections have parts" {
+    assert collections("let a = [b, 1]") == "array [b, 1]|element b|element 1"
+    assert collections("let a = [b: 1, .c: d(),]") == "dictionary [b: 1, .c: d(),]|entry b: 1|key b|value 1|entry .c: d()|key .c|value d()"
+    assert collections("f([[1]: [2: 3]])") == "dictionary [[1]: [2: 3]]|entry [1]: [2: 3]|key [1]|array [1]|element 1|value [2: 3]|dictionary [2: 3]|entry 2: 3|key 2|value 3"
+    assert collections("let a = [ /* b: c */ ]; let d = [:]") == "array [ /* b: c */ ]|dictionary [:]"
+}
+
+test "a colon in an array isn't always a dictionary's" {
+    assert collections("let a = [b ? c : d]") == "array [b ? c : d]|element b ? c : d"
+    assert collections("let a = [b ? c : d ? e : f, g]") == "array [b ? c : d ? e : f, g]|element b ? c : d ? e : f|element g"
+    assert collections("let a = [b ? c : d: e]") == "dictionary [b ? c : d: e]|entry b ? c : d: e|key b ? c : d|value e"
+    assert collections("let a = [b?.c ?? d: e as? F]") == "dictionary [b?.c ?? d: e as? F]|entry b?.c ?? d: e as? F|key b?.c ?? d|value e as? F"
+    assert collections("let a = [B<C, D>(): 1]") == "dictionary [B<C, D>(): 1]|entry B<C, D>(): 1|key B<C, D>()|value 1"
+    assert collections("let a = [f(b: c), { d in e(f: g) }]") == "array [f(b: c), { d in e(f: g) }]|element f(b: c)|element { d in e(f: g) }"
+}
+
+test "types and subscripts aren't collections" {
+    assert collections("let a: [B: C] = [B: C](); let d = [B].self; let e = f[g]; h { [i] in }; j as? [K: L]") == ""
+}
+
+test "code in a collection still belongs to what's around it" {
+    let f = swift("func a() { b(c ?? [d: { e() }]) }")
+    let parents = ["${f.entities[e.parent].name} ${e.kind}" for e in f.entities if e.kind is "dictionary" | "key" | "lambda" | "call" && e.parent != NONE]
+    assert std.text.join(parents, ", ") == "a call, b dictionary, b key, b lambda, b call"
+    for i in 0..f.entities.len() {
+        let e = f.entities[i]
+        if e.kind is "entry" | "key" {
+            assert f.entities[e.inside].kind == (if e.kind == "key" { "entry" } else { "dictionary" }) && i < f.entities[e.inside].next
+        }
+    }
+}

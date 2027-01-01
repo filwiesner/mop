@@ -81,6 +81,7 @@ rule shop.no-run-blocking {
 | a call to something | `Call calls "launch"`, which also finds `scope.launch { }` |
 | the project's own function that a call is to, in any file | `Call calls Helper`, and then `Helper contains call Inner` |
 | a part of it | `Fun has parameter Param`, `Call has argument Arg`, `Arg has lambda Block` |
+| what's in Swift's `[a, b]` or `[a: b]` | `List is array`, `List has element Item`. `Map is dictionary`, `Map has entry Entry`, `Entry has key Key` |
 | that a function has code, unlike an `abstract` one | `Fun has body Body` |
 | that a property is computed, or what it does when it changes | `Prop has accessor Getter`, `Getter named "get"`. In Kotlin also `not Getter uses "field"`, because with that it stores a value |
 | its type | `Param typed "Modifier"`, `Fun returns "Flow"`. Without quotes for types that have no name: `Param typed function-type`, `Fun returns tuple` |

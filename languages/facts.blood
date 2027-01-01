@@ -138,7 +138,7 @@ pub struct Entity {
     /// One past its last byte, or 0 when only `from` and `to` are known.
     end: u32
     link: u32
-    /// The call or operation this evaluates to, if there is one.
+    /// The call, operation, reference or collection this evaluates to, if there is one.
     value: u32
     /// Which of the file's sets of modifiers it has.
     modifiers: u32
@@ -192,7 +192,7 @@ pub fn Entity.to(e: Entity) -> u64 {
 
 /// What only some entities have.
 pub struct Links {
-    /// Calls and operations this evaluates to, when there are several.
+    /// The same, when there are several.
     pub values: Vec<u64>
     /// Calls this one is chained onto: `Text(..)` for `padding` in `Text(..).padding()`.
     pub modifies: Vec<u64>

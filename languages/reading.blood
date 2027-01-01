@@ -163,7 +163,7 @@ pub fn is_part(kind: str) -> bool {
 }
 
 priv fn is_flow_part(kind: str) -> bool {
-    kind is "branch" | "condition" | "subject" | "body" | "accessor" | "finally" | "target" | "value" | "operand"
+    kind is "branch" | "condition" | "subject" | "body" | "accessor" | "finally" | "target" | "value" | "operand" | "element" | "entry" | "key"
 }
 
 /// The kinds in `TYPES`. This is asked of everything in a file, so it doesn't build text to look for.
@@ -175,10 +175,10 @@ pub fn is_statement(kind: str) -> bool {
     kind is "if" | "guard" | "when" | "switch" | "loop" | "try" | "do" | "defer" | "await" | "return" | "throw" | "break" | "continue" | "assignment" | "operation" | "ternary"
 }
 
-/// Statements such as branches and loops, and their parts. Code in them still belongs to the call or
-/// declaration around them.
+/// Statements such as branches and loops, collections such as `[a, b]`, and their parts. Code in them still belongs to
+/// the call or declaration around them.
 pub fn is_flow(kind: str) -> bool {
-    is_statement(kind) || kind == "catch" || is_flow_part(kind)
+    is_statement(kind) || kind is "catch" | "array" | "dictionary" || is_flow_part(kind)
 }
 
 pub const PART_MARKS: Marks = marks_of_kinds(false)
@@ -455,7 +455,7 @@ priv fn has_byte(c: str, i: u64, wanted: u8) -> bool {
 pub fn Reading.finish(move r: Reading) -> SourceFile {
     let calls: Map<u64, u64> = Map.new()
     for i in 0..r.entities.len() {
-        if r.entities[i].kind is "call" | "operation" | "reference" {
+        if r.entities[i].kind is "call" | "operation" | "reference" | "array" | "dictionary" {
             calls.insert(r.entities[i].node, i)
         }
     }

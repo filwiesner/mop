@@ -9,7 +9,7 @@ pub fn Reading.describe(f: Reading) -> str {
     let finished = (move copy).finish()
     let nodes: Map<u64, u64> = Map.new()
     for i in 0..f.entities.len() {
-        if f.entities[i].kind is "call" | "operation" | "reference" {
+        if f.entities[i].kind is "call" | "operation" | "reference" | "array" | "dictionary" {
             nodes.insert(f.entities[i].node, i)
         }
     }
@@ -21,7 +21,7 @@ pub fn Reading.describe(f: Reading) -> str {
             let p = f.entities[around]
             out.push("\tin=${p.kind} ${p.name}@${places.at(p.at)}")
         }
-        if e.kind is "comment" | "doc" | "tag" | "argument" | "default" | "condition" | "subject" | "target" | "value" | "operand" || (e.kind is "receiver" | "reference" | "type" | "type-argument" | "type-parameter" | "supertype" | "input" | "result" && e.to > 0) {
+        if e.kind is "comment" | "doc" | "tag" | "argument" | "default" | "condition" | "subject" | "target" | "value" | "operand" | "element" | "key" || (e.kind is "receiver" | "reference" | "type" | "type-argument" | "type-parameter" | "supertype" | "input" | "result" && e.to > 0) {
             push_detail(mut out, "written", one_line(f.written(i)))
         }
         let arms: Vec<str> = []
