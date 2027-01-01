@@ -8,6 +8,8 @@ pub struct DeclarationFile {
     /// Its path among the rules. Swift's says which module it's about.
     pub file: str
     pub text: str
+    /// The folder or repository with those rules.
+    pub source: str = ""
 }
 
 /// Everything that's known of libraries.
@@ -19,7 +21,7 @@ pub struct Declarations {
 }
 
 /// What's known of one language's libraries. Names have their package or module, as in `example.currentUser`.
-priv struct Known {
+struct Known {
     lang: Lang
     /// Whether it has what's in the files, and not only mop's own.
     has_files: bool = false
@@ -30,8 +32,7 @@ priv struct Known {
     aliases: Map<str, str> = Map.new()
     /// The keys of `functions` by their last part.
     paths: Map<str, Vec<str>> = Map.new()
-    /// The last parts without mop's own, and the outermost types that have some. What mop's own give never depends on the
-    /// rest of the project.
+    /// Every part of those names, without mop's own. What mop's own give never depends on the rest of the project.
     given: Set<str> = Set.new()
     /// What the project declares with one of those names, by the last part. See `declared_like`.
     in_project: Map<str, Vec<str>> = Map.new()
@@ -68,8 +69,8 @@ const SWIFT_DECLARED: str = ".swift.mop"
 
 /// Where names in a file with declarations can be from.
 priv struct DeclaredIn {
-    /// Its path among the rules, or nothing for mop's own.
-    file: str = ""
+    /// Its number among the files, or `NONE` for mop's own.
+    file: u64 = NONE
     lang: Lang
     /// For Swift, the module that the file is about: `Example` for `libraries/Example.swift.mop`.
     package: str
@@ -89,7 +90,7 @@ struct DeclarationPiece {
 }
 
 /// What's in a piece. Code takes much more memory than this.
-priv struct DeclarationOutline {
+struct DeclarationOutline {
     package: str = ""
     imports: Vec<Import> = []
     types: Vec<str> = []
@@ -99,6 +100,8 @@ priv struct DeclarationOutline {
     unread: Vec<Unread> = []
     /// Without an import or the package, no name in the file is clear.
     is_lost: bool = false
+    /// A bracket, text or comment doesn't end in it.
+    is_unbalanced: bool = false
     /// What mop can't use, as in `Unused`. Only when something asks.
     unused: Vec<(u64, str)> = []
 }
@@ -123,8 +126,9 @@ priv struct Unread {
 /// How much of a file is read at once. Smaller pieces don't make it any faster.
 const PIECE_LENGTH: u64 = 30_000
 
-/// Cuts a file between its outermost declarations.
-fn DeclarationFile.pieces(d: DeclarationFile, file: u64) -> Vec<DeclarationPiece> {
+/// Cuts a file between its outermost declarations, going by the text. Where it isn't sure, it doesn't cut. It can still be
+/// wrong about braces in texts and comments, but then something in the first piece doesn't end. See `read_outlines`.
+priv fn DeclarationFile.pieces(d: DeclarationFile, file: u64, length: u64) -> Vec<DeclarationPiece> {
     let out: Vec<DeclarationPiece> = []
     let bytes: [u8] = d.text
     // Where the piece starts, and the line that `at` is in.
@@ -139,130 +143,69 @@ fn DeclarationFile.pieces(d: DeclarationFile, file: u64) -> Vec<DeclarationPiece
             depth -= 1
         } else if b == '\n' {
             line += 1
-            // Annotations can be on a line above what they're on.
-            let is_between = depth == 0 && bytes[start] != '@' && at + 1 < bytes.len() && is_declaration_start(bytes[at + 1])
-            start = at + 1
-            if is_between && start - from >= PIECE_LENGTH {
-                out.push(DeclarationPiece { file, from, to: start, above })
-                from = start
+            if depth == 0 && at + 1 - from >= length && is_end_of_declaration(d.text, start, at) && can_be_first(d.text, at + 1) {
+                out.push(DeclarationPiece { file, from, to: at + 1, above })
+                from = at + 1
                 above = line
             }
+            start = at + 1
         }
     }
     out.push(DeclarationPiece { file, from, to: bytes.len(), above })
     out
 }
 
-priv fn is_declaration_start(first: u8) -> bool {
-    is_name_byte(first) || first is '@' | '`'
+/// What the line after a declaration can start with. Most of these can't go on with the one above.
+const FIRST_WORDS: [str; 19] = ["public", "private", "internal", "open", "final", "abstract", "sealed", "data", "extension", "struct", "protocol", "class", "interface", "object", "enum", "func", "fun", "typealias", "@"]
+
+priv fn can_be_first(text: str, at: u64) -> bool {
+    let rest: view str = text[at..]
+    FIRST_WORDS.any({ word => rest.starts_with(word) })
 }
 
-/// The text without annotations and most of what needs an object. That's nearly everything in a library, and it takes long
-/// to parse.
-priv fn without_members(text: str, lang: Lang) -> str {
-    let out = ""
-    let bytes: [u8] = text
-    let (from, braces, brackets): (u64, u64, u64) = (0, 0, 0)
-    // How many braces are around the member that's being left out.
-    let member = NONE
-    // The same for the outermost Kotlin object. Everything in there can be used.
-    let object = NONE
-    while from < bytes.len() {
-        let (to, lowest, before) = (from, braces, braces)
-        let starts = if brackets == 0 && member == NONE { start_of_line(text, from) } else { LineStart.Other }
-        while to < bytes.len() && bytes[to] != '\n' {
-            let b = bytes[to]
-            if b == '{' {
-                braces += 1
-            } else if b == '}' && braces > 0 {
-                braces -= 1
-                lowest = std.num.min(lowest, braces)
-            } else if b == '(' {
-                brackets += 1
-            } else if b == ')' && brackets > 0 {
-                brackets -= 1
-            }
-            to += 1
-        }
-        to = std.num.min(to + 1, bytes.len())
-        if starts == .Member && before > 0 && object == NONE {
-            member = before
-        }
-        if member != NONE {
-            if braces <= member && brackets == 0 {
-                member = NONE
-            }
-        } else if starts != .Annotation || brackets > 0 {
-            out.push(text[from..to])
-            if object != NONE && lowest <= object {
-                object = NONE
-            }
-            if lang == .Kotlin && object == NONE && braces > lowest && text[from..to].contains("object") {
-                object = lowest
-            }
-        }
-        from = to
+/// Whether a declaration surely ends with the line between these two: one with braces around it, or a function on one line. Modifiers and
+/// annotations can be on a line of their own.
+priv fn is_end_of_declaration(text: str, from: u64, to: u64) -> bool {
+    let line: view str = text[from..to]
+    if line == "}" {
+        return true
     }
-    // A text with a brace in it can make this lose count.
-    if braces == 0 && member == NONE { out } else { text.clone() }
+    let is_function = ["func ", "fun "].any({ word => line.starts_with(word) || line.contains(" $word") })
+    is_function && line.contains(")") && !line.contains("//") && !line.contains("\"") && !line.ends_with("->") && !(line.byte(line.len() - 1) is ',' | '=' | ':' | '(' | '&' | '.')
 }
 
-/// What a line in a type starts with.
-@derive(Copy, Eq)
-priv enum LineStart {
-    /// Something that needs an object, or isn't a function.
-    Member
-    /// Nothing but annotations.
-    Annotation
-    Other
-}
-
-priv fn start_of_line(text: str, start: u64) -> LineStart {
-    let bytes: [u8] = text
-    let at = start
-    let (is_annotated, is_static) = (false, false)
-    loop {
-        while at < bytes.len() && bytes[at] == ' ' {
-            at += 1
-        }
-        if at == bytes.len() || bytes[at] == '\n' {
-            return if is_annotated { .Annotation } else { .Other }
-        }
-        let is_annotation = bytes[at] == '@'
-        if is_annotation {
-            at += 1
-        }
-        let from = at
-        while at < bytes.len() && is_name_byte(bytes[at]) {
-            at += 1
-        }
-        if is_annotation {
-            is_annotated = true
-            let depth: u64 = 0
-            while at < bytes.len() && bytes[at] != '\n' && (depth > 0 || bytes[at] == '(') {
-                if bytes[at] == '(' {
-                    depth += 1
-                } else if bytes[at] == ')' {
-                    depth -= 1
-                }
-                at += 1
-            }
-            continue
-        }
-        match text[from..at] {
-            "static" => is_static = true
-            "func" | "fun" => {
-                // No call has the name of an operator such as `==`.
-                let is_operator = at + 1 < bytes.len() && !is_declaration_start(bytes[at + 1])
-                return if is_static && !is_operator { .Other } else { .Member }
-            }
-            "init" | "deinit" | "subscript" | "var" | "let" | "val" | "case" => return .Member
-            "public" | "open" | "internal" | "package" | "private" | "fileprivate" | "protected" | "final" | "override" | "abstract" => {}
-            "mutating" | "nonmutating" | "nonisolated" | "convenience" | "required" | "optional" | "weak" | "unowned" | "lazy" | "indirect" => {}
-            "suspend" | "inline" | "operator" | "external" | "const" => {}
-            _ => return .Other
+/// What's in the pieces of all files in a language, in order. Each has at least `length` bytes, apart from the last in a file.
+fn read_outlines(files: Vec<DeclarationFile>, lang: Lang, lists_unused: bool, length: u64) -> (Vec<DeclarationPiece>, Vec<DeclarationOutline>) needs { std.tasks.Tasks } {
+    let pieces: Vec<DeclarationPiece> = []
+    for some in move std.tasks.for_n_bounded(files.len(), PIECES_AT_ONCE, { i => if declaration_lang(files[i].file) == .Some(lang) { files[i].pieces(i, length) } else { [] } }) {
+        pieces.append_move(some)
+    }
+    let outlines = std.tasks.for_n_bounded(pieces.len(), PIECES_AT_ONCE, { i => pieces[i].read(files, lang, lists_unused) })
+    // A file that was cut in a bracket, text or comment is read again in one piece.
+    let wrong: Set<u64> = Set.new()
+    for i in 0..pieces.len() {
+        if outlines[i].is_unbalanced && pieces[i].to - pieces[i].from < files[pieces[i].file].text.len() {
+            let _ = wrong.insert(pieces[i].file)
         }
     }
+    if wrong.len() == 0 {
+        return (pieces, outlines)
+    }
+    let (kept, out): (Vec<DeclarationPiece>, Vec<DeclarationOutline>) = ([], [])
+    let at: u64 = 0
+    for outline in move outlines {
+        let p = pieces[at]
+        at += 1
+        if !wrong.contains(p.file) {
+            kept.push(p)
+            out.push(outline)
+        } else if p.from == 0 {
+            let whole = DeclarationPiece { file: p.file, from: 0, to: files[p.file].text.len(), above: 0 }
+            kept.push(whole)
+            out.push(whole.read(files, lang, lists_unused))
+        }
+    }
+    (kept, out)
 }
 
 /// Generated files can have code that the parser doesn't understand. Then each declaration is read on its own, so that
@@ -271,38 +214,36 @@ priv fn DeclarationPiece.read(p: DeclarationPiece, files: Vec<DeclarationFile>, 
     let text = files[p.file].text[p.from..p.to].clone()
     let out = DeclarationOutline {}
     if !lists_unused {
-        let short = read_code(lang, "", without_members(text, lang), false)
+        let (short, is_unbalanced) = read_code_outline(lang, text.clone())
+        out.is_unbalanced = is_unbalanced
         if short.error_at is .None {
             out.add(short, p.above, false)
             return out
         }
     }
-    let f = read_code(lang, "", text.clone(), false)
+    let (f, is_unbalanced) = read_code_whole(lang, text.clone())
+    out.is_unbalanced = is_unbalanced
     if f.error_at is .None {
         out.add(f, p.above, lists_unused)
         return out
     }
-    for (above, declaration) in declarations_apart(text) {
-        let one = read_code(lang, "", declaration.clone(), false)
+    for d in declarations_apart(lang, text) {
+        let one = read_code(lang, "", d.text.clone(), false)
         let .Some(at) = one.error_at else {
-            out.add(one, p.above + above, lists_unused)
+            out.add(one, p.above + d.above, lists_unused)
             continue
         }
-        let line = p.above + above + position(declaration, at).0
-        if declaration.starts_with("import ") || (lang == .Kotlin && declaration.starts_with("package ")) {
-            return DeclarationOutline { is_lost: true, unread: [Unread { line, names: [] }] }
+        let line = p.above + d.above + position(d.text, at).0
+        if d.is_header {
+            return DeclarationOutline { is_lost: true, is_unbalanced: out.is_unbalanced, unread: [Unread { line, names: [] }] }
         }
-        let names = declared_words(declaration, if lang == .Kotlin { "fun" } else { "func" })
-        // An annotation above a declaration is nothing on its own.
-        if !declaration.starts_with("@") || declaration.trim().contains("\n") || !names.is_empty() {
-            out.unread.push(Unread { line, names })
-        }
+        out.unread.push(Unread { line, names: d.names.clone() })
     }
     out
 }
 
 /// Adds what's in some code that has `above` lines above it.
-priv fn DeclarationOutline.add(mut out: DeclarationOutline, f: SourceFile, above: u64, lists_unused: bool) {
+fn DeclarationOutline.add(mut out: DeclarationOutline, f: SourceFile, above: u64, lists_unused: bool) {
     if !f.package.is_empty() {
         out.package = f.package.clone()
     }
@@ -356,34 +297,58 @@ priv fn last_part(path: str) -> str {
     parts[parts.len() - 1].clone()
 }
 
-/// The declarations at the start of a line with everything up to the next one, and how many lines are above each.
-priv fn declarations_apart(text: str) -> Vec<(u64, str)> {
-    let out: Vec<(u64, str)> = []
-    let count: u64 = 0
-    for line in text.lines() {
-        if out.is_empty() || (!line.is_empty() && is_declaration_start(line.byte(0))) {
-            out.push((count, ""))
+/// A declaration at the start of a line, with everything up to the next one.
+priv struct DeclarationApart {
+    /// How many lines are above it.
+    above: u64
+    text: str = ""
+    /// It's an import or the package.
+    is_header: bool = false
+    /// Every name that a function in it could have.
+    names: Vec<str> = []
+}
+
+/// Goes by the tokens, so that code in comments and texts isn't taken for a declaration.
+priv fn declarations_apart(lang: Lang, text: str) -> Vec<DeclarationApart> {
+    let words: Vec<(u64, u64)> = if lang == .Kotlin { [(t.start, t.end) for t in kotlin_tokens(text).all] } else { [(t.start, t.end) for t in swift_tokens(text).all] }
+    let out: Vec<DeclarationApart> = []
+    let (from, line, counted): (u64, u64, u64) = (0, 0, 0)
+    // Modifiers and annotations can be on lines above the keyword.
+    let (has_keyword, is_named) = (false, false)
+    for (start, end) in words {
+        let word: view str = text[start..end]
+        let is_first = start == 0 || text.byte(start - 1) == '\n'
+        if out.is_empty() || (is_first && has_keyword && end > start && (is_name_byte(text.byte(start)) || text.byte(start) is '@' | '`')) {
+            if !out.is_empty() {
+                out[out.len() - 1].text = text[from..start].clone()
+            }
+            line += position(text[counted..start], start - counted).0 - 1
+            counted = start
+            from = start
+            out.push(DeclarationApart { above: line })
+            has_keyword = false
+            is_named = false
         }
-        // Swift's `#if` isn't part of what's above it.
-        if !line.starts_with("#") {
-            out[out.len() - 1].1.push(line)
+        let here = out.len() - 1
+        if !has_keyword && DECLARING.any({ one => word == one }) {
+            has_keyword = true
+            out[here].is_header = word is "import" | "package" && !(lang == .Swift && word == "package")
         }
-        out[out.len() - 1].1.push("\n")
-        count += 1
+        if word is "fun" | "func" {
+            is_named = true
+        } else if word is "(" | "{" {
+            is_named = false
+        } else if is_named {
+            out[here].names.append_move(names_in(word))
+        }
+    }
+    if !out.is_empty() {
+        out[out.len() - 1].text = text[from..].clone()
     }
     out
 }
 
-/// The files in a language, in pieces.
-priv fn Declarations.pieces(d: Declarations, lang: Lang) -> Vec<DeclarationPiece> {
-    let out: Vec<DeclarationPiece> = []
-    for i in 0..d.files.len() {
-        if declaration_lang(d.files[i].file) == .Some(lang) {
-            out.append_move(d.files[i].pieces(i))
-        }
-    }
-    out
-}
+const DECLARING: [str; 15] = ["import", "package", "fun", "func", "val", "var", "let", "class", "interface", "object", "typealias", "struct", "enum", "protocol", "extension"]
 
 /// What mop knows itself. It only knows what's in `files` after `read`.
 pub fn Declarations.new(move files: Vec<DeclarationFile>) -> Declarations {
@@ -396,11 +361,10 @@ pub fn Declarations.read(mut d: Declarations, langs: Vec<Lang>) needs { std.task
         if d.of(lang).has_files {
             continue
         }
-        let pieces = d.pieces(lang)
+        let (pieces, outlines) = read_outlines(d.files, lang, false, PIECE_LENGTH)
         if pieces.is_empty() {
             continue
         }
-        let outlines = std.tasks.for_n_bounded(pieces.len(), PIECES_AT_ONCE, { i => pieces[i].read(d.files, lang, false) })
         if lang == .Kotlin {
             d.kotlin.add_files(d.files, pieces, move outlines)
         } else {
@@ -418,12 +382,12 @@ pub fn Declarations.read_alone(mut d: Declarations) {
     }
 }
 
-priv fn Declarations.of(d: Declarations, lang: Lang) -> view Known {
+fn Declarations.of(d: Declarations, lang: Lang) -> view Known {
     if lang == .Kotlin { d.kotlin } else { d.swift }
 }
 
 /// What mop knows itself.
-priv fn Known.new(lang: Lang) -> Known {
+fn Known.new(lang: Lang) -> Known {
     let own: Vec<(DeclaredIn, Vec<DeclarationOutline>)> = []
     let texts: Vec<str> = if lang == .Kotlin { [t.clone() for t in KOTLIN_DECLARATIONS] } else { [SWIFT_DECLARATIONS.clone()] }
     for text in texts {
@@ -437,7 +401,7 @@ priv fn Known.new(lang: Lang) -> Known {
 }
 
 /// Adds what was read of `files`, which is in the order of `pieces`.
-priv fn Known.add_files(mut k: Known, files: Vec<DeclarationFile>, pieces: Vec<DeclarationPiece>, move outlines: Vec<DeclarationOutline>) {
+fn Known.add_files(mut k: Known, files: Vec<DeclarationFile>, pieces: Vec<DeclarationPiece>, move outlines: Vec<DeclarationOutline>) {
     k.add(by_file(k.lang, files, pieces, move outlines), true)
     k.has_files = true
 }
@@ -453,7 +417,7 @@ priv fn by_file(lang: Lang, files: Vec<DeclarationFile>, pieces: Vec<Declaration
         if file != last {
             last = file
             let package = if lang == .Kotlin { "" } else { (std.text.strip_suffix(last_part(files[file].file), SWIFT_DECLARED) ?? "").clone() }
-            out.push((DeclaredIn { file: files[file].file.clone(), lang, package }, []))
+            out.push((DeclaredIn { file, lang, package }, []))
         }
         let here = out.len() - 1
         if !outline.package.is_empty() && out[here].0.package.is_empty() {
@@ -487,6 +451,9 @@ priv fn Known.add(mut k: Known, move all: Vec<(DeclaredIn, Vec<DeclarationOutlin
     }
     // Now that all types are known, names can be looked up.
     for (o, outlines) in all {
+        if is_given {
+            k.give(o.package)
+        }
         for one in outlines {
             for (name, written) in one.aliases {
                 let key = joined(o.package, name)
@@ -505,10 +472,18 @@ priv fn Known.add(mut k: Known, move all: Vec<(DeclaredIn, Vec<DeclarationOutlin
                     k.functions.push_entry(key, Returning { takes: f.takes.clone(), result: if f.written.is_empty() { "" } else { k.full_name(o, f.written, f.scope) } })
                 }
                 if is_given {
-                    let _ = k.given.insert(name)
-                    let _ = k.given.insert(head_of(f.path))
+                    k.give(f.path)
                 }
             }
+        }
+    }
+}
+
+/// Code can start with any part of a function's full name, depending on its imports.
+priv fn Known.give(mut k: Known, path: str) {
+    for part in std.text.split(path, ".") {
+        if !k.given.contains(part) {
+            let _ = k.given.insert(part.clone())
         }
     }
 }
@@ -766,7 +741,7 @@ priv fn SourceFile.any_rival(f: SourceFile, name: str, path: str, c: u64, is_it:
     // The name itself, and the type it starts with.
     let full = if path.ends_with(rest) { path[..path.len() - rest.len()].clone() } else { path.clone() }
     let is_imported = f.lang == .Kotlin && f.imports.any({ i => i.name == head })
-    for (called, whole) in [(name.clone(), path.clone()), (head, full)] {
+    for (called, whole) in [(name.clone(), path.clone()), (head.clone(), full)] {
         if is_it("", whole) {
             return true
         }
@@ -777,17 +752,14 @@ priv fn SourceFile.any_rival(f: SourceFile, name: str, path: str, c: u64, is_it:
             break
         }
     }
-    if !rest.is_empty() {
-        return false
-    }
-    // Code can use a member by its name alone. What a type extends can have any, and so can what an extension or a lambda in
+    // Code can use a member by its name alone, also an object or variable that it calls something on. What a type extends can have any, and so can what an extension or a lambda in
     // Kotlin is on.
     for o in f.owners(c) {
         let one = f.entities[o]
         if (one.kind() == FUNCTION && f.has_part(o, RECEIVER)) || one.kind() == EXTENSION || (HOME_MARKS.has(one.kind()) && f.extends_something(o)) {
-            return is_it("", ".$name")
+            return is_it("", ".$head")
         }
-        if HOME_MARKS.has(one.kind()) && is_it(".${last_segment(one.name)}", name) {
+        if HOME_MARKS.has(one.kind()) && is_it(".${last_segment(one.name)}", head) {
             return true
         }
     }
@@ -796,7 +768,7 @@ priv fn SourceFile.any_rival(f: SourceFile, name: str, path: str, c: u64, is_it:
         for place in from..to {
             let i = f.at_place(place)
             if i < c && c < f.entities[i].next() {
-                return is_it("", ".$name")
+                return is_it("", ".$head")
             }
         }
     }
@@ -814,24 +786,29 @@ priv fn SourceFile.extends_something(f: SourceFile, type: u64) -> bool {
     false
 }
 
-/// What a file of the project declares with the name of something in a library: `app.currentUser`, and for members
-/// and extensions also `.currentUser` and `.Store.currentUser`.
+/// What a file of the project declares with the name of something in a library. Some calls are to other names, because an
+/// import can rename a function. See `doubted_names`.
 pub fn Declarations.declared_like(d: Declarations, f: SourceFile) -> Vec<(Lang, str)> {
+    f.declared_as(d.of(f.lang).given)
+}
+
+/// What a file declares with one of these names: `app.currentUser`, and for members and extensions also `.currentUser` and
+/// `.Store.currentUser`.
+pub fn SourceFile.declared_as(f: SourceFile, names: Set<str>) -> Vec<(Lang, str)> {
     let out: Vec<(Lang, str)> = []
     let lang = f.lang
-    let given: view Set<str> = d.of(f.lang).given
-    if given.len() == 0 {
+    if names.len() == 0 {
         return out
     }
     for a in f.type_aliases {
-        if given.contains(a) {
+        if names.contains(a) {
             out.push((lang, joined(f.package, a)))
         }
     }
     for e in 0..f.entities.len() {
         let one = f.entities[e]
         let is_type = TYPE_MARKS.has(one.kind())
-        if !(is_type || one.kind() == FUNCTION || one.is(PROPERTY)) || one.is(LOCAL) || !given.contains(one.name) {
+        if !(is_type || one.kind() == FUNCTION || one.is(PROPERTY)) || one.is(LOCAL) || !names.contains(one.name) {
             continue
         }
         let home = f.home_of(e)
@@ -842,7 +819,7 @@ pub fn Declarations.declared_like(d: Declarations, f: SourceFile) -> Vec<(Lang, 
         if !is_extension {
             out.push((lang, joined(f.package, if home == NONE { one.name.clone() } else { "${f.type_path(home)}.${one.name}" })))
         }
-        if !is_type && (home != NONE || is_extension) {
+        if home != NONE || is_extension {
             out.push((lang, ".${one.name}"))
             if home != NONE {
                 out.push((lang, ".${last_segment(f.entities[home].name)}.${one.name}"))
@@ -852,31 +829,57 @@ pub fn Declarations.declared_like(d: Declarations, f: SourceFile) -> Vec<(Lang, 
     out
 }
 
-/// Whether code could declare something with this name, going only by the text. Few files do, and this is much faster than
-/// reading them. It can say so when a name is only used.
-pub fn could_declare(text: str, name: str) -> bool {
+/// The names in some `doubts` that files of the project have to be searched for, by language. Without `is_everything`, no file
+/// was asked what it declares with the name of something in a library.
+pub fn Declarations.doubted_names(d: Declarations, doubts: Vec<(Lang, str)>, is_everything: bool) -> Vec<(Lang, Set<str>)> {
+    let out: Vec<(Lang, Set<str>)> = []
+    for lang in [Lang.Kotlin, Lang.Swift] {
+        let names: Set<str> = Set.new()
+        for (of, whole) in doubts {
+            let name = last_segment(whole)
+            if of == lang && !(is_everything && d.of(lang).given.contains(name)) {
+                let _ = names.insert(name)
+            }
+        }
+        if names.len() > 0 {
+            out.push((lang, move names))
+        }
+    }
+    out
+}
+
+/// Whether one of these names is anywhere in some code, also in a comment. Code that declares one always has it, so the others
+/// don't have to be parsed.
+pub fn mentions_any(text: str, names: Set<str>) -> bool {
     let bytes: [u8] = text
-    let from: u64 = 0
-    loop {
-        let at = text.find_from(name, from) catch { std.NotFound { .. } => return false }
-        from = at + name.len()
-        if (at > 0 && is_name_byte(bytes[at - 1])) || (from < bytes.len() && is_name_byte(bytes[from])) {
-            continue
-        }
-        // The keyword is somewhere before it, and these can't be in between.
-        let start = at
-        while start > 0 && !(bytes[start - 1] is '{' | '}' | ';' | '=') {
-            start -= 1
-        }
-        let before = text[start..at].clone()
-        // `let a = 1, b = 2` has it only once.
-        if before.trim().ends_with(",") || DECLARING.any({ word => before.contains(word) }) {
+    for n in names.items_view() {
+        // Names in backticks can have anything in them.
+        let all: [u8] = n
+        if !all.all({ b => is_plain_byte(b) }) && text.contains(n) {
             return true
         }
     }
+    let from: u64 = 0
+    while from < bytes.len() {
+        while from < bytes.len() && !is_plain_byte(bytes[from]) {
+            from += 1
+        }
+        let to = from
+        while to < bytes.len() && is_plain_byte(bytes[to]) {
+            to += 1
+        }
+        if to > from && names.contains(text[from..to]) {
+            return true
+        }
+        from = to
+    }
+    false
 }
 
-const DECLARING: [str; 12] = ["actor", "fun", "val", "var", "let", "class", "object", "interface", "struct", "enum", "protocol", "typealias"]
+/// What's around a name can be in any language, so this only knows ASCII.
+priv fn is_plain_byte(b: u8) -> bool {
+    std.text.is_ascii_alnum(b) || b == '_'
+}
 
 /// Something in a file with declarations that mop makes less of than it says.
 pub struct Unused {
@@ -885,12 +888,16 @@ pub struct Unused {
     pub why: str
 }
 
+/// Two sources can have files with the same name.
+priv fn DeclarationFile.full_path(d: DeclarationFile) -> str {
+    if d.source.is_empty() { d.file.clone() } else { "${d.source}/${d.file}" }
+}
+
 /// What mop can't use of the files that came with rules, by reason. Private declarations aren't in here.
 pub fn Declarations.unused(d: Declarations) -> Vec<Unused> {
     let out: Vec<Unused> = []
     for lang in [Lang.Kotlin, Lang.Swift] {
-        let pieces = d.pieces(lang)
-        let outlines = [p.read(d.files, lang, true) for p in pieces]
+        let (pieces, outlines) = provide { std.tasks.Tasks.Deterministic } { read_outlines(d.files, lang, true, PIECE_LENGTH) }
         let known = Known.new(lang)
         known.add_files(d.files, pieces, outlines.clone())
         for i in 0..pieces.len() {
@@ -903,10 +910,23 @@ pub fn Declarations.unused(d: Declarations) -> Vec<Unused> {
                 out.push(Unused { file: file.clone(), line, why: why.clone() })
             }
         }
+        // By what each function is called and takes: the first that says so, and its result.
+        let first: Map<str, (u64, u64, str)> = Map.new()
         for (o, parts) in by_file(lang, d.files, pieces, move outlines) {
             for part in parts {
                 for f in part.functions {
                     let result = if f.written.is_empty() { "" } else { known.full_name(o, f.written, f.scope) }
+                    let key = "${joined(o.package, f.path)}(${std.text.join(["${t.label}: ${t.type}" for t in f.takes], ", ")})"
+                    if first.lookup(key) is .Some((file, line, other)) {
+                        // Overloads in one file can differ in what this leaves out, such as constraints.
+                        if file != o.file && other != result {
+                            for (i, at) in [(file, line), (o.file, f.line)] {
+                                out.push(Unused { file: d.files[i].full_path(), line: at, why: "another file says that `${joined(o.package, f.path)}` returns something else, so mop doesn't know" })
+                            }
+                        }
+                    } else {
+                        first.insert(key, (o.file, f.line, result.clone()))
+                    }
                     let why = if result.is_empty() {
                         "the type that this returns isn't clear"
                     } else if result.starts_with(UNPLACED) {
@@ -914,7 +934,7 @@ pub fn Declarations.unused(d: Declarations) -> Vec<Unused> {
                     } else {
                         continue
                     }
-                    out.push(Unused { file: o.file.clone(), line: f.line, why })
+                    out.push(Unused { file: d.files[o.file].file.clone(), line: f.line, why })
                 }
             }
         }

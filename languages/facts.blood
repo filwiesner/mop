@@ -242,24 +242,24 @@ pub struct NameFilter {
 }
 
 pub fn NameFilter.new(count: u64) -> NameFilter {
-    // With 16 bits for each name, it's wrong about 1 in 16.
+    // With 16 bits for each name and 2 of them set, it's wrong about 1 in 70.
     NameFilter { bits: Vec.filled(count / 4 + 1, 0) }
 }
 
 pub fn NameFilter.add(mut n: NameFilter, name: str) {
-    let (word, bit) = n.place(name)
-    n.bits[word] = n.bits[word] | bit
+    let (word, both) = n.place(name)
+    n.bits[word] = n.bits[word] | both
 }
 
 pub fn NameFilter.could_have(n: NameFilter, name: str) -> bool {
-    let (word, bit) = n.place(name)
-    n.bits[word] & bit != 0
+    let (word, both) = n.place(name)
+    n.bits[word] & both == both
 }
 
 priv fn NameFilter.place(n: NameFilter, name: str) -> (u64, u64) {
     let hash = name_hash(name)
     let one: u64 = 1
-    ((hash >> 6) % n.bits.len(), one << (hash & 63))
+    ((hash >> 12) % n.bits.len(), (one << (hash & 63)) | (one << ((hash >> 6) & 63)))
 }
 
 @overflow(wrap)

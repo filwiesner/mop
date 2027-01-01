@@ -702,12 +702,24 @@ pub struct LibraryNames {
     declares: Vec<(Lang, str)> = []
     /// What others could declare that changes a type in this one.
     doubts: Vec<(Lang, str)> = []
+    /// Everything else it could declare. Imports can give a library's function any name.
+    others: Option<NameFilter> = .None
 }
 
 /// Empty when no rule asks for types. `answers` are from running the rules on the file, because those often don't get to where
 /// they'd ask.
 pub fn Program.library_names(p: Program, f: SourceFile, answers: Answers) -> LibraryNames {
-    if p.asks_for_types { LibraryNames { declares: p.declarations.declared_like(f), doubts: if answers.has_asked_for_types { p.declarations.doubts(f) } else { [] } } } else { LibraryNames {} }
+    if p.asks_for_types { p.declarations.names_of(f, answers.has_asked_for_types) } else { LibraryNames {} }
+}
+
+/// The same when it's known whether anything asks for the types in the file.
+pub fn Declarations.names_of(d: Declarations, f: SourceFile, is_asked: bool) -> LibraryNames {
+    LibraryNames { declares: d.declared_like(f), doubts: if is_asked { d.doubts(f) } else { [] }, others: .Some(f.declared.clone()) }
+}
+
+/// Whether the file could declare one of these, which are for one language. `others` doesn't know which one that is.
+pub fn LibraryNames.could_declare(l: LibraryNames, names: Set<str>) -> bool {
+    l.others is .Some(all) && names.items_view().any({ n => all.could_have(n) })
 }
 
 /// Takes the names in every file of the project, and says for which of them a library's function turned out to be one of the
@@ -776,7 +788,9 @@ pub fn Program.needs_project(p: Program) -> bool {
 
 /// Works out what `calls` refers to in a project.
 pub fn Program.learn(mut p: Program, files: Vec<SourceFile>) {
-    p.declarations.read_alone()
+    if p.asks_for_types {
+        p.declarations.read_alone()
+    }
     p.declarations.forget_project()
     let _ = p.learn_names([p.library_names(f, Answers.new()) for f in files])
     let glances: Vec<Glance> = []

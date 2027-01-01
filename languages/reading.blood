@@ -143,6 +143,16 @@ pub struct Before {
     pub value: u64
 }
 
+/// What some code is read for.
+@derive(Copy, Eq)
+pub enum ReadAs {
+    File
+    /// The example of a rule.
+    Example
+    /// See `read_code_outline`.
+    Outline
+}
+
 /// Everything that was read from one file.
 pub struct Reading {
     pub path: str
@@ -161,6 +171,8 @@ pub struct Reading {
     pub snippet: bool = false
     /// Where the parser lost track, if it did. Declarations near it may be missing.
     pub error_at: Option<u64> = .None
+    /// A bracket, text or comment doesn't end, or ends without having started.
+    pub is_unbalanced: bool = false
     pub src: str = ""
     pub comments: Vec<Comment> = []
     /// Entities being read, outermost first.
@@ -479,7 +491,7 @@ pub fn Reading.finish(move r: Reading) -> SourceFile {
     for i in 0..r.entities.len() {
         let e = r.entities[i]
         let kind = known_term(mut terms, e.kind)
-        if kind == PROPERTY || kind == PARAMETER || kind == FUNCTION {
+        if kind == PROPERTY || kind == PARAMETER || kind == FUNCTION || TYPE_MARKS.has(kind) {
             declared.push(i)
         }
         let marks = NO_MARKS.with(kind)

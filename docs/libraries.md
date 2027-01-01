@@ -33,17 +33,19 @@ val session = Session.start()   // typed "Session"
 Put the files next to `.mop` files, in any folder that a `rules` line in `.mop/config` names, or below `mop-rules` in a
 repository that shares rules. Every file there that ends in `.kotlin.mop` or `.swift.mop` is used, by the rules from all
 sources. So a team can share what it knows of a library together with its rules, and a folder can also have only
-declarations. What's in the files is plain Kotlin or Swift, not the language of rules.
+declarations. They use the syntax of Kotlin and Swift declarations, where a function's body is optional. So they don't have
+to compile, and they aren't in the language of rules.
 
 - **Kotlin:** the name of the file is up to you, and `package` says what it's about.
 - **Swift:** the file has the name of the module: `Example.swift.mop` is about what `import Example` brings in.
 
 These files are never checked, and what's in them never counts as a use of anything. `mop facts FILE` shows the types that
-`mop` worked out in your code, as in `inferred=example.User`. It reads the whole project for that, like a check does.
+`mop` worked out in your code, as in `inferred=example.User`. They're the same ones that a check uses.
 
 ## What to declare
 
-Only what your rules need. Functions don't need a body, and `public` isn't needed either.
+Only what your rules need, and `public` can be left out. `mop` trusts these files: they have to describe the version of the
+library that your project uses. It doesn't know which one that is, so update them together with the library.
 
 - Functions outside of types, and those that are called on a type itself: in a Kotlin `object` or `companion object`, or
   `static` in Swift.
@@ -85,6 +87,9 @@ it doesn't use, and reads around a declaration that it doesn't understand. Funct
 have no type, because it could be another overload. An `import` or `package` that can't be read leaves out the whole
 file.
 
+`mop test` also says when two files, for example from different repositories, declare that one function returns different
+types. Calls to it have none then.
+
 None of that makes `mop test` fail. It has one line for each reason, and `mop test --all` lists every place:
 
 ```
@@ -92,7 +97,7 @@ note: Example.swift.mop:12 and 340 more: mop doesn't use functions that are call
 ```
 
 `mop` only reads the files for the languages in your project, and only when a rule asks for types. Large files are fine:
-93,000 lines of Apple's own interfaces take about 15 milliseconds and 30 MB.
+133,000 lines of Apple's own interfaces take about 20 milliseconds and 30 MB.
 
 ## When there's no type
 
@@ -104,10 +109,12 @@ A rule says that code is wrong because of these types, so there's none whenever 
 - Two imported libraries have the function, or two files declare the same one differently.
 - The project may have its own. A function, property or type with that name goes first when it's in the same package, in
   one that's imported with `*`, or anywhere in a Swift project. So does a member with that name, when the call is in a
-  type that extends something, an extension or a Kotlin lambda. An import of the library's function by its name goes
+  type that extends something, an extension or a Kotlin lambda. With `import example.currentUser as me`, that's a member
+  called `me`. An import of the library's function by its name goes
   before others in the package, as in Kotlin itself.
 
-When `FILE` uses such a type, `mop check FILE` also looks for those in the rest of the project.
+`mop check FILE` looks for those in the rest of the project too, so it finds the same in `FILE` as `mop check .` does. It only
+does that when `FILE` calls such a function.
 
 ## Limits
 

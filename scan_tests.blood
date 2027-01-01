@@ -118,3 +118,72 @@ test "a scan follows calls through files that don't need others themselves" {
         }
     }
 }
+
+/// Which properties of `first` have a type named `User`, for a project with these files and a library's declarations. Fails the
+/// test unless a check of the project, its folder or only that file, a search and the facts all agree.
+priv fn users_in(root: str, libraries: Vec<(str, str)>, files: Vec<(str, str)>) -> str needs { std.sys.Fs, std.tasks.Tasks } fails { Stop, std.sys.IoError, std.Malformed, Problem, BadDefinition } {
+    if std.sys.Fs.exists(std.path.join(root, "app"))? {
+        std.sys.Fs.remove_tree(std.path.join(root, "app"))?
+    }
+    for folder in [".git", "app/more"] {
+        std.sys.Fs.make_dir_all(std.path.join(root, folder))?
+    }
+    for (path, text) in files {
+        std.sys.write_text(std.path.join(root, "app/$path"), text)?
+    }
+    let first = "app/${files[0].0}"
+    let declared = [DeclarationFile { file: l.0.clone(), text: l.1.clone() } for l in libraries]
+    let p = Program.link(parse_definitions("rule x {\nfiled 2027-01-01\nreason \"r\"\nwhen {\nFound is property\nFound typed \"User\"\n}\ninfo at Found \"m\"\nkotlin { bad \"x\" }\n}")?, declared)?
+    let found: Vec<str> = []
+    for path in [".", "app", first.clone()] {
+        found.push(std.text.join([h.name.clone() for h in scan(p.clone(), locate(root, path)?, [], false)?.hits if h.path == first], " "))
+    }
+    found.push(std.text.join([h.name.clone() for h in scan(search_program(p, "Found is property\nFound typed \"User\"", "")?, locate(root, first)?, [], false)?.hits], " "))
+    for path in [".", first.clone()] {
+        let known = p.declarations.clone()
+        known.learn_project(locate(root, path)?)
+        let .Some(f) = read_project_file(std.path.join(root, first), first) else { return "unreadable" }
+        found.push(std.text.join([f.entities[e].name.clone() for e in 0..f.entities.len() if f.entities[e].is(PROPERTY) && last_segment(f.type_of(e, 3, known)) == "User"], " "))
+    }
+    assert found.all({ one => one == found[0] })
+    found[0].clone()
+}
+
+test "a check of one file finds the same as one of the project, and so do a search and the facts" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.with_prefix("mop")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = portable(dir.path())
+        let api: Vec<(str, str)> = [("api.kotlin.mop", "package api\nclass User\nfun currentUser(): User\nobject Session { fun current(): User }")]
+        let plain = ("a.kt", "package app\nimport api.*\nval a = currentUser()")
+        for (other, expected) in [
+            ("val b = currentUser()", "a"), ("// fun currentUser() = 1\nval b = \"fun currentUser() = 1\"", "a"), ("private fun currentUser() = 1", "a"), ("class B { fun currentUser() = 1 }", "a"),
+            ("fun /* = */ currentUser(): Int = 1", ""), ("fun // {\n    currentUser(): Int = 1", ""), ("fun\n\n    currentUser() = 1", ""), ("fun `currentUser`() = 1", ""),
+            ("@A(\"=\")\nfun @B({ }) currentUser() = 1", "a"), ("val b = \"fun {\"; fun currentUser() = 1", ""), ("fun <T : Map<Int, () -> Unit>>\n    currentUser(a: T? = null) = 1", ""), ("val currentUser: () -> Int = { 1 }", ""), ("class currentUser", ""),
+        ] {
+            let said = users_in(root, api, [plain.clone(), ("more/b.kt", "package app\n$other")])?
+            // Not valid Kotlin, so it only has to be the same everywhere.
+            assert said == expected || other.contains("@B")
+        }
+        // An import can give the function another name, which others can declare as well.
+        for (around, other, expected) in [
+            ("class Item : Base() { val item = me() }", "open class Base { fun me(): Int = 1 }", ""), ("class Item : Base() { val item = me() }", "open class Base { fun currentUser(): Int = 1 }", "item"),
+            ("class Item : Base() { val item = me() }", "open class Base { fun /* = */ me(): Int = 1 }", ""), ("class Item { val item = me() }", "fun Item.me(): Int = 1", "item"), ("class Item { val item = me() }", "fun me(): Int = 1", "item"),
+            ("fun Base.a() { val item = me() }", "class Base { fun me(): Int = 1 }", ""), ("fun a() { with(Base()) { val item = me() } }", "class Base { fun me(): Int = 1 }", ""), ("fun a() { b { val item = me() } }", "fun Base.me(): Int = 1", ""), ("fun a() { b { val item = me() } }", "val me = 1", "item"),
+        ] {
+            assert users_in(root, api, [("a.kt", "package app\nimport api.currentUser as me\n$around"), ("more/b.kt", "package app\n$other")])? == expected
+        }
+        // The same for what a function is called on.
+        for (name, other, expected) in [("Session", "open class Base { object Session }", ""), ("Session", "open class Base { val Session = 1 }", ""), ("Now", "open class Base { object Now }", ""), ("Now", "open class Base { object Session }", "item")] {
+            assert users_in(root, api, [("a.kt", "package app\nimport api.Session as Now\nimport api.Session\nclass Item : Base() { val item = $name.current() }"), ("more/b.kt", "package app\n$other")])? == expected
+        }
+        // A package can stand for a Java class with static functions.
+        for (other, expected) in [("object Users", ""), ("val Users = 1", ""), ("val b = Users.current()", "a")] {
+            assert users_in(root, [("users.kotlin.mop", "package api.Users\nclass User\nfun current(): User")], [("a.kt", "package app\nimport api.*\nval a = Users.current()"), ("more/b.kt", "package app\n$other")])? == expected
+        }
+        let swift: Vec<(str, str)> = [("API.swift.mop", "struct User {}\nfunc currentUser() -> User")]
+        for (other, expected) in [("func /* = */ currentUser() -> Int { 1 }", ""), ("@A(b: { }) public func\n    currentUser() -> Int { 1 }", ""), ("let a = currentUser()", "a"), ("extension Item { func currentUser() -> Int { 1 } }", "a"), ("let (b, currentUser) = (1, 2)", "a")] {
+            assert users_in(root, swift, [("a.swift", "import API\nlet a = currentUser()"), ("more/b.swift", other.clone()), ("more/c.kt", "fun currentUser() = 1")])? == expected
+        }
+    }
+}

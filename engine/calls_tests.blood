@@ -407,13 +407,14 @@ test "a matcher goes on from a function in another file, also when it follows ca
     }
 }
 
-test "calls are followed through as many files as it takes, also through what's in between" {
+/// Whether a rule finds what calls lead to in another file, with each of these ways to get to the next function.
+priv fn follows_through(ways: Vec<str>) -> bool fails { Problem, BadDefinition } {
     let files: Vec<SourceFile> = [
         read_code(.Swift, "a.swift", "func first() { middle() }\nfunc plain() { quiet() }", false)
         read_code(.Swift, "b.swift", "func middle() { deep(); deep() }\nfunc deep() { log() }\nfunc log() { print() }\nfunc quiet() { silent() }\nfunc silent() {}", false)
     ]
     let uses = "matcher demo.body(Fun, Body) {\nreason \"r\"\nwhen { Fun has body Body }\n}"
-    for next in ["Next contains call Log", "Next has body Body\nBody contains call Log", "demo.body(Next, Body)\nBody contains call Log", "Next has body Body\nBody contains call Log\nBody lines 1"] {
+    for next in ways {
         let lines = "Fun contains call Call\nCall calls Next\n$next\nLog named \"log\"\nLog calls Last\nLast contains call Print"
         let back = std.text.split(lines, "\n")
         back.reverse()
@@ -421,12 +422,27 @@ test "calls are followed through as many files as it takes, also through what's 
             let logs = "$uses\nmatcher demo.logs(Fun) {\nreason \"r\"\nwhen {\n$body\n}\n}"
             let here = body.replace("Fun", "Helper")
             for (conditions, more) in [("demo.logs(Helper)", logs), (here, uses.clone())] {
-                assert found_among("Found calls Helper\n$conditions", more, files)? == "a:middle"
-                assert found_among("Found calls Helper\nnot {\n$conditions\n}", more, files)? == "a:quiet b:deep b:deep b:log b:silent"
-                assert found_among("Found calls Helper\nat-least 2 Call {\nHelper contains call Call\n$conditions\n}", more, files)? == "a:middle"
+                if found_among("Found calls Helper\n$conditions", more, files)? != "a:middle" {
+                    return false
+                }
+                if found_among("Found calls Helper\nnot {\n$conditions\n}", more, files)? != "a:quiet b:deep b:deep b:log b:silent" {
+                    return false
+                }
+                if found_among("Found calls Helper\nat-least 2 Call {\nHelper contains call Call\n$conditions\n}", more, files)? != "a:middle" {
+                    return false
+                }
             }
         }
     }
+    true
+}
+
+test "calls are followed through as many files as it takes" {
+    assert follows_through(["Next contains call Log", "Next has body Body\nBody contains call Log"])?
+}
+
+test "calls are also followed through what's in between" {
+    assert follows_through(["demo.body(Next, Body)\nBody contains call Log", "Next has body Body\nBody contains call Log\nBody lines 1"])?
 }
 
 test "what's in this file doesn't say where a function that uses it is" {

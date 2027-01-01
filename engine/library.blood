@@ -270,7 +270,7 @@ priv fn read_rules(folder: str, move files: Vec<(str, str)>, shared: Program) ->
         let inner = std.text.strip_prefix(file, folder) ?? file
         let name = (std.text.strip_prefix(inner, "/") ?? inner).clone()
         if declaration_lang(name) is .Some(_) {
-            declared.push(DeclarationFile { file: name, text })
+            declared.push(DeclarationFile { file: name, text, source: folder.clone() })
             continue
         }
         let found = try {
@@ -699,6 +699,9 @@ priv fn read_copy(file: str, url: str) -> Option<Library> needs { std.sys.Fs } {
         let text = std.sys.Fs.read_text(file)?
         let first = text[..text.find("\n")?].clone()
         let (declared, rest) = declarations_in(text)?
+        for i in 0..declared.len() {
+            declared[i].source = url.clone()
+        }
         let definitions = definitions_in(rest, url)?
         Library { program: link(move definitions, move declared)?, url: url.clone(), commit: std.text.strip_prefix(first, "# ") ?? "" }
     }

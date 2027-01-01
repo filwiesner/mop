@@ -15,6 +15,8 @@ pub struct KotlinParser {
     returns_from: u64 = NONE
     /// Brackets don't pair up, so declarations at the start of a line are trusted over braces.
     unbalanced: bool
+    /// Leave out members that need an object. See `read_code_outline`.
+    is_outline: bool = false
     /// The branch being read has returned or thrown.
     leaves: bool = false
     /// How many `throw`s there were so far.
@@ -41,12 +43,18 @@ pub struct KotlinParser {
 const MAX_DEPTH: u64 = 500
 
 pub fn read_kotlin(path: str, move src: str, snippet: bool) -> Reading {
+    read_kotlin_as(path, move src, if snippet { .Example } else { .File })
+}
+
+pub fn read_kotlin_as(path: str, move src: str, as: ReadAs) -> Reading {
+    let is_outline = as == .Outline
     let t = kotlin_tokens(src)
     let p = KotlinParser {
-        file: Reading { path: path.clone(), lang: .Kotlin, snippet, src, error_at: t.broken_at, entities: Vec.with_capacity<Draft>(t.all.len() / 2) }
+        file: Reading { path: path.clone(), lang: .Kotlin, snippet: as == .Example, src, error_at: t.broken_at, is_unbalanced: t.broken_at is .Some(_), entities: Vec.with_capacity<Draft>(t.all.len() / (if is_outline { 32 } else { 2 })) }
         tokens: std.mem.take(mut t.all)
         at: 0
         unbalanced: t.broken_at is .Some(_)
+        is_outline
     }
     for (from, to) in t.comments {
         p.file.add_comment(from, to)
@@ -662,6 +670,9 @@ priv fn KotlinParser.declaration(mut p: KotlinParser, parent: u64, is_member: bo
     e.doc = p.file.doc_before(p.tokens[p.at].start)
     p.context = NONE
     p.modifiers(mut e)
+    if p.is_outline && is_member && p.skip_member(parent) {
+        return true
+    }
     let is_companion = e.modifiers.contains("companion")
     match p.kind() {
         .Fun => if p.is_named_function() { p.function(move e, parent, is_member) } else { return p.back_to(start, error) }
@@ -676,6 +687,38 @@ priv fn KotlinParser.declaration(mut p: KotlinParser, parent: u64, is_member: bo
         }
         _ => return p.back_to(start, error)
     }
+    true
+}
+
+/// Skips the declaration with the keyword that comes next when it's a property, or a function that's called on an object of
+/// `parent`. When it isn't clear where that ends, it's read like any other.
+priv fn KotlinParser.skip_member(mut p: KotlinParser, parent: u64) -> bool {
+    let is_needed = match p.kind() {
+        .Val | .Var => false
+        .Fun => p.file.entities[parent].kind == "object" || !p.is_named_function()
+        _ => true
+    }
+    if is_needed {
+        return false
+    }
+    let k = p.at + 1
+    while !(p.tokens[k].kind is .CloseBrace | .Semicolon) {
+        let t = p.tokens[k]
+        if t.kind is .End | .Val | .Var | .TypeAlias && !t.newline {
+            return false
+        }
+        if t.newline {
+            if starts_declaration(t.kind) || t.kind == .At || (t.kind == .Name && (is_modifier(p.text(k)) || p.text(k) is "init" | "constructor")) {
+                break
+            }
+            // Nothing else that starts a line surely belongs to what's above it.
+            if !(t.kind is .Colon | .Assign | .OpenBrace | .Dot | .SafeDot) && !(t.kind == .Name && p.text(k) is "get" | "set" | "by" | "where") {
+                return false
+            }
+        }
+        k = if t.close != NONE { t.close + 1 } else { k + 1 }
+    }
+    p.at = k
     true
 }
 

@@ -360,29 +360,123 @@ test "a Swift type from another module needs an import in the declarations" {
     assert notes == [2, 3]
 }
 
-test "a file is only parsed when it could declare a name" {
-    for code in ["fun load() = 1", "fun <\n    T,\n> load(a: T)", "fun (() -> Unit).load() {}", "class A(private val a: Int = 1, val load: B)", "let a = 1, load = 2", "object load", "public static func `load`()", "func other() {}\nvar load: Int"] {
-        assert could_declare(code, "load")
+test "a file is searched for declarations when it has one of the names anywhere" {
+    let names: Set<str> = Set.new()
+    for n in ["load", "my name", "größe"] {
+        let _ = names.insert(n.clone())
     }
-    for code in ["val a = load()", "fun a() { load() }", "fun reload() {}\nfun loads() {}", "a { b in\nreturn load(b) }", ""] {
-        assert !could_declare(code, "load")
+    for code in ["fun load() = 1", "fun /* = */ load()", "fun // {\n load()", "fun `load`()", "val a = \"=\"; val load = 1", "fun A.load()", "load", "fun `my name`()", "val größe = 1", "…load…"] {
+        assert mentions_any(code, names)
+    }
+    for code in ["fun reload() {}\nfun loads() {}\nval load_a = load2", "fun `my  name`()", ""] {
+        assert !mentions_any(code, names)
     }
 }
 
-test "large files are read in pieces, without what needs an object" {
-    let swift = "import Foundation\n@frozen\npublic struct User {\n  @available(iOS 13, *)\n  public func name() -> String {\n    \"}\"\n  }\n  public var id: Int { get }\n  @discardableResult\n  public static func make() -> User\n  public static func == (a: User, b: User) -> Bool\n  public class func two() -> User {\n    User()\n  }\n  public enum Kind { case a\n    public static func first() -> Kind }\n}\n"
-    let filler = "extension User {\n  public func edit(a: Int) -> User\n}\n"
-    while swift.len() < 2 * PIECE_LENGTH {
-        swift.push(filler)
+/// Everything that calls can use of some declarations, in order. Operators aren't called by their name.
+priv fn contents_of(k: Known) -> Vec<str> {
+    let out: Vec<str> = []
+    for path in k.functions.keys_view() {
+        let all: view Vec<Returning> = k.functions.get_view(path) ?? continue
+        if !is_name_byte(last_segment(path).byte(0)) {
+            continue
+        }
+        let some = ["$path(${std.text.join(["${t.label}: ${t.type}${if t.has_default { " =" } else { "" }}${if t.is_repeated { "..." } else { "" }}" for t in one.takes], ", ")}) ${one.result}" for one in all]
+        some.sort()
+        out.push(if some.is_empty() { "$path unclear" } else { std.text.join(some, " | ") })
     }
-    swift.push("#if os(iOS)\npublic func last() -> Foundation.URL\n#endif\n")
-    let known = known_from([("E.swift.mop", swift.clone())])
-    let file = DeclarationFile { file: "E.swift.mop", text: swift }
-    assert file.pieces(0).len() > 1
-    let f = read_code(.Swift, "a", "import E\nlet a = User.make()\nlet b = User.two()\nlet c = User.Kind.first()\nlet d = last()\nlet e = User.edit(a: 1)", false)
-    assert [readable_type(f.inferred_type(e, known)) for e in 0..f.entities.len() if f.entities[e].is(PROPERTY)] == ["E.User", "E.User", "E.User.Kind", "Foundation.URL", ""]
-    let kotlin = "package a\nclass B {\n    fun no(): B\n    companion object {\n        fun yes(): B\n    }\n    val x: Int\n    object C { class D\n        fun c(): D }\n}\nobject E {\n    @Deprecated(\"\")\n    fun e(): B\n    val y: Int\n}"
-    assert types_with([("a.kotlin.mop", kotlin)], .Kotlin, "import a.*\nval a = B.yes()\nval b = B.C.c()\nval c = E.e()\nval d = B.no()") == "a: a.B, b: a.B.C.D, c: a.B"
+    for type in k.types.items_view() {
+        out.push("type $type")
+    }
+    for alias in k.aliases.keys_view() {
+        out.push("alias $alias ${k.aliases.lookup(alias) ?? ""}")
+    }
+    out.sort()
+    out
+}
+
+/// What a check makes of a file with declarations when it cuts that in pieces of `length`, and what reading all of it at once
+/// gives.
+priv fn read_both_ways(file: str, text: str, length: u64) -> (Vec<str>, Vec<str>) {
+    let .Some(lang) = declaration_lang(file) else { return ([], ["no declarations"]) }
+    let files = declared([(file.clone(), text.clone())])
+    let (pieces, outlines) = provide { std.tasks.Tasks.Deterministic } { read_outlines(files, lang, false, length) }
+    let short = Known { lang }
+    short.add_files(files, pieces, outlines)
+    let outline = DeclarationOutline {}
+    outline.add(read_code(lang, "", text.clone(), false), 0, false)
+    let whole = Known { lang }
+    whole.add_files(files, [DeclarationPiece { file: 0, from: 0, to: text.len(), above: 0 }], [outline])
+    (contents_of(short), contents_of(whole))
+}
+
+const SWIFT_MEMBERS: [str; 16] = [
+    "static func fetch(_ x: Int) -> String\n    static func  fetch(_ x: Bool) -> Int", "static func\tfetch(_ x: Bool) -> Int", "static func /* ( { */ fetch() -> Int", "static func // {\n    fetch() -> Int",
+    "static\n    func fetch() -> Int", "public static func fetch(\n    a: Int,\nb: String = \")}\"\n    )\n    async throws\n    -> Int\n    where T: Equatable", "class func fetch() -> Int { 1 }",
+    "@available(iOS 13, *)\n    @discardableResult\n    public static func fetch() -> Int", "@A(\"static func no() -> Int {\") static func fetch() -> Int", "@A(\n    b: 1\n    )\n    static func `fetch`() -> Int",
+    "var a: Int { get }; static func fetch() -> Int", "var a: Int {\n    get { \"}\" }\n    }\n    nonisolated(unsafe) static func fetch() -> Int", "enum Kind { case a, b\n    static func fetch() -> Kind }", "func a() -> Int\n    #if os(iOS)\n    static func fetch() -> Int\n    #endif",
+    "var a: Int = 1\n    + 2\n    static func fetch() -> Int", "/* static func old() -> Int\n    } */ static func == (a: A, b: A) -> Bool\n    init()\n    static func fetch() -> Self",
+]
+
+const KOTLIN_MEMBERS: [str; 14] = [
+    "companion object {\n    fun fetch(a: Int): String\n    fun  fetch(a: Boolean): Int\n    }", "companion object { fun\tfetch(): Int; val a: Int }", "companion object {\n    fun /* } */ fetch(): Int\n    }",
+    "companion\n    object {\n    fun\n    fetch(\n    a: Int\n    ): Int\n    }", "val a: Int\n    get() = 1\n    object B { fun fetch(): Int }", "val a = object : B {\n    fun no(): Int\n    }\n    companion object { fun fetch(): Int }",
+    "fun a(): Int; companion object { fun fetch(): Int }", "fun interface C { fun a(): Int\n    companion object { fun fetch(): C } }", "@A(\n    \"object { fun no(): Int\"\n    )\n    object C { fun fetch(): C }", "var a: Int = 1\n    private set\n    object C { fun fetch(): Int }",
+    "fun a(): Int =\n    1 +\n    2\n    companion object { fun fetch(): Int }", "enum class C { X { fun a(): Int }, Y;\n    fun b(): Int\n    companion object { fun fetch(): C } }", "/** object D { fun old(): Int } */\n    data object E { fun fetch(): E }", "val a: Int by b { c }\n    constructor(a: Int)\n    init { }\n    internal companion object { fun fetch(): Int }",
+]
+
+test "leaving out members doesn't change what the others give" {
+    for m in SWIFT_MEMBERS {
+        let (short, whole) = read_both_ways("E.swift.mop", "public struct A {\n    $m\n}\nextension A {\n    func b() -> A\n    $m\n}\nfunc after() -> A", PIECE_LENGTH)
+        assert short == whole && whole.contains("E.after() .E.A") && whole.any({ one => one.contains("fetch(") })
+    }
+    for m in KOTLIN_MEMBERS {
+        let (short, whole) = read_both_ways("a.kotlin.mop", "package e\nclass A {\n    fun x(): A\n    $m\n    val last: Int\n}\nfun after(): A", PIECE_LENGTH)
+        assert short == whole && whole.contains("e.after() .e.A") && whole.any({ one => one.contains("fetch(") })
+    }
+}
+
+test "an overload counts however it's written" {
+    for gap in [" ", "  ", "\t", " /* a */ ", " // a\n    "] {
+        let text = "struct Store {\n    static func fetch(_ x: Int) -> String\n    static func${gap}fetch(_ x: Bool) -> Int\n}"
+        assert types_with([("API.swift.mop", text)], .Swift, "import API\nlet result = Store.fetch(true)") == ""
+    }
+}
+
+test "cutting a file in pieces doesn't change what's in it" {
+    // Each could be cut in the wrong place when only looking at lines.
+    let cases: Vec<(str, str, str, Vec<str>)> = [
+        ("E.swift.mop", "struct A {}\n", "func f(a: Int) -> A\n", ["/*\nfunc no() -> A\n*/", "func b(a: String = \"{\") -> A\nfunc c() -> A", "func b(a: String = \"}\") -> A\nfunc c() -> A", "func b(\na: Int\n) -> A", "private\nfunc no() -> A", "@available(*, deprecated)\npublic func b() -> A", "func b() ->\nA", "func b() -> A\nwhere T: B", "extension A {\nstatic func b() -> A\n}", "struct B {\n/* } */\nstatic func b() -> A\n}", "#if os(iOS)\nfunc b() -> A\n#endif", "func b() -> A // {\nfunc c() -> A"]),
+        ("a.kotlin.mop", "package e\nclass A\n", "fun f(a: Int): A\n", ["/**\nfun no(): A\n}\n*/", "fun b(a: String = \"\"\"{\nfun no(): A\n\"\"\"): A", "fun b(\na: Int\n): A", "fun b():\nA", "private\nfun no(): A", "internal @B(\"fun x()\") private\nfun no(): A", "object B {\nfun b(): A\n}", "class B {\nfun no(): A\n}", "fun b(c: Char = '}'): A\nfun c(): A"])
+    ]
+    for (file, first, filler, at_cut) in cases {
+        for code in at_cut {
+            // In pieces this small, there's one at nearly every line.
+            for length in [1u64, 40] {
+                let (short, whole) = read_both_ways(file, "$first$filler$filler$code\n$filler$filler", length)
+                assert short == whole && !whole.any({ name => name.contains(".no(") })
+            }
+        }
+    }
+}
+
+test "files that don't agree are listed with where they are" {
+    let files: Vec<DeclarationFile> = [
+        DeclarationFile { file: "a.kotlin.mop", text: "package a\nclass A\nfun load(id: Int): A\nfun same(): A", source: "one" }
+        DeclarationFile { file: "a.kotlin.mop", text: "package a\nfun same(): A\n\nfun load(id: Int): kotlin.String\nfun load(name: String): kotlin.String", source: "two" }
+    ]
+    assert ["${u.file}:${u.line} ${u.why}" for u in Declarations.new(files).unused()] == ["$place another file says that `a.load` returns something else, so mop doesn't know" for place in ["one/a.kotlin.mop:3", "two/a.kotlin.mop:4"]]
+}
+
+test "a declaration that can't be read makes its name unclear, and comments declare nothing" {
+    for (broken, name) in [("fun /* ( */ load(: Int): A", "load"), ("fun\n    load(: Int): A", "load"), ("private\nfun load(: Int): A", "load"), ("fun `load`(: Int): A", "load"), ("fun <T> A.load(: Int): A", "load")] {
+        let files: Vec<(str, str)> = [("a.kotlin.mop", "package a\nclass A\n$broken\n/*\nfun old(): A\n*/\nfun load(): A\nprivate\nfun hidden(): A\nfun fine(): A")]
+        assert name == "load" && types_with(files, .Kotlin, "import a.*\nval a = load()\nval b = old()\nval c = hidden()\nval d = fine()") == "d: a.A"
+    }
+    for broken in ["func /* ( */ load( -> Int", "func\tload( -> Int", "static\nfunc load(: Int) -> A"] {
+        let files: Vec<(str, str)> = [("E.swift.mop", "struct A {}\nfunc load() -> A\n/*\nfunc old() -> A\n*/\nfunc fine() -> A\n$broken\n")]
+        assert types_with(files, .Swift, "import E\nlet a = load()\nlet b = old()\nlet d = fine()") == "d: E.A"
+    }
 }
 
 test "what can't be read or used is left out, and can be listed" {
