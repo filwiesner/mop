@@ -134,6 +134,16 @@ pub fn Program.link(move definitions: Vec<Definition>, move declared: Vec<Declar
     let patterns: Vec<regex.Matcher> = []
     let compiled: Map<str, u64> = Map.new()
     let numbered: u64 = 0
+    // Before anything changes the order of the lines, which decides what they mean here.
+    for d in definitions {
+        if d.texts.is_empty() {
+            for v in d.variants {
+                let seen = [i for i in 0..d.params]
+                let hidden: Vec<u64> = []
+                d.check_scope(v.conditions, mut seen, mut hidden)?
+            }
+        }
+    }
     let reports_away = follow_functions(mut definitions)?
     let called_in: Vec<Lang> = [lang for lang in [Lang.Kotlin, Lang.Swift] if definitions.any({ d => d.follows_calls_in().contains(lang) })]
     add_outlines(mut definitions)
@@ -169,9 +179,6 @@ pub fn Program.link(move definitions: Vec<Definition>, move declared: Vec<Declar
         for v in d.variants {
             let bound: Vec<u64> = []
             p.check_uses(d, v.lang, v.conditions, mut bound)?
-            let seen = [i for i in 0..d.params]
-            let hidden: Vec<u64> = []
-            d.check_scope(v.conditions, mut seen, mut hidden)?
             if d.report is .Some(r) && !bound.contains(r.at) {
                 fail BadDefinition {
                     name: d.name.clone()
@@ -564,7 +571,7 @@ priv fn add_outlines(mut all: Vec<Definition>) {
             o.is_copy = true
             for v in 0..o.variants.len() {
                 let known: Vec<u64> = []
-                let lost: Vec<u64> = []
+                let lost = d.far.clone()
                 o.variants[v].conditions = without_others(d.variants[v].conditions, dependent, mut known, mut lost)
             }
             outlines.push(move o)
@@ -625,8 +632,8 @@ priv fn without_others(conditions: Vec<Condition>, dependent: Set<str>, mut know
             out.append_move(without_others(inner, dependent, mut known, mut lost))
             continue
         }
-        if c is .Test(a) && a.verb == .CallsDeclared && !a.text.is_empty() && !lost.contains(a.subject) {
-            // The file does know the names of its calls. Without one to look for, most files have some call.
+        if c is .Test(a) && a.verb == .CallsDeclared && !lost.contains(a.subject) {
+            // The file does know its calls, and their names when one is asked for.
             let next = a.clone()
             next.verb = .CouldCall
             next.object = NONE
@@ -642,6 +649,7 @@ priv fn without_others(conditions: Vec<Condition>, dependent: Set<str>, mut know
         if is_kept {
             out.push(c.clone())
         } else if c is .Use { matcher, args, texts, gives_text, line } && dependent.contains(matcher) {
+            // What it gets from another file is lost in there too.
             out.push(.Use { matcher: outline_of(matcher), args: args.clone(), texts: texts.clone(), gives_text: gives_text.clone(), line })
         }
         for v in about {
@@ -2116,7 +2124,8 @@ priv fn Program.holds(p: Program, a: Atom, f: SourceFile, s: u64, mut answers: A
         // Names of types are looked up through the imports.
         .Named => if TYPE_NAME_MARKS.has(e.kind()) { p.is_named(a, f, e.name, mut answers) } else { p.text_matches(a, f.short_name(s), mut answers) }
         .Written => p.text_matches(a, f.written(s), mut answers)
-        .Calls => e.kind() == CALL && p.is_named(a, f, e.name, mut answers)
+        // `Thread.sleep()` on a parameter called `Thread` isn't Java's, unless a rule only asks for what's written.
+        .Calls => e.kind() == CALL && p.is_named(a, f, e.name, mut answers) && (a.pattern != NONE || !a.text.contains(".") || a.text == e.name || !f.is_on_value(s))
         .CouldCall => e.kind() == CALL && p.could_be_named(a, f, s, mut answers)
         .CallsMatching => p.calls_a(a.text, f, s)
         .UsedIn => p.is_used(a, f, s)

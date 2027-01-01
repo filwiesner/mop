@@ -60,6 +60,10 @@ pub const BODY: u64 = term("body")
 const ACCESSOR: u64 = term("accessor")
 const CONDITION: u64 = term("condition")
 const GUARD: u64 = term("guard")
+const LOOP: u64 = term("loop")
+const CATCH: u64 = term("catch")
+const CONSTRUCTOR: u64 = term("constructor")
+const SUBJECT: u64 = term("subject")
 const CODE_MARKS: Marks = marks(" branch body ")
 pub const RESULT: u64 = term("result")
 pub const SUPERTYPE: u64 = term("supertype")
@@ -128,7 +132,9 @@ pub struct Entity {
     pub name: str
     /// Its kind and everything else that `is` can say of it.
     pub marks: Marks
-    kind: u32
+    /// The term of its kind in the lowest byte, and then which of the file's sets of modifiers it has. A large project has
+    /// millions of these in memory, and together they take 8 bytes less.
+    kind_and_modifiers: u32
     at: u32
     parent: u32
     inside: u32
@@ -140,8 +146,6 @@ pub struct Entity {
     link: u32
     /// The call or operation this evaluates to, if there is one.
     value: u32
-    /// Which of the file's sets of modifiers it has.
-    modifiers: u32
 }
 
 pub const SMALL_NONE: u32 = 4294967295
@@ -151,13 +155,18 @@ pub fn small(n: u64) -> u32 {
     if n >= 4294967295 { SMALL_NONE } else { n.to_u32() }
 }
 
+/// There are fewer than 128 terms, and far fewer than 16 million ways to write modifiers.
+pub fn pack_kind(kind: u64, modifiers: u32) -> u32 {
+    kind.to_u32() | (modifiers << 8)
+}
+
 fn big(n: u32) -> u64 {
     if n == SMALL_NONE { NONE } else { n.to_u64() }
 }
 
 /// The term of its kind.
 pub fn Entity.kind(e: Entity) -> u64 {
-    e.kind.to_u64()
+    (e.kind_and_modifiers & 255).to_u64()
 }
 
 /// Whether that's what it is, or one of the words for it.
@@ -263,6 +272,17 @@ priv fn name_hash(name: str) -> u64 {
     hash ^ (hash >> 32)
 }
 
+/// Gives back memory in a file that stays around after the first look at it. `mentions` are only for that look, and a
+/// Swift file has a lot of them.
+pub fn SourceFile.keep_less(mut f: SourceFile) {
+    f.mentions = []
+    let links: Vec<Links> = Vec.with_capacity(f.links.len())
+    for one in move std.mem.take(mut f.links) {
+        links.push(move one)
+    }
+    f.links = links
+}
+
 /// Where the entities of a kind are, for `at_place`.
 pub fn SourceFile.places(f: SourceFile, kind: u64) -> (u64, u64) {
     (f.starts[kind].to_u64(), f.starts[kind + 1].to_u64())
@@ -274,7 +294,7 @@ pub fn SourceFile.at_place(f: SourceFile, place: u64) -> u64 {
 
 /// Whether this keyword is written before `e`, as in `private` or `var`.
 pub fn SourceFile.has_modifier(f: SourceFile, e: u64, word: str) -> bool {
-    let set = f.entities[e].modifiers
+    let set = f.entities[e].kind_and_modifiers >> 8
     set != 0 && f.modifiers[set.to_u64()].contains(word)
 }
 
@@ -405,7 +425,7 @@ pub fn SourceFile.is_known_at(f: SourceFile, d: u64, i: u64) -> bool {
 }
 
 /// Whether a Kotlin lambda takes something with this name, as in `{ name -> … }` or `{ (a, name) -> … }`.
-priv fn SourceFile.lambda_takes(f: SourceFile, lambda: u64, name: str) -> bool {
+pub fn SourceFile.lambda_takes(f: SourceFile, lambda: u64, name: str) -> bool {
     let is_taken = false
     let from = NONE
     for i in f.entities[lambda].at() + 1..f.src.len() {
@@ -757,7 +777,9 @@ pub fn SourceFile.names(f: SourceFile, written: str, wanted: str) -> bool {
         return true
     }
     let is_last = wanted.len() > written.len() && wanted.ends_with(written) && wanted.byte(wanted.len() - written.len() - 1) == '.'
-    if f.lang == .Kotlin && is_last && IMPLICIT_IMPORTS.contains(" ${wanted[..std.text.rfind(wanted, ".") ?? 0]} ") {
+    // `Thread.sleep` can be in `java.lang`, but `text.trim` is on a value and not in the package `kotlin.text`.
+    let is_from_type = dot == written.len() || starts_large(head)
+    if f.lang == .Kotlin && is_last && is_from_type && IMPLICIT_IMPORTS.contains(" ${wanted[..wanted.len() - written.len() - 1]} ") {
         return true
     }
     f.snippet && wanted.ends_with(".$written")

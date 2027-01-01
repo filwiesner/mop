@@ -82,6 +82,8 @@ priv fn calls_together(mut files: Vec<Glance>, packages: Vec<str>) -> Calls {
                 }
             }
         }
+        // Nothing asks for these again, and there's a lot to come.
+        files[i].calls[0].types = []
     }
     for i in known {
         let lang = files[i].lang.name()
@@ -96,7 +98,9 @@ priv fn calls_together(mut files: Vec<Glance>, packages: Vec<str>) -> Calls {
             if s.gives_scope {
                 let _ = out.scopes.insert(key.clone())
             }
-            out.functions.push_entry(key, move s)
+            // Most names have one function.
+            let place = out.functions.ensure(key, Vec.with_capacity<Signature>(1))
+            out.functions.push_at(place, move s)
         }
     }
     // Names that imports give to functions.
@@ -109,7 +113,7 @@ priv fn calls_together(mut files: Vec<Glance>, packages: Vec<str>) -> Calls {
         }
     }
     for i in known {
-        for (name, home) in files[i].calls[0].properties {
+        for (name, home) in move std.mem.take(mut files[i].calls[0].properties) {
             let key = "${files[i].lang.name()} $name"
             if out.functions.contains(key) || given.contains(key) {
                 out.properties.push_entry(key, out.type_at(i, home))

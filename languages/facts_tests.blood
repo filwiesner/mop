@@ -60,6 +60,20 @@ priv fn passes(f: Reading, name: str) -> Vec<str> {
     out
 }
 
+test "what's in a type that Kotlin imports by itself has its full name too" {
+    let f = read_code(.Kotlin, "a.kt", "fun a() {}", false)
+    for (written, wanted) in [("Thread", "java.lang.Thread"), ("Thread.sleep", "java.lang.Thread.sleep"), ("Thread.State.NEW", "java.lang.Thread.State.NEW"), ("Regex.escape", "kotlin.text.Regex.escape"), ("println", "kotlin.io.println")] {
+        assert f.names(written, wanted)
+    }
+    // These are on a value, or in a package that has to be imported.
+    for (written, wanted) in [("text.trim", "kotlin.text.trim"), ("sleep", "java.lang.Thread.sleep"), ("Files.delete", "java.nio.file.Files.delete")] {
+        assert !f.names(written, wanted)
+    }
+    // An import goes first, and Swift has none of these.
+    assert !read_code(.Kotlin, "a.kt", "import x.Thread", false).names("Thread.sleep", "java.lang.Thread.sleep")
+    assert !read_code(.Swift, "a.swift", "", false).names("Thread.sleep", "java.lang.Thread.sleep")
+}
+
 test "Kotlin declarations become entities" {
     let f = read_all(.Kotlin, "a.kt", """
         package app.ui
@@ -92,6 +106,14 @@ test "Kotlin declarations become entities" {
           enum-entry BUSY
 
         """
+}
+
+test "the parameters of a secondary constructor are its own" {
+    let f = read_code(.Kotlin, "a.kt", "class A(val a:Int) { constructor(b:String,c:Int):this(c) }", false)
+    let (from, to) = f.places(PARAMETER)
+    let found = [f.at_place(place) for place in from..to]
+    let shown = ["${f.entities[i].name} ${f.entities[f.part_of(i, TYPE)].name} ${f.entities[f.entities[i].inside()].name}" for i in found]
+    assert shown == ["a Int A", "b String constructor", "c Int constructor"]
 }
 
 test "a file with a syntax error is still read, and says so" {

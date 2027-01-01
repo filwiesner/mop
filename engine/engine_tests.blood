@@ -131,6 +131,13 @@ test "a `not` doesn't depend on the order of lines" {
     assert refused("Found is function\nnot Found contains call Any\nnot Found contains call Any") == ""
 }
 
+test "a secondary constructor has its own parameters" {
+    let code = "class A(val a:Int) { constructor(b:String,c:Int):this(c) }"
+    assert reported("Init is constructor\nInit has parameter Found", code)? == "b c"
+    assert reported("Type is class\nType has parameter Found", code)? == "a"
+    assert reported("Init is constructor\nInit has parameter Found\nFound typed \"String\"", code)? == "b"
+}
+
 test "rules see the bodies of functions" {
     let code = "fun a() { b(); if (c) { d() } }\nfun e() = f()\nexternal fun g()\nfun h() {}\nfun i() {\nfor (j in k) { l() }\nreturn\n}"
     assert reported("Found is function\nFound has body Body", code)? == "a e h i"
@@ -150,9 +157,56 @@ test "rules see the bodies of functions" {
 }
 
 test "conditions that can never be true are refused" {
-    for (body, is_possible) in [("Found is function\nFound has argument Value", false), ("Found is function\nFound has parameter Param\nParam has argument Any", false), ("Found calls \"a\"\nnot Found has parameter Param", false), ("Found calls \"a\"\nFound is \"suspend\"", false), ("any {\nFound is function\nFound calls \"a\"\n}\nFound has argument Value", true), ("Found has receiver Scope", true), ("Found is function\nFound has operand Side", false), ("Found is call\nFound is forced", false), ("Found is annotation\nFound lines 1", false), ("Found is function\nFound has body Body\nBody is empty", true), ("Found is property\nFound has body Body", false), ("Found is property\nFound has accessor Getter", true), ("Found is function\nFound has accessor Getter", false)] {
+    for (body, is_possible) in [("Found is function\nFound has argument Value", false), ("Found is function\nFound has parameter Param\nParam has argument Any", false), ("Found calls \"a\"\nnot Found has parameter Param", false), ("Found calls \"a\"\nFound is \"suspend\"", false), ("any {\nFound is function\nFound calls \"a\"\n}\nFound has argument Value", true), ("Found has receiver Scope", true), ("Found is constructor\nFound has parameter Param", true), ("Found is function\nFound has operand Side", false), ("Found is call\nFound is forced", false), ("Found is annotation\nFound lines 1", false), ("Found is function\nFound has body Body\nBody is empty", true), ("Found is property\nFound has body Body", false), ("Found is property\nFound has accessor Getter", true), ("Found is function\nFound has accessor Getter", false)] {
         let p = Program.link(parse_definitions("matcher a.b(Found) {\nreason \"r\"\nwhen {\n$body\n}\n}")?)?
         assert (try p.check_sense()).is_ok() == is_possible
+    }
+}
+
+/// The line of each call to Java's `Thread.sleep` in some real Kotlin code.
+priv fn java_sleeps(code: str, is_snippet: bool) -> str fails { Problem, BadDefinition } {
+    let p = Program.link(parse_definitions("rule x {\nfiled 2026-12-31\nreason \"r\"\nwhen { Found calls \"java.lang.Thread.sleep\" }\ninfo at Found \"m\"\nkotlin { bad \"x\" }\n}")?)?
+    let f = read_code(.Kotlin, "a.kt", code.clone(), is_snippet)
+    std.text.join(["${position(f.src, f.entities[x.entity].at()).0}" for x in p.run(0, f)], " ")
+}
+
+test "a value with the name of a type isn't the type that Kotlin imports by itself" {
+    let sleep = "Thread.sleep(1)"
+    for code in [
+        "fun test(Thread: Fake) { $sleep }"
+        "fun test(Thread: Fake) { run { $sleep } }"
+        "fun test() { val Thread = Fake(); $sleep }"
+        "val Thread = Fake()\nfun test() { $sleep }"
+        "class A(val Thread: Fake) { fun test() { $sleep } }"
+        "class A(Thread: Fake) { val a = $sleep\ninit { $sleep } }"
+        "class A { val Thread = Fake()\ninner class B { fun test() { $sleep } } }"
+        "class A { companion object { val Thread = Fake() }\nclass B { fun test() { $sleep } } }"
+        "object A { val Thread = Fake()\nclass B { fun test() { $sleep } } }"
+        "fun test() { all.forEach { Thread -> $sleep } }"
+        "fun test() { for (Thread in all) { $sleep } }"
+        "fun test() { try { a() } catch (Thread: Exception) { $sleep } }"
+        "package a\nimport java.lang.*\nfun test(Thread: Fake) { $sleep }"
+    ] {
+        assert java_sleeps(code, false)? == ""
+        assert java_sleeps(code, true)? == ""
+    }
+    // Here the value isn't there, or it's only a type.
+    for (code, lines) in [
+        ("fun test() { $sleep }", "1")
+        ("fun test() {\n$sleep\nval Thread = Fake() }", "2")
+        ("fun other(Thread: Fake) {}\nfun test() { $sleep }", "2")
+        ("class A(Thread: Fake) {\nfun test() { $sleep }\nval a get() = $sleep }", "2 3")
+        ("class A(val Thread: Fake) {\nclass B { fun test() { $sleep } }\ncompanion object { fun test() { $sleep } } }", "2 3")
+        ("val Row.Thread get() = Fake()\nfun test() { $sleep }", "2")
+        ("fun test() { all.forEach { Thread -> a() }\n$sleep }", "2")
+        ("fun test() { for (Thread in all) { a() }\n$sleep\nfor (a: Thread in all) { $sleep } }", "2 3")
+        ("fun test(thread: Thread) { $sleep }", "1")
+        // What's imported by name is what's meant.
+        ("import java.lang.Thread\nfun test() { $sleep }", "2")
+        ("import x.Thread\nfun test() { $sleep }", "")
+        ("fun test(Thread: Fake) { java.lang.$sleep }", "1")
+    ] {
+        assert java_sleeps(code, false)? == lines
     }
 }
 

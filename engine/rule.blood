@@ -361,6 +361,8 @@ pub struct Definition {
     pub is_copy: bool = false
     /// The name of that other definition.
     pub copy_of: str = ""
+    /// For a copy that gets something from another file: the parameters that can be there.
+    pub far: Vec<u64> = []
     pub variants: Vec<Variant> = []
     pub origin: Origin
     pub report: Option<Report> = .None

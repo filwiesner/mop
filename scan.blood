@@ -141,6 +141,10 @@ priv fn check_source(p: Program, move f: SourceFile, rules: Vec<u64>, anchored: 
     }
     out.is_needed = glance.is_needed
     if out.is_needed || (f.src.len() >= LARGE_FILE && !out.names.doubts.is_empty()) {
+        // What's read again runs every rule, and those can ask for all of it.
+        if out.names.doubts.is_empty() {
+            f.keep_less()
+        }
         out.file = .Some(f)
     }
     out.glance = .Some(glance)

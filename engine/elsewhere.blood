@@ -121,14 +121,15 @@ pub fn Answers.pass_on(mut a: Answers, mut to: Answers) {
     to.targets = std.mem.replace(mut a.targets, Map.new())
 }
 
-/// Whether a call can be to a function with the name that a rule asks for, if it does.
+/// Whether a call can be to a function with the name that a rule asks for, if it does, as far as its own file says.
 pub fn Program.could_be_named(p: Program, a: Atom, f: SourceFile, c: u64, mut answers: Answers) -> bool {
     if a.text.is_empty() {
+        // Looking at what every call is on takes longer than it saves.
         return true
     }
     let called = f.entities[c].name.clone()
     // `block.invoke()` is to `block`.
-    called.ends_with(".invoke") || f.names_behind(called).any({ n => p.text_matches(a, n, mut answers) })
+    (called.ends_with(".invoke") || f.names_behind(called).any({ n => p.text_matches(a, n, mut answers) })) && f.may_resolve(c)
 }
 
 /// The function or variable that a call is to, when the call can be in another file.

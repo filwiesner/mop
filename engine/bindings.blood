@@ -95,6 +95,80 @@ priv fn SourceFile.is_binding(f: SourceFile, at: u64, end: u64) -> bool {
     if f.lang == .Kotlin { to + 1 < f.src.len() && f.src.byte(to) == '-' && f.src.byte(to + 1) == '>' } else { names_in(f.src[end..to]).contains("in") }
 }
 
+/// Whether Kotlin call `c` is on a value that only has the same name as a type: `Thread.sleep()` where `Thread` is a
+/// parameter. An import by that name isn't looked at here, because it says what's meant.
+pub fn SourceFile.is_on_value(f: SourceFile, c: u64) -> bool {
+    let written = f.entities[c].name
+    let dot = written.find(".") ?? return false
+    let name = written[..dot]
+    f.lang == .Kotlin && starts_large(name) && !f.imports.any({ i => i.name == name }) && f.has_value(name, c)
+}
+
+/// Whether `name` is surely a value at call `c`: a parameter or property, or what a lambda, loop or `catch` gives it to.
+priv fn SourceFile.has_value(f: SourceFile, name: str, c: u64) -> bool {
+    for kind in [PARAMETER, PROPERTY] {
+        let (from, to) = f.places(kind)
+        for place in from..to {
+            let i = f.at_place(place)
+            if f.entities[i].name == name && f.is_declared_for(i, c) && f.can_use(i, c) {
+                return true
+            }
+        }
+    }
+    for kind in [LAMBDA, LOOP, CATCH] {
+        let (from, to) = f.places(kind)
+        for place in from..to {
+            let i = f.at_place(place)
+            let one = f.entities[i]
+            if i < c && c < one.next() && (if kind == LAMBDA { f.lambda_takes(i, name) } else if kind == CATCH { one.name == name } else { f.loop_takes(i, name, c) }) {
+                return true
+            }
+        }
+    }
+    false
+}
+
+/// Whether code at `c` is where the name of parameter or property `d` is enough to use it.
+priv fn SourceFile.can_use(f: SourceFile, d: u64, c: u64) -> bool {
+    let one = f.entities[d]
+    // What's in a companion is for its class too.
+    let home = one.parent()
+    if home != NONE && f.has_modifier(home, "companion") {
+        home = f.entities[home].parent()
+    }
+    // `val Row.name` is only there on a `Row`.
+    if (one.kind() == PROPERTY && f.has_part(d, RECEIVER)) || (home != NONE && (c <= home || c >= f.entities[home].next())) {
+        return false
+    }
+    if one.is(LOCAL) || home == NONE || !TYPE_MARKS.has(f.entities[home].kind()) || f.entities[home].kind() == OBJECT || home != one.parent() {
+        return true
+    }
+    let is_member = one.is(PROPERTY)
+    let at = f.entities[c].parent()
+    while at != home && at != NONE {
+        let around = f.entities[at]
+        // Only an `inner` or local class belongs to an object of what's around it. A parameter that isn't a property is only
+        // there while the object is made.
+        let is_apart = TYPE_MARKS.has(around.kind()) && !around.is(LOCAL) && !f.has_modifier(at, "inner")
+        if is_apart || (!is_member && (around.kind() == FUNCTION || around.kind() == CONSTRUCTOR || f.has_part(at, ACCESSOR))) {
+            return false
+        }
+        at = around.parent()
+    }
+    true
+}
+
+/// Whether `for (name in names)` gives something this name in its body, which call `c` is in.
+priv fn SourceFile.loop_takes(f: SourceFile, loop_: u64, name: str, c: u64) -> bool {
+    let values = f.part_of(loop_, SUBJECT)
+    if values == NONE || c < f.entities[values].next() {
+        return false
+    }
+    let head = f.src[f.entities[loop_].at()..f.entities[values].at()].clone()
+    // In `for (a: Name in names)`, it's a type.
+    head.starts_with("for") && names_in(head).contains(name) && !head.replace(" ", "").contains(":$name")
+}
+
 /// Somewhere that Kotlin code checks what type something has, as in `if (name is Row)` or `when (name)`.
 @derive(Copy)
 pub struct Cast {
