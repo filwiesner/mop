@@ -1032,29 +1032,52 @@ test "delegates are weak, as SwiftLint sees it" {
     }
 }
 
-test "rules can't find type aliases or what's in them" {
-    let kotlin = "/** A. */\n@B private typealias Sizes<T> = Map<T, (In) -> Out>?\nclass C { typealias Inner = Sizes<Int>\nval d: Inner = e }\nfun f() { /* g */ h() }"
-    let swift = "/// A.\n@B private typealias Sizes<T> = (T, [In]) -> Out where T: Bound\nstruct C { typealias Inner = Sizes<Int>\nlet d: Inner }\nfunc f() { typealias Local = (Int, Int); /* g */ h() }"
-    for condition in ["Found named /^(Sizes|Inner|Local)$/\nnot Found is type", "Found annotated \"B\"", "Found is \"private\"", "Found has doc Any", "Found is doc", "Found has type-parameter Any", "Found is type-parameter"] {
-        assert reported(condition, kotlin)? == ""
-        assert found_in_swift(condition, swift)? == ""
-    }
-    // Only the type of `d` and what `f` returns.
-    assert reported("Found is type", kotlin)? == "Inner"
-    assert found_in_swift("Found is type", swift)? == "Inner"
-    for name in ["Map", "Int", "In", "Out", "T", "Bound"] {
-        assert reported("Found named \"$name\"", kotlin)? == ""
-        assert found_in_swift("Found named \"$name\"", swift)? == ""
-    }
-    // What's around them is as it was, and types are still looked up.
-    for condition in ["Home is type-declaration\nHome has property Found", "Found is property\nFound typed function-type"] {
-        assert found_in_swift(condition, swift)? == "d"
-    }
+test "type aliases can be asked about" {
+    let kotlin = "/** Sizes by name. */\n@B private typealias Sizes = Map<String, Int>\ntypealias Click = suspend C.(Int) -> Unit\ntypealias Maybe<T> = List<T>?\nval d: Sizes = e\nclass F { typealias Inner = (Sizes) -> Click }"
+    assert reported("Found is typealias", kotlin)? == "Sizes Click Maybe Inner"
+    assert reported("Found is typealias\nFound named /^S/", kotlin)? == "Sizes"
+    assert reported("Found is typealias\nFound is top-level\nnot Found is \"private\"", kotlin)? == "Click Maybe"
+    assert reported("Found annotated \"B\"\nFound has doc Any", kotlin)? == "Sizes"
+    assert reported("Found is typealias\nFound is nullable", kotlin)? == "Maybe"
+    assert reported("Home is class\nHome has typealias Found", kotlin)? == "Inner"
+    assert reported("Found is typealias\nFound typed \"Map\"", kotlin)? == "Sizes"
+    assert reported("Found is typealias\nFound has type Type\nType has type-argument Value\nValue named \"Int\"", kotlin)? == "Sizes"
+    assert reported("Found has type-parameter Param\nParam named \"T\"", kotlin)? == "Maybe"
+    assert reported("Found typed function-type", kotlin)? == "Click Inner"
+    assert reported("Found has type Type\nType is \"suspend\"\nType has receiver Scope\nScope named \"C\"\nType has input Size\nSize named \"Int\"\nType has result Made\nMade named \"Unit\"", kotlin)? == "Click"
+    // The type is the one that's written, not what another alias stands for.
+    assert reported("Found is property\nFound typed \"Sizes\"", kotlin)? == "d"
     assert reported("Found is property\nFound typed \"Map\"", kotlin)? == "d"
-    assert reported("Home is function\nHome encloses call Found", kotlin)? == "h"
-    assert found_in_swift("Home is function\nHome contains comment Any\nHome encloses call Found", swift)? == "h"
-    assert refused_when("when { Found is typealias }").contains("typealias")
-    assert refused_when("when { Home has typealias Found }").contains("typealias")
+    assert reported("Found is typealias\nnot Found typed function-type", kotlin)? == "Sizes Maybe"
+    // An import can have another name too, and so can a variable.
+    assert reported("Found is typealias", "import a.B as C\nval typealias_ = 1\nclass D")? == ""
+
+    let swift = "/// Sizes.\n@B public typealias Sizes = (Int, h: [Int])\nstruct C { private typealias Done<T> = @escaping (Result<T, E>) async throws -> () where T: D }\nprotocol F { associatedtype Item = (Int, Int) }\ntypealias Both = G & H\nextension Sizes { }"
+    assert found_in_swift("Found is typealias", swift)? == "Sizes Done Both"
+    assert found_in_swift("Found typed tuple", swift)? == "Sizes"
+    assert found_in_swift("Found typed function-type\nFound is \"private\"", swift)? == "Done"
+    assert found_in_swift("Found has type Type\nType is \"throws\"\nType annotated \"escaping\"\nType has input Given\nGiven has type-argument Bad\nBad named \"E\"", swift)? == "Done"
+    assert found_in_swift("Found has type-parameter Param\nParam has type Bound\nBound named \"D\"", swift)? == "Done"
+    assert found_in_swift("Home is struct\nHome has typealias Found", swift)? == "Done"
+    assert found_in_swift("Found annotated \"B\"\nFound has doc Any", swift)? == "Sizes"
+    assert found_in_swift("Found is typealias\nFound has type Type\nType written \"G & H\"", swift)? == "Both"
+    assert found_in_swift("Found is typealias\nnot Found typed tuple\nnot Found typed function-type", swift)? == "Both"
+}
+
+test "a type alias isn't a type-declaration" {
+    assert reported("Found is type-declaration", "typealias A = B\nclass C { typealias D = B }\ninterface E")? == "C E"
+    assert reported("Home is class\nHome has type-declaration Found", "class C { typealias D = B; class F }")? == "F"
+    assert found_in_swift("Found is type-declaration", "typealias A = B\nstruct C { typealias D = B }\nextension A { }")? == "C"
+}
+
+test "conditions that no type alias fits are refused" {
+    for wrong in ["is type-declaration", "has parameter Any", "has body Any", "has default Any", "has supertype Any", "has result Any", "resolves-to \"A\"", "calls \"a\"", "is empty"] {
+        let p = Program.link(parse_definitions("matcher a.b(Found) {\nreason \"r\"\nwhen {\nFound is typealias\nFound $wrong\n}\n}")?)?
+        let result: Result<(), Stop> = try p.check_sense()
+        assert result.is_err()
+    }
+    assert refused_when("when { Found is \"typealias\" }").contains("without quotes")
+    assert refused_when("when kotlin { Found is typealias\nFound typed tuple }") == "nothing is `tuple` in Kotlin"
 }
 
 test "aliases keep the written type and follow the chain for comparisons" {
@@ -1093,10 +1116,11 @@ test "resolves-to compares a written type and what it's an alias for" {
     assert reported("Found is property\nFound has type Type\nType resolves-to function-type", code)? == "i"
     assert reported("Found is property\nFound has type Type\nnot Type resolves-to \"String\"", code)? == "e g i"
     assert reported("Found is property\nFound has type Type\nType has type-argument Inner\nInner resolves-to \"String\"", code)? == "e"
+    assert reported("Found has type Type\nType has input Inner\nInner resolves-to \"String\"", code)? == "Done"
     // `named` and `written` are about the code itself.
     assert reported("Found is property\nFound has type Type\nType named \"String\"", code)? == "c"
     assert found_in_swift("Found has supertype Parent\nParent resolves-to \"View\"", "typealias Screen = View\nstruct A: Screen { }\nstruct B: Other { }")? == "A"
-    assert found_in_swift("Found has type Type\nType resolves-to tuple", "typealias Pair = (Int, Int)\nlet a: Pair\nlet b: Int")? == "a"
+    assert found_in_swift("Found has type Type\nType resolves-to tuple", "typealias Pair = (Int, Int)\nlet a: Pair\nlet b: Int")? == "Pair a"
 }
 
 test "returns is about what calling a function, a type or a value gives" {
@@ -1106,7 +1130,8 @@ test "returns is about what calling a function, a type or a value gives" {
     assert reported("Found is property\nFound returns \"Name\"", code)? == "a e"
     assert reported("Found is property\nFound returns function-type", code)? == "h"
     assert reported("Found is parameter\nFound returns \"String\"", code)? == "k"
-    assert reported("Found has type Type\nType returns \"String\"", code)? == "a c k"
+    assert reported("Found is typealias\nFound returns \"String\"", code)? == "Load"
+    assert reported("Found has type Type\nType returns \"String\"", code)? == "Load a c k"
     assert reported("Found is property\nFound has type Type\nnot Type returns \"String\"", code)? == "f h"
     // What isn't called still has the type itself.
     assert reported("Found is property\nFound returns \"Load\"", code)? == "h"
@@ -1136,7 +1161,7 @@ test "matchers of one's own can compare types, whatever their variables are call
 
 test "returns finds what has a type, and the type itself" {
     let code = "typealias Click = () -> Unit\nfun a(b: Click): Click = b\nval c = b\nval d: Click = b\nval e = d\nval f = Foo()\nfun g() = Foo()\nval h: Foo = i"
-    assert reported("Found returns \"Unit\"\nnot Found is type\nnot Found is result", code)? == "b d e"
+    assert reported("Found returns \"Unit\"\nnot Found is type\nnot Found is result", code)? == "Click b d e"
     assert reported("Found returns \"Unit\"\nFound is result", code)? == "Click"
     assert reported("Found returns \"Click\"", code)? == "a"
     assert reported("Found returns \"Foo\"", code)? == "g"
@@ -1147,9 +1172,10 @@ test "is nullable is about the code, and the comparisons about the type" {
     assert reported("Found is nullable\nFound is property", code)? == "b"
     assert reported("Found is nullable\nFound is parameter", code)? == "m"
     assert reported("Found is nullable\nFound is function", code)? == "n"
-    assert reported("Found has type Type\nType is nullable", code)? == "b m"
-    assert reported("Found has type Type\nType resolves-to nullable", code)? == "a b e h l m"
-    assert reported("Found typed nullable", code)? == "a b c d e f h l m"
+    assert reported("Found has type Type\nType is nullable", code)? == "Saved Make b m"
+    assert reported("Found has type Type\nType resolves-to nullable", code)? == "Saved Make a b e h l m"
+    assert reported("Found typed nullable", code)? == "Saved Make a b c d e f h l m"
+    assert reported("Found is typealias\nFound returns nullable", code)? == "Make"
     assert reported("Found is property\nFound typed nullable\nnot Found has type Type", code)? == "c d f"
     assert reported("Found is function\nFound returns nullable\nnot Found has result Result", code)? == "o p"
     assert reported("Found is function\nFound returns nullable", code)? == "k n o p"
@@ -1157,8 +1183,8 @@ test "is nullable is about the code, and the comparisons about the type" {
     assert reported("Found is property\nFound returns nullable", code)? == "e f g"
     assert reported("Found is property\nnot Found typed nullable", code)? == "g i j"
     let swift = "typealias Saved = String?\nlet a: Saved\nlet b: Int?\nlet c: Int!\nlet d: [Saved]\nfunc e() -> Saved { x }\nfunc g() -> Int? { x }\nlet f = e()"
-    assert found_in_swift("Found is nullable\nnot Found is result\nnot Found is type", swift)? == "b g"
-    assert found_in_swift("Found typed nullable", swift)? == "a b f"
+    assert found_in_swift("Found is nullable\nnot Found is result\nnot Found is type", swift)? == "Saved b g"
+    assert found_in_swift("Found typed nullable", swift)? == "Saved a b f"
     assert found_in_swift("Found returns nullable", swift)? == "e g"
     assert found_in_swift("Found has type Type\nType has type-argument Item\nItem resolves-to nullable", swift)? == "d"
 }
@@ -1175,8 +1201,9 @@ test "returns works for everything that can have a function type" {
 
 test "a type parameter without an argument is no type" {
     let code = "typealias Same<T> = T\ntypealias Maybe<T> = T?\nval a = Same()\nval b = Maybe()\nval c: Same<Int> = x\nfun <T> d(e: T) { }"
-    assert reported("Found typed \"T\"", code)? == "e"
-    assert reported("Found typed nullable", code)? == "b"
+    // The declarations spell out T. Calling either alias without a type argument doesn't infer T.
+    assert reported("Found typed \"T\"", code)? == "Same Maybe e"
+    assert reported("Found typed nullable", code)? == "Maybe b"
 }
 
 test "overloads that don't agree have no type" {
@@ -1340,7 +1367,7 @@ test "generic aliases substitute types in the scope of the caller" {
 
 test "tuples are large, as SwiftLint sees it" {
     let rule = "Found is tuple\nat-least 3 Value { Found has type-argument Value }"
-    // Most are examples of `large_tuple` in SwiftLint 0.65.1.
+    // Most are examples of `large_tuple` in SwiftLint 0.65.1. It has none with a `typealias`, but reports those too.
     for marked in [
         "let foo: (Int, Int)", "let foo: (start: Int, end: Int)", "let foo: (Int, (Int, String))", "func foo() -> (Int, Int) {}",
         "let foo: (Int, Int, Int) -> Void", "func foo(bar: (Int, String, Float) async throws -> Void)",
@@ -1349,6 +1376,9 @@ test "tuples are large, as SwiftLint sees it" {
         "let foo: ↓(Int, Int, Int)", "let foo: ↓(start: Int, end: Int, value: String)", "let foo: (Int, ↓(Int, Int, Int))",
         "func foo(bar: ↓(Int, Int, Int))", "func foo() throws -> ↓(Int, ↓(String, String, String), Int) {}",
         "func getDictionaryAndInt() async -> (Dictionary<Int, ↓(String, String, String)>, Int)?",
+        "typealias Foo = (Int, Int)", "typealias Foo = (Int, Int, Int) -> Void", "typealias Foo = Type<Int, String, Float>",
+        "typealias Foo = ↓(Int, Int, Int)", "struct A {\n  private typealias Foo<T> = ↓(a: T, b: Int, c: Int)?\n}",
+        "typealias Foo = [String: ↓(Int, ↓(Int, Int, Int), Int)]", "typealias Foo = (↓(Int, Int, Int)) -> ↓(Int, Int, Int)",
     ] {
         assert marked_in_swift(rule, marked.replace("↓", ""))? == marked
     }

@@ -111,6 +111,8 @@ compose.element-takes-modifier app/ui/Banner.kt::OfflineBanner
 - The part after `::` is the declaration, parameter or call that was reported, with what it's inside:
   `Screen.Column.Text#2` is the second `Text` directly in that `Column`. Without it the entry covers the
   whole file, and a path of `*` covers the project.
+- A type alias has its kind in front, as in ``Types.swift::typealias `Size` ``, because Swift can have an
+  `extension Size` in the same file.
 - Entries use names, so edits elsewhere don't matter. Adding another `Text` before the second one does.
 - `check` points out entries that no longer match anything.
 - `mop baseline` accepts everything that is reported now, for starting in an old codebase.

@@ -109,6 +109,7 @@ rule shop.no-run-blocking {
 | that a property is computed, or what it does when it changes | `Prop has accessor Getter`, `Getter named "get"`. In Kotlin also `not Getter uses "field"`, because with that it stores a value |
 | its type | `Param typed "Modifier"`, `Fun returns "Flow"`. Without quotes: `Param typed function-type`, `Fun returns tuple`, `Param typed nullable` |
 | what calling a parameter or property gives | `Param returns "Unit"` |
+| what a type alias stands for | `Alias is typealias`, `Alias typed function-type`, `Alias has type Type` |
 | a supertype, as written on the class itself | `Type extends "ViewModel"`. Through aliases: `Type has supertype Parent`, `Parent resolves-to "ViewModel"` |
 | an annotation | `Fun annotated "Composable"` |
 | anywhere inside it | `Fun contains call Inner` |
@@ -137,6 +138,7 @@ Ask for these with `has`. `mop` refuses most other combinations, because they ca
 | `reference` | `receiver`, such as `view` in `view.text` |
 | `property` | `type`, `default`, and `accessor`, named `"get"`, `"set"`, `"didSet"` or `"willSet"` |
 | `parameter` | `type`, `default` |
+| `typealias` | `type`, which is what it stands for |
 | `assignment` | `target`, `value`. `a += 1` and `a++` are assignments too, and `a++` has no `value` |
 | `operation`, such as `==`, `&&`, `?:` or `!!` | `operand`, which `is left` or `is right` when there are two |
 | `if` | `condition`, `branch`. The last branch can be `else` |

@@ -63,7 +63,6 @@ pub fn read_swift(path: str, move src: str, snippet: bool) -> Reading {
     p.file.mentions = p.mentions()
     p.file.end_cases()
     p.file.place_comments()
-    p.file.set_aliases_aside()
     std.mem.replace(mut p.file, Reading { path: "", lang: .Swift })
 }
 

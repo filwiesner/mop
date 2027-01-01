@@ -69,14 +69,14 @@ written for this, [which are here](speed/README.md) with all the settings. Each 
 Three of the Swift rules check less than SwiftLint's own. They were written for mop 0.2.1, and stayed the same so that
 results can be compared. They check less in all three linters, so the work is still the same:
 
-- **Tuples:** those in a `typealias` don't count. SwiftLint's own rule finds 28 places instead of 24.
+- **Tuples:** the measurements exclude tuples in a `typealias`. SwiftLint's own rule finds 28 places instead of 24.
+  Since these measurements, mop and `Checks.swift` have both started counting tuples in [type aliases](rules.md#type-aliases).
 - **Delegates that aren't `weak`:** computed properties count too, although they can't be `weak`. Since 0.2.2, rules can
   [leave those out](rules.md#accessors). SwiftLint's own rule finds 69 places instead of 73.
 - **Delegate protocols:** these only count when they don't extend anything. SwiftLint also looks at what they extend,
   which mop could do too, and at `where Self: AnyObject`, which it can't. SwiftLint's own rule finds none here either.
 
-mop still can't see a [`typealias`](https://github.com/filwiesner/mop/issues/23) or
-[that `where`](https://github.com/filwiesner/mop/issues/25).
+mop still can't see [that `where`](https://github.com/filwiesner/mop/issues/25).
 
 ### Making the others fast
 

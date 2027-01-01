@@ -2,8 +2,7 @@ namespace mop
 
 /// The properties whose type is hidden from aliases, in the whole file and in one with only some of its entities.
 priv fn hidden(lang: Lang, code: str) -> str {
-    let read = read_code(lang, "a", code.clone(), false)
-    let f: view SourceFile = read.with_aliases()
+    let f = read_code(lang, "a", code.clone(), false)
     assert f.error_at is .None
     let scopes = TypeScopes.of(f)
     let out: Vec<str> = []
@@ -36,8 +35,7 @@ priv fn hidden(lang: Lang, code: str) -> str {
 
 /// The type parameters that an alias called `Value` has for this many arguments.
 priv fn parameters(code: str, count: u64) -> str {
-    let read = read_code(.Swift, "a.swift", code.clone(), false)
-    let f: view SourceFile = read.with_aliases()
+    let f = read_code(.Swift, "a.swift", code.clone(), false)
     assert f.error_at is .None
     let scopes = TypeScopes.of(f)
     let (from, to) = f.places(TYPE_ALIAS)
@@ -166,8 +164,7 @@ test "a long or circular line of protocols is followed to its end" {
 
 /// What `all_hidden_names` says for a whole file, as each type's path and the names, in order.
 priv fn names_by_type(code: str) -> str {
-    let read = read_code(.Swift, "a.swift", code.clone(), false)
-    let f: view SourceFile = read.with_aliases()
+    let f = read_code(.Swift, "a.swift", code.clone(), false)
     assert f.error_at is .None
     let out = ["${f.type_path(one.around)}:${one.name}" for one in f.all_hidden_names([e for e in 0..f.entities.len()], TypeScopes.of(f))]
     out.sort()
@@ -208,8 +205,7 @@ test "many types with their own names don't take long" {
     for i in 0..3000 {
         code.push("struct Box$i<T$i> { typealias Value = T$i }\nextension Box$i { }\nprotocol P$i { associatedtype Item$i }\nstruct S$i: P$i { }\n")
     }
-    let read = read_code(.Swift, "a.swift", move code, false)
-    let f: view SourceFile = read.with_aliases()
+    let f = read_code(.Swift, "a.swift", move code, false)
     let found = f.all_hidden_names([e for e in 0..f.entities.len()], TypeScopes.of(f))
     // One for each extension, protocol and type that follows it.
     assert found.len() == 9000

@@ -6,7 +6,7 @@ priv const TYPE_FORMS: Marks = marks(" type type-argument result input receiver 
 
 priv const CODE_WITH_RECEIVER: Marks = marks(" call reference ")
 /// What can have a `type`. `typed` is about these, and `returns` also about functions and types themselves.
-priv const TYPED: Marks = marks(" property parameter context catch operation type-parameter ")
+priv const TYPED: Marks = marks(" property parameter context catch operation type-parameter typealias ")
 
 /// Whether a condition compares a type with a name or a word such as `nullable`, and follows aliases for that. Conditions
 /// with `is` are only about the code as it's written.
@@ -27,8 +27,7 @@ pub struct AliasSource {
 }
 
 /// Nothing when the file has no aliases.
-pub fn alias_source(seen: SourceFile) -> Option<AliasSource> {
-    let f: view SourceFile = seen.with_aliases()
+pub fn alias_source(f: SourceFile) -> Option<AliasSource> {
     let (from, to) = f.places(TYPE_ALIAS)
     if from == to {
         return .None
@@ -417,28 +416,27 @@ priv fn Program.type_fits(p: Program, a: Atom, f: SourceFile, found: Inferred, g
     // Without a project, only the file's own aliases are known.
     let can_be_alias = !answers.is_early && (p.numbers.is_empty() || p.alias_questions & a.question_bit() != 0)
     let me = if can_be_alias { p.numbers.lookup(f.path) ?? NONE } else { NONE }
-    let whole: view SourceFile = f.with_aliases()
-    let t = whole.type_at(me, f.number_with_aliases(found.origin), NONE)
+    let t = f.type_at(me, found.origin, NONE)
     // A function type is called `<function-type>` there, and a constructor call can have `.init` at the end.
     t.name = if found.name.starts_with("<") { "" } else { found.name.clone() }
     if found.nullability != .AsWritten {
         t.nullability = found.nullability
     }
     let wants_result = gives_result
-    if wants_result && whole.called(t) is .Some(result) {
+    if wants_result && f.called(t) is .Some(result) {
         t = result
         wants_result = false
     }
     // Nearly no name is an alias's.
-    if !can_be_alias || !(if me == NONE { !f.type_aliases.is_empty() } else { p.aliases.could_be(whole, t.name) }) {
-        let is_true = !wants_result && p.describes(a, whole, t, mut answers)
+    if !can_be_alias || !(if me == NONE { !f.type_aliases.is_empty() } else { p.aliases.could_be(f, t.name) }) {
+        let is_true = !wants_result && p.describes(a, f, t, mut answers)
         if answers.is_early && !is_true && !answers.gave_up && !t.name.is_empty() {
             answers.ask_alias(a, f, t.name)
         }
         return is_true
     }
     if answers.own_types.is_empty() {
-        let own = OwnTypes { scopes: TypeScopes.of(whole) }
+        let own = OwnTypes { scopes: TypeScopes.of(f) }
         if me == NONE {
             own.index.add(NONE, f.package, type_names(f))
         }
@@ -448,7 +446,7 @@ priv fn Program.type_fits(p: Program, a: Atom, f: SourceFile, found: Inferred, g
     let own = std.mem.take(mut answers.own_types)
     let memo = std.mem.replace(mut answers.types, TypeMemo {})
     let index: view AliasIndex = if me == NONE { own[0].index } else { p.aliases }
-    let outcome = p.fits(a, Types { index, file: whole, me, scopes: own[0].scopes }, t, wants_result, mut answers, mut memo)
+    let outcome = p.fits(a, Types { index, file: f, me, scopes: own[0].scopes }, t, wants_result, mut answers, mut memo)
     answers.types = memo
     answers.own_types = own
     outcome == .Yes

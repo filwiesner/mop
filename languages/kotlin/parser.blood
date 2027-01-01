@@ -65,7 +65,6 @@ pub fn read_kotlin(path: str, move src: str, snippet: bool) -> Reading {
         p.file.error_at = p.gave_up_at
     }
     p.file.place_comments()
-    p.file.set_aliases_aside()
     std.mem.replace(mut p.file, Reading { path: "", lang: .Kotlin })
 }
 
