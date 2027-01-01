@@ -44,3 +44,24 @@ test "a scan runs an optional rule only when it's asked to" {
         assert why == "there's no rule called `nope` to turn on"
     }
 }
+
+test "a scan follows calls through files that don't need others themselves" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.with_prefix("mop")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = portable(dir.path())
+        std.sys.Fs.make_dir_all(std.path.join(root, ".mop/rules"))?
+        // `deep` and `log` are only called in b.swift, and c.swift has no calls at all.
+        for (path, text) in [(".mop/config", "rules .mop/rules\n"), ("a.swift", "func first() { middle() }\nfunc plain() { quiet() }\n"), ("b.swift", "func middle() { deep() }\nfunc deep() { log() }\nfunc log() { print() }\nfunc quiet() {}\n"), ("c.swift", "struct C { let deep: Int }\n")] {
+            std.sys.write_text(std.path.join(root, path), text)?
+        }
+        let place = locate(root, ".")?
+        let lines = "Fun contains call Call\nCall calls Next\nNext has body Body\nBody contains call Log\nLog named \"log\"\nLog calls Last\nLast contains call Print"
+        for (body, more) in [("demo.logs(Helper)", "matcher demo.logs(Fun) {\nreason \"r\"\nwhen {\n$lines\n}\n}"), (lines.replace("Fun", "Helper"), "")] {
+            for (conditions, found) in [(body.clone(), "a.swift:1"), ("not {\n$body\n}", "a.swift:2 b.swift:1 b.swift:2")] {
+                let p = Program.link(parse_definitions("$more\nrule x {\nfiled 2026-12-31\nreason \"r\"\nwhen {\nFound calls Helper\n$conditions\n}\ninfo at Found \"m\"\nswift { bad \"x\" }\n}")?)?
+                assert std.text.join(["${h.path}:${h.line}" for h in scan(p, place, [], false)?.hits], " ") == found
+            }
+        }
+    }
+}

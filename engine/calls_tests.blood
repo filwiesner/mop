@@ -247,6 +247,58 @@ test "a tap that moves the focus is told apart from others with the same names" 
     assert std.text.join(lines, " ") == "5 6 12"
 }
 
+test "a file is kept when what a matcher needs is in the file of the function" {
+    let matchers = """
+        matcher demo.logs(Fun) {
+        reason "r"
+        when {
+        Fun contains call Call
+        Call calls Next
+        Fun named "middle"
+        }
+        }
+        matcher demo.goes(From, To) {
+        reason "r"
+        when {
+        From calls To
+        From named "middle"
+        demo.logs(To)
+        }
+        }
+        """
+    for (conditions, kept) in [
+        // `middle` is only in the other file.
+        ("Found calls Helper\ndemo.logs(Helper)", "a b")
+        ("demo.logs(Helper)\nFound calls Helper", "a b")
+        ("demo.goes(Found, Helper)", "a")
+        // What's about the file itself still leaves it out, also next to what isn't, and inside the matcher.
+        ("Found calls Helper\nFound named \"middle\"\ndemo.logs(Helper)", "a")
+        ("Found named \"other\"\ndemo.goes(Found, Helper)", "")
+        ("Found is function\ndemo.logs(Found)", "")
+        // There's nothing to follow without a call.
+        ("Found calls Helper", "a b")
+        ("Fun is function\nFun contains call Found\nFound calls Helper\ndemo.logs(Helper)", "a b")
+    ] {
+        let p = Program.link(parse_definitions("$matchers\nrule x {\nfiled 2026-12-31\nreason \"r\"\nwhen {\n$conditions\n}\ninfo at Found \"m\"\nswift { bad \"x\" }\n}")?)?
+        let out: Vec<str> = []
+        for (name, code) in [("a", "func first() { middle() }"), ("b", "func first() { last() }"), ("c", "func middle() {}\nstruct A { let deep: Int }")] {
+            let is_needed = p.glance(read_code(.Swift, "$name.swift", code.clone(), false), [p.find("x") ?? NONE], mut Answers.new()).is_needed
+            if is_needed {
+                out.push(name.clone())
+            }
+        }
+        assert std.text.join(out, " ") == kept
+    }
+}
+
+test "a file isn't kept for calls on what it doesn't know" {
+    let p = Program.link(parse_definitions("rule x {\nfiled 2026-12-31\nreason \"r\"\nwhen {\nFound calls Helper\nHelper named \"edit\"\n}\ninfo at Found \"m\"\nswift { bad \"x\" }\n}")?)?
+    for (call, is_kept) in [("edit()", true), ("self.edit()", true), ("mine.edit()", true), ("self.mine.edit()", true), ("Model.edit()", true), ("Model().edit()", true), ("mine!.edit()", true), ("other.edit()", false), ("mine.other.edit()", false), ("self.other.edit()", false), ("a[0].edit()", false), ("a[0].last.edit()", false)] {
+        let f = read_code(.Swift, "a.swift", "struct A {\nlet mine: Model\nfunc go() { $call }\n}", false)
+        assert p.glance(f, [0], mut Answers.new()).is_needed == is_kept
+    }
+}
+
 test "regexes count for calls to other files too" {
     let files: Vec<SourceFile> = [
         read_code(.Swift, "a.swift", "func go() { edit() }", false)
