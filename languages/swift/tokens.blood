@@ -343,12 +343,11 @@ priv fn SwiftLexer.next_token(mut l: SwiftLexer) {
 
 /// Tells `0x1.Cp+2` from `0xA.count`, `n` bytes ahead.
 priv fn SwiftLexer.is_hex_fraction(l: SwiftLexer, n: u64) -> bool {
-    let n = n
-    let start = n
-    while std.text.is_ascii_digit(l.peek(n)) || (l.peek(n) >= 'a' && l.peek(n) <= 'f') || (l.peek(n) >= 'A' && l.peek(n) <= 'F') || l.peek(n) == '_' {
-        n += 1
+    let end = n
+    while std.text.is_ascii_digit(l.peek(end)) || (l.peek(end) >= 'a' && l.peek(end) <= 'f') || (l.peek(end) >= 'A' && l.peek(end) <= 'F') || l.peek(end) == '_' {
+        end += 1
     }
-    n > start && l.peek(n) is 'p' | 'P' && (l.peek(n + 1) is '+' | '-' || std.text.is_ascii_digit(l.peek(n + 1)))
+    end > n && l.peek(end) is 'p' | 'P' && (l.peek(end + 1) is '+' | '-' || std.text.is_ascii_digit(l.peek(end + 1)))
 }
 
 priv fn SwiftLexer.number(mut l: SwiftLexer) {

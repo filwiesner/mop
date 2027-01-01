@@ -40,7 +40,7 @@ mop's reading is the right one, fix the script.
 ## Building
 
 ```sh
-blood build mop.main -o ./mop     # needs Blood 0.0.29 and Clang 16+
+blood build mop.main -o ./mop     # needs Blood 0.0.30 and Clang 16+ (for ARM64 except Windows, Clang 18+ or Apple Clang 17+)
 blood test
 ```
 

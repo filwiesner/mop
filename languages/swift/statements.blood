@@ -79,9 +79,9 @@ fn SwiftParser.all_statements(mut p: SwiftParser, parent: u64) {
 /// Adds a word to everything that stands for the statement from byte `from` to `to`: `try await save()` is all of
 /// these.
 fn SwiftParser.say_all(mut p: SwiftParser, first: u64, from: u64, to: u64, value: u64, word: str) {
-    let (first, from) = (first, from)
+    let (next, start) = (first, from)
     loop {
-        let e = p.file.statement(first, from, to, value)
+        let e = p.file.statement(next, start, to, value)
         if e == NONE {
             return
         }
@@ -96,8 +96,8 @@ fn SwiftParser.say_all(mut p: SwiftParser, first: u64, from: u64, to: u64, value
         if p.tokens[inner].kind is .Question | .Bang {
             inner += 1
         }
-        first = e + 1
-        from = p.tokens[inner].start
+        next = e + 1
+        start = p.tokens[inner].start
     }
 }
 
@@ -313,7 +313,7 @@ fn SwiftParser.all_branches(mut p: SwiftParser, kind: str, parent: u64, owner: u
     p.conditions(parent, me, is_guard)
     let index: u64 = 0
     if !is_guard {
-        p.arm(parent, group, 0, me, false, false)
+        p.arm(parent, group, 0, me, .Then)
         index = 1
     }
     if p.kind() == .Else {
@@ -323,7 +323,7 @@ fn SwiftParser.all_branches(mut p: SwiftParser, kind: str, parent: u64, owner: u
             p.branches("if", parent, me)
             p.file.arms.push(Arm { group, index, from, to: p.file.entities.len(), leaves: false })
         } else {
-            p.arm(parent, group, index, me, true, is_guard)
+            p.arm(parent, group, index, me, if is_guard { .GuardElse } else { .Else })
         }
     } else if is_guard {
         p.trouble()
@@ -333,14 +333,23 @@ fn SwiftParser.all_branches(mut p: SwiftParser, kind: str, parent: u64, owner: u
     }
 }
 
-/// Reads one branch of the statement at byte `group`. What comes after a `guard` only runs when its `else` doesn't.
-fn SwiftParser.arm(mut p: SwiftParser, parent: u64, group: u64, index: u64, owner: u64, is_else: bool, is_guard: bool) {
+/// Which branch of an `if` or `guard` is read.
+@derive(Copy, Eq)
+priv enum SwiftBranch {
+    Then
+    Else
+    /// What comes after a `guard` only runs when this doesn't.
+    GuardElse
+}
+
+/// Reads one branch of the statement at byte `group`.
+fn SwiftParser.arm(mut p: SwiftParser, parent: u64, group: u64, index: u64, owner: u64, branch: SwiftBranch) {
     let from = p.file.entities.len()
     let me = p.code_of("branch", parent, owner)
-    if is_else {
+    if branch != .Then {
         p.file.entities[me].words.push("else")
     }
-    p.file.arms.push(Arm { group, index, from, to: p.file.entities.len(), leaves: is_guard || p.leaves })
+    p.file.arms.push(Arm { group, index, from, to: p.file.entities.len(), leaves: branch == .GuardElse || p.leaves })
 }
 
 fn SwiftParser.switch_of(mut p: SwiftParser, parent: u64) {

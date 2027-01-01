@@ -82,7 +82,7 @@ pub fn project_config(root: str) -> Config needs { std.sys.Fs } fails { Stop, st
 }
 
 priv fn is_folder(path: str) -> bool needs { std.sys.Fs } {
-    try { std.sys.Fs.stat(path)?.kind == .Dir } catch { _ => false }
+    try { std.sys.Fs.stat(path)?.kind == .Dir } catch { std.sys.IoError { .. } => false }
 }
 
 /// The source files that a place covers, each of them once.

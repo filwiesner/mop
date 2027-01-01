@@ -310,7 +310,7 @@ priv fn test_rules(a: Args) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio
             let p = a.rules(place)?
             config.check_authors(place.root, p.authored())?
             let own = p.authored().filter({ d => !config.sources.contains(d.place) })
-            check_example_order(own.clone())?
+            check_example_order(own)?
             say_clashes(p.clone(), own)?
             say("${p.authored().len()} definitions work\n")?
             return 0

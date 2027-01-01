@@ -122,3 +122,11 @@ test "attributes are named without their arguments" {
         assert f.names_in(0, "annotation") == [name.clone()]
     }
 }
+
+test "what's after a guard never runs with its else" {
+    let code = "func a() { if b { return } else { c() }; guard d else { fatalError() }; if e { f() } else if g { h() } else { return } }"
+    let f = (move swift(code)).finish()
+    assert f.error_at is .None
+    // A `guard` only has its `else`. The last one holds the two before it.
+    assert ["${a.index} ${a.leaves}" for a in f.arms] == ["0 true", "1 false", "0 true", "0 false", "0 false", "1 true", "1 false"]
+}
