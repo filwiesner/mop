@@ -81,8 +81,6 @@ priv fn read_sources(p: Program, root: str, paths: Vec<str>, is_asked: bool, run
 /// then the file declares its name. So most files don't have to be parsed.
 priv fn learn_types(mut p: Program, place: Place, asked: Set<str>, mut first: Vec<Read>) -> Option<Learning> needs { std.sys.Fs, std.tasks.Tasks } {
     let glances: Vec<Glance> = []
-    // Which of `first` each of those is about.
-    let places: Vec<u64> = []
     let langs: Vec<Lang> = []
     for i in 0..first.len() {
         if std.mem.replace(mut first[i].glance, .None) is .Some(g) {
@@ -90,7 +88,6 @@ priv fn learn_types(mut p: Program, place: Place, asked: Set<str>, mut first: Ve
                 langs.push(g.lang)
             }
             glances.push(g)
-            places.push(i)
         }
     }
     if langs.is_empty() {
@@ -110,58 +107,29 @@ priv fn learn_types(mut p: Program, place: Place, asked: Set<str>, mut first: Ve
         }
     }
     let count = glances.len()
-    let renamed: Vec<str> = []
+    // An ordinary type can hide an alias anywhere along a chain. Search for all alias and import
+    // names once; following the chain here would duplicate the resolver and require another read.
+    let names: Set<str> = Set.new()
     for g in glances {
-        renamed.append_move(g.renamed.clone())
+        for n in g.renamed {
+            let _ = names.insert(n.clone())
+        }
+        for t in g.type_names {
+            if t.alias {
+                let _ = names.insert(last_segment(t.path))
+            }
+        }
     }
     // Without the types that could hide an alias, this can only have too many of them.
     let learning = p.start_learning(move glances)
-    let open = [places[n] for n in 0..places.len() if p.is_unsettled(n)]
-    if open.is_empty() {
+    if p.unsettled.is_empty() {
         return .Some(learning)
     }
     if !p.left_to_hold().is_empty() {
         // With that alias, a rule could find something that depends on all the others.
         return .None
     }
-    // Every alias that the lookup can come across has its name in the file, or in one with such an alias.
-    let met: Set<str> = Set.new()
-    for i in open {
-        let full = std.path.join(place.root, first[i].path)
-        let text = read_file(full) catch {
-            Stop { .. } => return .None
-            std.Malformed { .. } => return .None
-            std.sys.IoError { .. } => return .None
-        }
-        if snapshot_of(text) != first[i].snapshot {
-            return .None
-        }
-        for w in words_in(text) {
-            if p.aliases.aliases.contains(w) {
-                let _ = met.insert(w.to_owned())
-            }
-        }
-    }
-    let before = NONE
-    while before != met.len() {
-        before = met.len()
-        for n in p.aliases.sources.keys_view() {
-            let .Some(s) = p.aliases.sources.get_view(n) else { continue }
-            // The text was only searched for words, so a name that isn't one counts as met.
-            if s.file.type_aliases.any({ n => met.contains(n) || !is_word(n) }) {
-                for e in s.file.entities {
-                    meet(e.name, p.aliases.aliases, mut met)
-                }
-                for i in s.file.imports {
-                    meet(i.path, p.aliases.aliases, mut met)
-                }
-            }
-        }
-    }
-    for n in renamed {
-        let _ = met.insert(n.clone())
-    }
-    for group in move std.tasks.for_n_bounded(groups_of(rest.len()), FILES_AT_ONCE, { g => [types_if_named(place.root, rest[i], met) for i in files_in(g, rest.len())] }) {
+    for group in move std.tasks.for_n_bounded(groups_of(rest.len()), FILES_AT_ONCE, { g => [types_if_named(place.root, rest[i], names) for i in files_in(g, rest.len())] }) {
         for one in move group {
             match move one {
                 .Ok(types) => {
@@ -176,15 +144,6 @@ priv fn learn_types(mut p: Program, place: Place, asked: Set<str>, mut first: Ve
         }
     }
     .Some(learning)
-}
-
-/// Adds the parts of `a.b.C` that are names of aliases.
-priv fn meet(name: str, names: Set<str>, mut met: Set<str>) {
-    for n in names_of(name) {
-        if names.contains(n) {
-            let _ = met.insert(n.clone())
-        }
-    }
 }
 
 /// A file without the word `typealias`.
@@ -217,8 +176,11 @@ priv fn search(root: str, full: str) -> Searched needs { std.sys.Fs } {
 
 /// The types in a file, if it could declare one of these names. An error when it isn't what it was.
 priv fn types_if_named(root: str, f: Unparsed, names: Set<str>) -> Result<Option<Glance>, str> needs { std.sys.Fs } {
-    let text = if f.text is .Some(kept) { kept.clone() } else { bytes_of(f.full) ?? return .Err(f.full.clone()) }
-    if f.text.is_none() && snapshot_of(text) != f.snapshot {
+    if f.text is .Some(kept) {
+        return .Ok(if could_declare(kept, names) { types_in(root, f.full, kept) } else { .None })
+    }
+    let text = bytes_of(f.full) ?? return .Err(f.full.clone())
+    if snapshot_of(text) != f.snapshot {
         return .Err(f.full.clone())
     }
     .Ok(if could_declare(text, names) { types_in(root, f.full, text) } else { .None })
@@ -244,23 +206,6 @@ priv fn next_word(text: [u8], from: u64) -> (u64, u64) {
         end += 1
     }
     (start, end)
-}
-
-priv fn words_in(text: str) -> Vec<view str> {
-    let out: Vec<view str> = []
-    let (from, to) = next_word(text, 0)
-    while from < to {
-        out.push(text[from..to])
-        let (start, end) = next_word(text, to)
-        from = start
-        to = end
-    }
-    out
-}
-
-priv fn is_word(name: str) -> bool {
-    let (from, to) = next_word(name, 0)
-    from == 0 && to == name.len() && to > 0
 }
 
 /// Whether some code could declare a type with one of these names. In both languages, the name comes right after one of these

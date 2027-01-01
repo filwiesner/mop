@@ -133,7 +133,6 @@ test "a file could declare a type only where its name comes after a word for typ
     let _ = names.insert("Companion")
     assert could_declare("class A { companion object { } }", names)
     assert !could_declare("val a = A.Companion", names)
-    assert [w.to_owned() for w in words_in("a.Bc<über>\n")] == ["a", "Bc", "über"]
 }
 
 test "a file that isn't what it was can't be used again" {
