@@ -42,6 +42,29 @@ pub fn Program.resolve(p: Program, f: SourceFile, me: u64, c: u64, mut answers: 
     (if is_alone { s.from_inside(called) } else { s.on_receiver(receiver) }) ?? .Unknown
 }
 
+/// Whether call `c` can be to a function or variable, as far as its own file says. `resolve` finds nothing for the others,
+/// whatever else is in the project: what `model.edit()` is on has to be declared here, or be a type.
+pub fn SourceFile.may_resolve(f: SourceFile, c: u64) -> bool {
+    let receiver = f.part_of(c, RECEIVER)
+    if (receiver == NONE && !f.entities[c].name.contains(".")) || f.variable_invoked(c) != NONE {
+        return true
+    }
+    let values = if receiver == NONE { [] } else { f.values_of(receiver) }
+    if values.len() != 1 {
+        return false
+    }
+    let value = f.entities[values[0]]
+    if value.kind() != REFERENCE || value.name is "self" | "this" | "Self" {
+        return true
+    }
+    let is_member = value.name.starts_with("self.") || value.name.starts_with("this.")
+    let name = if is_member { value.name[5..].clone() } else { value.name.clone() }
+    if names_of(name).all({ n => starts_large(n) }) {
+        return true
+    }
+    !name.contains(".") && (if is_member { f.member_at(name, c) } else { f.declaration_of(values[0]) }) != NONE
+}
+
 /// The functions that imports in this file call `name`, when that's not what they're declared as.
 priv fn Program.renamed(p: Program, f: SourceFile, name: str) -> Vec<Signature> {
     let out: Vec<Signature> = []

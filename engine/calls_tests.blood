@@ -291,6 +291,14 @@ test "a file is kept when what a matcher needs is in the file of the function" {
     }
 }
 
+test "a file isn't kept for calls on what it doesn't know" {
+    let p = Program.link(parse_definitions("rule x {\nfiled 2026-12-31\nreason \"r\"\nwhen {\nFound calls Helper\nHelper named \"edit\"\n}\ninfo at Found \"m\"\nswift { bad \"x\" }\n}")?)?
+    for (call, is_kept) in [("edit()", true), ("self.edit()", true), ("mine.edit()", true), ("self.mine.edit()", true), ("Model.edit()", true), ("Model().edit()", true), ("mine!.edit()", true), ("other.edit()", false), ("mine.other.edit()", false), ("self.other.edit()", false), ("a[0].edit()", false), ("a[0].last.edit()", false)] {
+        let f = read_code(.Swift, "a.swift", "struct A {\nlet mine: Model\nfunc go() { $call }\n}", false)
+        assert p.glance(f, [0], mut Answers.new()).is_needed == is_kept
+    }
+}
+
 test "regexes count for calls to other files too" {
     let files: Vec<SourceFile> = [
         read_code(.Swift, "a.swift", "func go() { edit() }", false)
