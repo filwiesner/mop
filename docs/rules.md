@@ -190,6 +190,35 @@ not {
 - `Setter uses "newValue"` misses setters that name the value themselves, as in Swift's `set(size) { }`. Rules can't see
   that name, and nothing of Swift's `subscript`.
 
+## Order
+
+Three verbs compare where two things are in a file:
+
+| Condition | When it's true |
+|---|---|
+| `First before Second` | `First` starts earlier, and both are directly in the same declaration or call |
+| `First runs-before Second` | `First` starts earlier, and no branch or early `return` keeps both from running |
+| `First instead-of Second` | `First` starts earlier, but when it runs, `Second` doesn't: they're in different branches, or `First` is in one that leaves before `Second` |
+
+This finds code that saves before it checks:
+
+```
+Fun is function
+Fun contains call Save
+Save calls "save"
+Fun contains call Check
+Check calls "validate"
+Save runs-before Check
+```
+
+- Say that one function contains both, as here. `runs-before` is also true for code in two different functions.
+- For code, `runs-before` is usually the right one. `before` suits things side by side, such as parameters. It misses
+  `val user = load()` followed by `save(user)`, because `load()` is in the variable and not directly in the function.
+- All three go by where something starts in the text. In `log(load())`, `log` comes first, and in `user = await load()`
+  the assignment does.
+- `runs-before` doesn't promise that either one runs. It says nothing about when a lambda runs, doesn't know that the
+  end of a loop comes before its next round, and counts a `try` and its `catch` as code that can both run.
+
 ## Lines
 
 These verbs compare a number:
@@ -260,6 +289,22 @@ List evaluates-to Filter
 Filter named "filter"
 ```
 
+### Receivers and defaults
+
+**`contains` and `uses` find nothing in a `receiver` or a `default`**, and nothing says so. Go to the code itself
+instead:
+
+| To look into | Write |
+|---|---|
+| the receiver of a call or reference | `Save has receiver On`, `On evaluates-to Make`, and then `Make contains call Inner` |
+| a property's value | `Prop evaluates-to Make` for all of it, or `Prop contains call Inner` and `Prop uses Other` for something in it |
+| a parameter's default | `Param contains call Inner` or `Param uses Other`. `evaluates-to` doesn't work for parameters |
+
+A call also doesn't contain what it's chained onto: in `make { load() }.save()`, `save` doesn't contain `load`, but
+`make` does. The function around them contains all three.
+
+### What uses a name
+
 `uses` asks whether some code uses a parameter, variable or property, in any way. This finds parameters that nothing uses:
 
 ```
@@ -268,10 +313,32 @@ not Fun uses Param
 ```
 
 - In `Text(title = "a")`, `title` is a label, so it doesn't use a parameter called `title`.
+- **It compares names, not what they stand for.** It knows when a local variable or a Kotlin lambda's parameter hides a
+  property, but for a property called `zone` it also finds `order.zone`, a function's own parameter `zone`, and a `zone`
+  in another class of the file. So `uses` can be true too often, and `not … uses` can miss something.
 - `file uses State` asks about the whole file, which is where something private can be used.
 - `uses` also takes a name: `Content uses /^(maxWidth|maxHeight)$/`.
+- `Value uses Prop` is also true for `zone.size`. `Value written Prop` is only true when the value is exactly `zone`.
 - Types aren't references. For those there are `typed`, `extends` and similar words.
 - Kotlin's `::save` is a reference that is `callable`.
+
+When it has to be the class's own property, say where the code is and how the name is written, and leave out functions
+with a parameter of that name:
+
+```
+Type is class
+Type has property Prop
+Type contains function Fun
+Fun contains reference Name
+Name uses Prop
+Name written /^((this|self)\.)?\w+$/
+not {
+  Fun has parameter Param
+  Param named Prop
+}
+```
+
+This can still be wrong when a loop's variable has the same name.
 
 ## Modifiers
 
@@ -385,6 +452,10 @@ not {
 - Swift macros are `macro`, named without the `#`: `Code is macro` and `Code named "Preview"` find `#Preview { }`.
 - Names with dots are looked up through the file's imports, so `typed "androidx.compose.ui.Modifier"` doesn't find another
   library's `Modifier`.
+- `mop` 0.2.3 overlooks Kotlin's implicit `java.lang` import. `calls "java.lang.Thread.sleep"` misses `Thread.sleep(1)`.
+  Write `calls /^(java\.lang\.)?Thread\.sleep$/` to find both.
+- The `subject` of a documentation tag is compared as it's written. `IOException` and `java.io.IOException` aren't the
+  same there, so a rule that compares it with a type's name can miss some.
 - A rule that takes too long in a file is left out there, and `mop check` lists the file as "not fully checked". That
   happens when conditions that aren't about each other multiply, or with a slow regex.
 
@@ -454,9 +525,28 @@ It also doesn't know which files belong to one module or target.
   `Waiting calls "kotlin.coroutines.suspendCoroutine"`, only matches that one, through the file's imports.
 - **With a parameter or property:** `First calls Slot` finds calls such as `content()` in the same file.
 - **With a matcher:** `Inner calls compose.drawing` is true when `Inner` calls something that `compose.drawing` finds.
-  A matcher can use itself this way, to follow calls however many functions down. For `value.edit()`, any member or
-  extension called `edit` that isn't private counts. To ask exactly, write `Inner calls Helper` and
-  `compose.drawing(Helper)`.
+  For `value.edit()`, any member or extension called `edit` that isn't private counts. To ask exactly, write
+  `Inner calls Helper` and `compose.drawing(Helper)`.
+
+A matcher can use itself after `calls`, to follow calls however many functions down:
+
+```
+matcher team.saves(Fun) {
+  reason "Saves, itself or through other functions."
+
+  when kotlin {
+    Fun is function
+    Fun contains call Call
+    any {
+      Call calls "save"
+      Call calls team.saves
+    }
+  }
+}
+```
+
+That goes by name. `Call calls Helper` with `team.saves(Helper)` is refused in there, because a matcher can't use itself
+directly. A rule can still be exact about the first step, with `Call calls Helper` and `team.saves(Helper)`.
 
 `Call named Helper` is something else. It only compares two names, so `model.edit()` fits every `edit()` in the
 file. Use it when the name is what matters, as when looking for overloads.
@@ -482,6 +572,44 @@ not {
 On separate lines they'd mean something else: `Test contains call Any` and then `not Any calls /^assert/` finds
 tests with *some* call that isn't an assert, which is nearly all of them. A name that's first used inside `not` can't
 be used outside it.
+
+### Names in `any`
+
+What `any` finds can be used after it, in conditions and in matchers. Two things are easy to get wrong:
+
+- **Each alternative has to find it.** Here `Exit` has no value when the first alternative is true, so the last line
+  looks for any `return` in the file, also in other functions:
+
+  ```
+  # Wrong
+  any {
+    Fun named "close"
+    Fun contains return Exit
+  }
+  Exit is return
+  ```
+
+- **A message needs more.** `warning at Exit` is refused when only `any` names `Exit`. A later condition or matcher
+  about it is enough.
+
+When each alternative finds it, put the `any` in a matcher, with a name that says what they have in common:
+
+```
+private matcher exit(Fun, Exit) {
+  reason "Where a function stops early."
+
+  when kotlin {
+    any {
+      Fun contains return Exit
+      Fun contains throw Exit
+    }
+  }
+}
+```
+
+After `exit(Fun, Exit)`, a rule can report `Exit`.
+
+### Counting
 
 `at-least` counts, and what it counts can't be used outside it either:
 
@@ -606,9 +734,54 @@ warning at Time "`{Call}({Time written})` doesn't say which unit it is"
 - `needs kotlin "2.4"` keeps a rule out of projects that use an older version. It knows `kotlin`, `swift`
   and `ios`, which is the oldest iOS the app supports.
 
+## What rules can't see
+
+A rule that runs into one of these finds too little or too much, and nothing says so:
+
+- **Names that aren't declared like a variable**: those of a `for` loop, a lambda's parameters, Kotlin's
+  `val (a, b) = pair` and Swift's `case .loaded(let user)`. Code that uses them has a `reference`, but there's no
+  `property` or `parameter` to go with it.
+- **When code runs.** A lambda may run now, later, often or never, and [`runs-before`](#order) doesn't know about rounds
+  of a loop.
+- **Most types**, unless they're [clear from the file](#types).
+- **Declarations in other files.** `Param has type Type` and `Type named Model` find a class only in the same file. Just
+  the conditions [about the whole project](#one-file-or-the-whole-project) go further, and of those only
+  `Call calls Helper` gives a name to what's there.
+- **Calls that [aren't clear](#from-a-call-to-its-function)**, and the code of libraries.
+
+Say so when a rule covers only a part of its guideline, in its pull request and in a comment (`#`) above the rule.
+Otherwise people trust it with the rest.
+
+## Keeping rules readable
+
+Someone has to approve a rule, and change it later. There's no limit on its length, but each line should say something
+about the guideline:
+
+- **Describe the idea, not each way to write it.** A rule with a copy of the same conditions for each depth of nesting,
+  each number of arguments or each letter of the alphabet is hard to check, and still misses the next case.
+- **Use what's there first:** `contains` for any depth, `at-least` for a number, a matcher that
+  [uses itself](#other-ways-to-use-calls) for a chain of calls, `named` without quotes to compare names, and `(?i)` at
+  the start of a regex to ignore case.
+- **Give parts a name** with a [matcher](#your-own-words) when the same conditions come twice, or blocks go three deep.
+- **Split a rule** when its parts need different messages or reasons.
+- **Leave out the rare case** when it takes a trick. A short rule that misses something, and says so, is better than a
+  long one that nobody can check.
+
 ## Trying a change
 
 [`mop find`](finding.md) shows what some conditions find in a project, before there's a rule.
+
+Examples only prove that a rule finds what its author thought of. Before sharing it, try it on two more things:
+
+- **Real code**, with `mop check`. Read what it finds, and look for code that it should have found with a wider
+  `mop find`.
+- **A scratch project** outside the real one, with code that breaks the guideline in other ways, and code that looks
+  similar but is fine. Spread it over several files when the rule follows calls. Its `.mop/config` can name the folder
+  with the rules by its full path. Put the lines for shared rules above that, as in the project's own config.
+
+In a new project, `mop` 0.2.3 stops with "there are no .mop files" until the folder from `.mop/config` has one. `mop find`
+works without the project's matchers. `0 definitions work` means that the files are there, but have no rule or matcher
+yet.
 
 To try shared rules before merging them, use `mop check PATH --rules FOLDER`. While changing rules,
 `mop compare main PATH` shows what that adds and removes in a project, compared with `main`.

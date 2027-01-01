@@ -50,9 +50,9 @@ rules https://github.com/filwiesner/mop.git
 rules .mop/rules
 ```
 
-Those can build on matchers from the lines above, such as `compose.composable`. `mop test` in the project
-tests them. Start their names with the project's, as in `shop.no-legacy-cart`, so they never clash with
-shared ones.
+Those can build on matchers from the lines above, such as `compose.composable`, so put the project's own folder last.
+Add the first `.mop` file before listing the folder in the config. `mop` 0.2.3 stops on an empty folder. `mop test` here
+tests them. Start their names with the project's, as in `shop.no-legacy-cart`, so they never clash with shared ones.
 
 For rules that need a version, the config also says what the project uses. `mop` doesn't guess, because
 projects often declare several. Until the config says, those rules don't run, and `check` points that out:

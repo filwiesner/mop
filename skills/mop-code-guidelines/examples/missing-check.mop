@@ -1,0 +1,31 @@
+# This checks for a call anywhere in the function. It can't prove that every path reaches it.
+rule shop.check-cart {
+  filed 2027-01-01
+  reason "Our checkout functions must check the cart for unavailable items."
+
+  when kotlin {
+    Fun is function
+    Fun named "checkout"
+    not {
+      Fun contains call Check
+      Check calls "checkCart"
+    }
+  }
+  warning at Fun "Call `checkCart()` before placing the order"
+
+  kotlin {
+    bad """
+      fun checkout() {
+          placeOrder()
+      }
+      fun preview() { checkCart() }
+    """
+
+    good """
+      fun checkout() {
+          checkCart()
+          placeOrder()
+      }
+    """
+  }
+}

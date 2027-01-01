@@ -94,8 +94,9 @@ The skill explains findings and how to write rules. This also updates an older c
 
 ```sh
 skill=~/.agents/skills/mop-code-guidelines
-mkdir -p "$skill/references"
-for file in SKILL.md references/writing-rules.md; do
+mkdir -p "$skill/references" "$skill/examples"
+for file in SKILL.md references/writing-rules.md references/troubleshooting.md \
+            examples/missing-check.mop examples/early-exit.mop; do
   curl -fsSL "https://raw.githubusercontent.com/filwiesner/mop/main/skills/mop-code-guidelines/$file" -o "$skill/$file"
 done
 link=~/.claude/skills/mop-code-guidelines
