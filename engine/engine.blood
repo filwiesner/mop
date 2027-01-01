@@ -126,6 +126,16 @@ pub fn Program.link(move definitions: Vec<Definition>) -> Program fails { BadDef
     let patterns: Vec<regex.Matcher> = []
     let compiled: Map<str, u64> = Map.new()
     let numbered: u64 = 0
+    // Before anything changes the order of the lines, which decides what they mean here.
+    for d in definitions {
+        if d.texts.is_empty() {
+            for v in d.variants {
+                let seen = [i for i in 0..d.params]
+                let hidden: Vec<u64> = []
+                d.check_scope(v.conditions, mut seen, mut hidden)?
+            }
+        }
+    }
     let reports_away = follow_functions(mut definitions)?
     let called_in: Vec<Lang> = [lang for lang in [Lang.Kotlin, Lang.Swift] if definitions.any({ d => d.follows_calls_in().contains(lang) })]
     add_outlines(mut definitions)
@@ -157,9 +167,6 @@ pub fn Program.link(move definitions: Vec<Definition>) -> Program fails { BadDef
         for v in d.variants {
             let bound: Vec<u64> = []
             p.check_uses(d, v.lang, v.conditions, mut bound)?
-            let seen = [i for i in 0..d.params]
-            let hidden: Vec<u64> = []
-            d.check_scope(v.conditions, mut seen, mut hidden)?
             if d.report is .Some(r) && !bound.contains(r.at) {
                 fail BadDefinition {
                     name: d.name.clone()
