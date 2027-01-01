@@ -325,7 +325,7 @@ priv fn test_rules(a: Args) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio
             let p = a.rules(place)?
             config.check_authors(place.root, p.authored())?
             let own = p.authored().filter({ d => !config.sources.contains(d.place) })
-            check_example_order(own.clone())?
+            check_example_order(own)?
             say_clashes(p.clone(), own)?
             say("${p.authored().len()} definitions work\n")?
             return 0
@@ -571,24 +571,40 @@ const LEVELS_FIRST: u64 = 2
 /// The source files in a folder, apart from those that Git ignores, in the order that one walk through all of it has.
 priv fn sources_in(folder: str) -> Vec<str> needs { std.sys.Fs, std.tasks.Tasks } {
     let first = listed(folder, .Some(LEVELS_FIRST))
-    let out: Vec<str> = []
+    let folders = [f.path.clone() for f in first if f.is_folder]
     // A walk that starts further down still follows the `.gitignore` files above it.
-    for files in move std.tasks.for_n_bounded(first.len(), FILES_AT_ONCE, { i => listed(first[i], .None) }) {
-        out.append_move(files)
+    let below = std.tasks.for_n_bounded(folders.len(), FILES_AT_ONCE, { i => listed(folders[i], .None) })
+    let out: Vec<str> = []
+    let next: u64 = 0
+    for f in first {
+        if !f.is_folder {
+            out.push(f.path.clone())
+            continue
+        }
+        for deeper in below[next] {
+            out.push(deeper.path.clone())
+        }
+        next += 1
     }
     out
 }
 
+/// A source file, or a folder that wasn't gone into.
+priv struct Listed {
+    path: str
+    is_folder: bool
+}
+
 /// The source files at `path`, and the folders that are `levels` down, which aren't gone into.
-priv fn listed(path: str, levels: Option<u64>) -> Vec<str> needs { std.sys.Fs } {
-    let out: Vec<str> = []
+priv fn listed(path: str, levels: Option<u64>) -> Vec<Listed> needs { std.sys.Fs } {
+    let out: Vec<Listed> = []
     let options = walk.Options.new([std.path.OsPath.from_str(path)])
     options.max_depth = levels
     let w = walk.Walk.new(options)
     while w.next() is .Some(e) {
         let found = portable(e.path.to_str_lossy())
         if (e.kind == .File && Lang.from_path(found) is .Some(_)) || (e.kind == .Dir && levels == .Some(e.depth)) {
-            out.push(found)
+            out.push(Listed { path: found, is_folder: e.kind == .Dir })
         }
     }
     out

@@ -112,20 +112,24 @@ test "the source files of a project come in one order, without those that Git ig
         let dir = std.r#test.TempDir.with_prefix("mop")?
         defer std.r#test.TempDir.close_quiet(move dir)
         let root = portable(dir.path())
-        for folder in [".git", "a/b/c/d", "a/b/out/e", "a/c.kt/d"] {
+        for folder in [".git", "a/b/c/d", "a/b/out/e", "a/c.kt/d", "a/e.swift", "a/b/f.kt"] {
             std.sys.Fs.make_dir_all(std.path.join(root, folder))?
         }
-        let files = ["a/b/a.kt", "a/b/c/d/a.kt", "a/b/c/z.swift", "a/c.kt/d/a.kt", "a/z.kt", "b.kt"]
+        let files = ["a/b/a.kt", "a/b/c/d/a.kt", "a/b/c/z.swift", "a/b/f.kt/a.kt", "a/bb.kt", "a/c.kt/d/a.kt", "a/z.kt", "b.kt"]
         for f in files {
             std.sys.write_text(std.path.join(root, f), "")?
         }
         // These are ignored by files above the folders they're in.
-        for f in ["a/b/out/e/a.kt", "a/b/c/d/skipped.kt", "a/b/c/d/own.kt", "a/b/a.txt"] {
+        for f in ["a/b/out/e/a.kt", "a/skipped.swift", "a/b/c/d/skipped.kt", "a/b/c/d/own.kt", "a/b/a.txt"] {
             std.sys.write_text(std.path.join(root, f), "")?
         }
-        std.sys.write_text(std.path.join(root, ".gitignore"), "out/\n/a/b/c/d/skipped.kt\n")?
+        std.sys.write_text(std.path.join(root, ".gitignore"), "out/\n/a/b/c/d/skipped.kt\n/a/skipped.swift\n")?
         std.sys.write_text(std.path.join(root, "a/b/c/.gitignore"), "own.kt\n")?
         let place = parse_args(["check", root.clone()])?.locate(root)?
         assert [std.path.relative(root, f) for f in source_paths(place)] == files
+        // Only folders are walked again. They can have names like source files.
+        let first = listed(root, .Some(LEVELS_FIRST))
+        assert [std.path.relative(root, f.path) for f in first if f.is_folder] == ["a/b", "a/c.kt", "a/e.swift"]
+        assert [std.path.relative(root, f.path) for f in first if !f.is_folder] == ["a/bb.kt", "a/z.kt", "b.kt"]
     }
 }
