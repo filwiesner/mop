@@ -20,6 +20,9 @@ const FORMS: str = " type type-argument supertype receiver input result "
 /// What can be a single value.
 const VALUES: str = " argument default branch condition subject value operand "
 
+/// What can be declared, apart from what's only in something else, such as an accessor.
+const DECLARATIONS: str = "$TYPES extension enum-entry function init deinit constructor parameter property "
+
 // These are asked for with every condition, so they're worked out while building.
 const ANY_KIND: Marks = kinds(KINDS)
 /// What's always a type. The receiver of a call or reference is code, which can be called `function`.
@@ -48,7 +51,7 @@ priv fn holders(kind: str) -> Marks {
         "condition" => kinds(" if guard when switch loop catch ternary ")
         "operand" => kinds(" operation ")
         "subject" => kinds(" when switch loop tag ")
-        "doc" => kinds("$TYPES extension enum-entry function init deinit constructor parameter property ")
+        "doc" => kinds(DECLARATIONS)
         "tag" => kinds(" doc ")
         "input" => kinds(FORMS)
         "result" => kinds(" function$FORMS")
@@ -58,7 +61,7 @@ priv fn holders(kind: str) -> Marks {
         "receiver" => kinds(" function property call reference$FORMS")
         "default" => kinds(" parameter property ")
         "supertype" => kinds("$TYPES extension ")
-        "annotation" => kinds("$TYPES extension enum-entry accessor function init deinit constructor parameter property context catch type-parameter$FORMS")
+        "annotation" => kinds("$DECLARATIONS accessor context catch type-parameter$FORMS")
         "lambda" => ANY_CODE
         // `if let a = b`
         "property" => kinds("$TYPES extension condition ")
@@ -93,7 +96,7 @@ priv fn word_kinds(word: str) -> Marks {
         "passed" => kinds(" property ")
         "rethrows" => kinds(" catch ")
         "last" => ANY_KIND
-        _ => kinds("$TYPES extension enum-entry function init deinit constructor parameter property ")
+        _ => kinds(DECLARATIONS)
     }
 }
 
@@ -137,7 +140,7 @@ priv fn sides(a: Atom) -> (Marks, Marks) {
         }
         .HasModifier => (kinds("$TYPES comment doc extension accessor function init deinit constructor parameter property type-parameter$FORMS"), all)
         .Has => if a.hole != NONE { (ANY_KIND, all) } else { (holders(a.text), if a.text == "property" { kinds(" property parameter ") } else { one_kind(a.text) }) }
-        .Encloses => if a.hole != NONE { (all, all) } else { (kinds("$TYPES extension enum-entry function init deinit constructor parameter property call macro "), if a.text == "property" { kinds(" property parameter ") } else { one_kind(a.text) }) }
+        .Encloses => if a.hole != NONE { (all, all) } else { (kinds("${DECLARATIONS}call macro "), if a.text == "property" { kinds(" property parameter ") } else { one_kind(a.text) }) }
         .Written => (kinds(" comment doc tag reference operation ternary operand branch condition subject body finally target value try await return throw assignment call argument default receiver type type-argument type-parameter input result annotation supertype import "), all)
         .Contains => if a.hole != NONE { (all, all) } else { (all, if a.text == "property" { kinds(" property parameter ") } else { one_kind(a.text) }) }
         .ContainsDirectly => if a.hole != NONE { (all, all) } else { (all, if a.text == "property" { kinds(" property parameter ") } else { one_kind(a.text) }) }
@@ -146,6 +149,8 @@ priv fn sides(a: Atom) -> (Marks, Marks) {
         .LineLength => (all.without(kinds(" annotation ")), all)
         .Calls => (kinds(" call "), all)
         .Inferred => (kinds(" function property "), all)
+        .ResolvesTo => (kinds(FORMS), all)
+        .Yields => (kinds(" property parameter context$FORMS"), all)
         .CallsMatching => (kinds(" call "), all)
         .UsedIn => (kinds("$TYPES function "), all)
         .UsedOutside => (kinds("$TYPES function "), all)

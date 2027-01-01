@@ -1,0 +1,60 @@
+namespace mop
+
+/// What the type of each property in the first file is to, as `property:package.Path`, when every declaration is known.
+priv fn declarations(files: Vec<SourceFile>) -> str {
+    let index = TypeIndex {}
+    for i in 0..files.len() {
+        assert files[i].error_at is .None
+        index.add(i, files[i].package, type_names(files[i]))
+    }
+    let f: view SourceFile = files[0].with_aliases()
+    let out: Vec<str> = []
+    let (from, to) = f.places(PROPERTY)
+    for place in from..to {
+        let i = f.at_place(place)
+        let t = f.part_of(i, TYPE)
+        let found = index.lookup(f, 0, t, t, f.entities[t].name)
+        if found != NONE {
+            let n = index.at(found)
+            let home = if n.package.is_empty() { "" } else { "${n.package}." }
+            out.push("${f.entities[i].name}:$home${n.path}${if n.alias { "=" } else { "" }}")
+        }
+    }
+    std.text.join(out, " ")
+}
+
+priv fn kotlin_declarations(codes: Vec<str>) -> str {
+    declarations([read_code(.Kotlin, "$i.kt", codes[i].clone(), false) for i in 0..codes.len()])
+}
+
+priv fn swift_declarations(codes: Vec<str>) -> str {
+    declarations([read_code(.Swift, "$i.swift", codes[i].clone(), false) for i in 0..codes.len()])
+}
+
+test "a type's name is to the closest declaration" {
+    assert kotlin_declarations(["package a\nclass User\ntypealias Name = User\nval b: User\nval c: Name\nval d: Missing"]) == "b:a.User c:a.Name="
+    assert kotlin_declarations(["package a\nclass User\nclass Home { class User\nval b: User\nval c: Home.User }\nval d: User"]) == "b:a.Home.User c:a.Home.User d:a.User"
+    assert swift_declarations(["struct User { }\nfunc f() { struct User { }\nlet a: User }\nlet b: User"]) == "a:User b:User"
+    // Ordinary types and aliases hide each other.
+    assert swift_declarations(["typealias User = Int\nstruct Home { struct User { }\nlet a: User }\nlet b: User"]) == "a:Home.User b:User="
+}
+
+test "imports decide which declaration a type's name is to" {
+    let types = ["package b\nclass User\nclass Item { class Part }", "package c\nclass User"]
+    assert kotlin_declarations(["package a\nimport b.User\nimport c.*\nval d: User", types[0].clone(), types[1].clone()]) == "d:b.User"
+    assert kotlin_declarations(["package a\nimport c.User as Other\nimport b.*\nval d: Other\nval e: User\nval f: Item.Part\nval g: c.User", types[0].clone(), types[1].clone()]) == "d:c.User e:b.User f:b.Item.Part g:c.User"
+    // What's imported is outside of the project, and hides the one in the package.
+    assert kotlin_declarations(["package a\nimport z.User\nval d: User", "package a\nclass User"]) == ""
+}
+
+test "a type's name that could be to several declarations is to none" {
+    assert kotlin_declarations(["package a\nimport b.*\nimport c.*\nval d: User", "package b\nclass User", "package c\nclass User"]) == ""
+    assert swift_declarations(["let a: User", "struct User { }", "typealias User = Int"]) == ""
+    // Others can't see a private one.
+    assert swift_declarations(["let a: User", "struct User { }", "private struct User { }"]) == "a:User"
+}
+
+test "a type parameter or associated type isn't the declaration with its name" {
+    assert swift_declarations(["struct Item { }\nstruct Box<Item> { let a: Item }\nlet b: Item"]) == "b:Item"
+    assert swift_declarations(["extension P { var a: Item { b } }\nlet c: P.Item\nlet d: Item", "struct Item { }\nprotocol P { associatedtype Item }"]) == "d:Item"
+}

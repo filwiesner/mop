@@ -41,9 +41,9 @@ pub struct KotlinParser {
 const MAX_DEPTH: u64 = 500
 
 pub fn read_kotlin(path: str, move src: str, snippet: bool) -> Reading {
-    let t = kotlin_tokens(src)
+    let t = kotlin_tokens(move src)
     let p = KotlinParser {
-        file: Reading { path: path.clone(), lang: .Kotlin, snippet, src, error_at: t.broken_at, entities: Vec.with_capacity<Draft>(t.all.len() / 2) }
+        file: Reading { path: path.clone(), lang: .Kotlin, snippet, src: std.mem.take(mut t.src), error_at: t.broken_at, entities: Vec.with_capacity<Draft>(t.all.len() / 2) }
         tokens: std.mem.take(mut t.all)
         at: 0
         unbalanced: t.broken_at is .Some(_)
@@ -65,6 +65,7 @@ pub fn read_kotlin(path: str, move src: str, snippet: bool) -> Reading {
         p.file.error_at = p.gave_up_at
     }
     p.file.place_comments()
+    p.file.set_aliases_aside()
     std.mem.replace(mut p.file, Reading { path: "", lang: .Kotlin })
 }
 
@@ -670,10 +671,7 @@ priv fn KotlinParser.declaration(mut p: KotlinParser, parent: u64, is_member: bo
         .Class => p.type_declaration(move e, parent, is_member, "class")
         .Interface => p.type_declaration(move e, parent, is_member, "interface")
         .Object => if is_companion || p.ahead(1) == .Name { p.type_declaration(move e, parent, is_member, "object") } else { return p.back_to(start, error) }
-        .TypeAlias => {
-            p.file.skip_doc(p.tokens[start].start)
-            p.type_alias()
-        }
+        .TypeAlias => p.type_alias(move e, parent, is_member)
         _ => return p.back_to(start, error)
     }
     true
@@ -697,15 +695,19 @@ priv fn KotlinParser.is_named_function(p: KotlinParser) -> bool {
     after != NONE && (p.tokens[after].kind is .Dot | .SafeDot)
 }
 
-priv fn KotlinParser.type_alias(mut p: KotlinParser) {
+priv fn KotlinParser.type_alias(mut p: KotlinParser, move e: Draft, parent: u64, is_member: bool) {
+    e.kind = "typealias"
+    p.finish_words(parent, is_member, mut e)
     p.advance()
     if p.kind() == .Name {
         p.file.type_aliases.push(p.text(p.at))
     }
-    p.expect(.Name)
-    p.skip_type_arguments_or_parameters()
+    p.name(mut e)
+    p.type_parameters(mut e)
     p.expect(.Assign)
-    p.skip_type()
+    e.set_type(p.type_form())
+    let me = p.open(move e)
+    p.close(me)
 }
 
 /// Type parameters can hold annotations with arguments, so this counts instead of checking.

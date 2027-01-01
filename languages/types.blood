@@ -27,15 +27,26 @@ priv fn SourceFile.type_label(f: SourceFile, t: u64) -> str {
 
 /// The type of a property or function that doesn't say it, or nothing when that isn't clear. It's a `type_label`.
 pub fn SourceFile.inferred_type(f: SourceFile, e: u64) -> str {
+    let origin = NONE
+    f.inferred_at(e, mut origin)
+}
+
+/// Keep the annotation or constructor that supplied the name, for its scope and type arguments.
+pub fn SourceFile.inferred_at(f: SourceFile, e: u64, mut origin: u64) -> str {
     let kind = f.entities[e].kind()
     if kind != PROPERTY && kind != FUNCTION {
         return ""
     }
-    if f.has_part(e, if kind == FUNCTION { RESULT } else { TYPE }) { "" } else { f.type_of_value(e, MOST_HOPS) }
+    if f.has_part(e, if kind == FUNCTION { RESULT } else { TYPE }) { "" } else { f.type_of_value(e, MOST_HOPS, mut origin) }
 }
 
 /// The type something is declared with, or the one it's inferred to have.
 pub fn SourceFile.type_of(f: SourceFile, e: u64, hops: u64) -> str {
+    let origin = NONE
+    f.type_at_origin(e, hops, mut origin)
+}
+
+priv fn SourceFile.type_at_origin(f: SourceFile, e: u64, hops: u64, mut origin: u64) -> str {
     let one = f.entities[e]
     // The type that's written is of one of them.
     if f.has_modifier(e, "vararg") || f.has_modifier(e, "...") {
@@ -43,7 +54,7 @@ pub fn SourceFile.type_of(f: SourceFile, e: u64, hops: u64) -> str {
     }
     let written = f.part_of(e, if one.kind() == FUNCTION { RESULT } else { TYPE })
     if written == NONE {
-        return if one.kind() == PARAMETER || hops == 0 { "" } else { f.type_of_value(e, hops - 1) }
+        return if one.kind() == PARAMETER || hops == 0 { "" } else { f.type_of_value(e, hops - 1, mut origin) }
     }
     let name = f.type_label(written)
     // The `T` in `fun <T> load(): T` is up to the caller.
@@ -52,11 +63,12 @@ pub fn SourceFile.type_of(f: SourceFile, e: u64, hops: u64) -> str {
             return ""
         }
     }
+    origin = written
     name
 }
 
 /// The type of what a property starts with, or of what `fun a() = …` returns.
-priv fn SourceFile.type_of_value(f: SourceFile, e: u64, hops: u64) -> str {
+priv fn SourceFile.type_of_value(f: SourceFile, e: u64, hops: u64, mut origin: u64) -> str {
     let one = f.entities[e]
     if one.kind() == PROPERTY {
         // Without a starting value, it's a getter or `by lazy { }`. Swift's `(a, b)` takes something apart.
@@ -82,12 +94,15 @@ priv fn SourceFile.type_of_value(f: SourceFile, e: u64, hops: u64) -> str {
     let c = values[0]
     let kind = f.entities[c].kind()
     if kind == OPERATION {
+        if f.entities[c].name is "as" | "as?" | "as!" {
+            origin = f.part_of(c, TYPE)
+        }
         f.type_of_operation(c)
     } else if kind == REFERENCE {
         let d = f.declaration_of(c)
-        if d == NONE { "" } else { f.type_of(d, hops) }
+        if d == NONE { "" } else { f.type_at_origin(d, hops, mut origin) }
     } else {
-        f.type_of_call(c, e, hops)
+        f.call_type_at(c, e, hops, mut origin)
     }
 }
 
@@ -132,6 +147,11 @@ pub fn SourceFile.type_of_operation(f: SourceFile, o: u64) -> str {
 
 /// `user` is the declaration that starts with call `c` or returns it.
 pub fn SourceFile.type_of_call(f: SourceFile, c: u64, user: u64, hops: u64) -> str {
+    let origin = NONE
+    f.call_type_at(c, user, hops, mut origin)
+}
+
+priv fn SourceFile.call_type_at(f: SourceFile, c: u64, user: u64, hops: u64, mut origin: u64) -> str {
     let name = f.entities[c].name.clone()
     let has_receiver = f.has_part(c, RECEIVER)
     let is_init = f.lang == .Swift && name.ends_with(".init")
@@ -149,6 +169,7 @@ pub fn SourceFile.type_of_call(f: SourceFile, c: u64, user: u64, hops: u64) -> s
     }
     let is_type = names_of(name).all({ n => starts_large(n) })
     if is_type && (is_init || name.contains(".")) {
+        origin = c
         return name
     }
     if has_receiver {
@@ -162,7 +183,7 @@ pub fn SourceFile.type_of_call(f: SourceFile, c: u64, user: u64, hops: u64) -> s
     if name.is_empty() || name.contains(".") {
         return ""
     }
-    let (is_declared, found) = f.result_of(name, c, hops)
+    let (is_declared, found) = f.result_of(name, c, hops, mut origin)
     if is_declared || has_receiver {
         return found
     }
@@ -170,6 +191,7 @@ pub fn SourceFile.type_of_call(f: SourceFile, c: u64, user: u64, hops: u64) -> s
         return if f.lang == .Kotlin { library_type(name) } else { "" }
     }
     // `@Composable fun Title() = Text("a")` doesn't give anyone a `Text`.
+    origin = c
     if f.entities[user].kind() == FUNCTION && f.is_composable(user) { "" } else { name }
 }
 
@@ -187,7 +209,7 @@ priv fn SourceFile.is_composable(f: SourceFile, e: u64) -> bool {
 }
 
 /// Whether this file declares something that call `c` to `name` could be to, and what that returns if it's clear.
-priv fn SourceFile.result_of(f: SourceFile, name: str, c: u64, hops: u64) -> (bool, str) {
+priv fn SourceFile.result_of(f: SourceFile, name: str, c: u64, hops: u64, mut origin: u64) -> (bool, str) {
     // A parameter or variable can hold a function.
     for kind in [PROPERTY, PARAMETER] {
         let (from, to) = f.places(kind)
@@ -207,10 +229,12 @@ priv fn SourceFile.result_of(f: SourceFile, name: str, c: u64, hops: u64) -> (bo
             continue
         }
         // What an extension is called on isn't known.
-        let one = if f.has_part(d, RECEIVER) || !f.takes_arguments(d, c) || hops == 0 { "" } else { f.type_of(d, hops) }
+        let at = NONE
+        let one = if f.has_part(d, RECEIVER) || !f.takes_arguments(d, c) || hops == 0 { "" } else { f.type_at_origin(d, hops, mut at) }
         if one.is_empty() || (is_declared && one != result) {
             return (true, "")
         }
+        origin = if is_declared && origin != at { NONE } else { at }
         is_declared = true
         result = one
     }

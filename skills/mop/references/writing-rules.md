@@ -108,7 +108,7 @@ rule shop.no-run-blocking {
 | that a function has code, unlike an `abstract` one | `Fun has body Body` |
 | that a property is computed, or what it does when it changes | `Prop has accessor Getter`, `Getter named "get"`. In Kotlin also `not Getter uses "field"`, because with that it stores a value |
 | its type | `Param typed "Modifier"`, `Fun returns "Flow"`. Without quotes for types that have no name: `Param typed function-type`, `Fun returns tuple` |
-| a supertype, as written on the class itself | `Type extends "ViewModel"` |
+| a supertype, as written on the class itself | `Type extends "ViewModel"`. Through aliases: `Type has supertype Parent`, `Parent resolves-to "ViewModel"` |
 | an annotation | `Fun annotated "Composable"` |
 | anywhere inside it | `Fun contains call Inner` |
 | inside it, but not in a lambda or branch | `Fun contains-directly return Out` |
@@ -247,6 +247,15 @@ types are wrong, not which are right. `mop facts FILE | grep inferred` shows wha
 
 **`named` or `written`.** `scope.launch { }` is `named "launch"`. It's `written "scope.launch"`.
 
+**Type aliases.** After 0.2.3, `typed`, `returns`, `inferred` and `is nullable` follow aliases, also from other files. With
+`typealias Saved = String?`, `val name: Saved` is `typed "Saved"`, `typed "String"` and `nullable`, and so is
+`val copy = name`. These don't follow them: `named`, `written`, `extends`, `returns-value`, `is function-type` and
+`is tuple`. Use `Property has type Type` and `Type named "Saved"` to ask for the name in the code.
+
+**`named` or `resolves-to`.** For a type you've named yourself, such as a type argument or supertype,
+`Item resolves-to "String"` follows aliases and `Item named "String"` doesn't. `Callback yields "String"` is about what
+calling it gives. `mop verbs` shows whether your version has these two.
+
 **`calls` or `named`.** `Call calls Helper` finds the function that's really called, in any file. `Call named Helper` only
 compares names in one file, so `model.edit()` fits every `edit()`.
 
@@ -333,8 +342,9 @@ Tell the person when one of these matters for the guideline. Also put it in a co
   `val (a, b) = pair`. Only the code that uses them is there, as a `reference`. There's no `property` or `parameter` for
   them.
 - **When a lambda runs**, or whether it does, and what an earlier round of a loop did.
-- **Most types** that aren't written down, and the code of libraries.
-- **Declarations in other files.** `Param has type Type` and `Type named Model` find a class only in the same file.
+- **Most types** that aren't written down, and the code of libraries, including its type aliases.
+- **Declarations in other files**, apart from what [type aliases](#easy-mistakes) stand for. `Param has type Type` and
+  `Type named Model` find a class only in the same file.
   `Call calls Helper` does go to a function in another file. `Call calls shop.some-matcher`, `used-in` and
   `used-outside` look at the whole project too, but don't give you a name for what's there.
 

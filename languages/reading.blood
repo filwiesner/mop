@@ -3,7 +3,7 @@ namespace mop
 /// One thing rules can talk about, with all that's known while its file is read. `finish` keeps what rules need.
 pub struct Draft {
     /// `function`, `parameter`, `property`, `class`, `interface`, `object`, `enum`, `enum-entry`,
-    /// `struct`, `protocol`, `extension`, `call`, `reference` as in `a.b`, `macro` as in `#Preview`, `import`,
+    /// `struct`, `protocol`, `extension`, `typealias` in `whole`, `call`, `reference` as in `a.b`, `macro` as in `#Preview`, `import`,
     /// `context` as in `context(a: A)`, or one from `is_part` or `is_flow`.
     pub kind: str
     pub name: str
@@ -78,7 +78,9 @@ pub fn Draft.set_type(mut e: Draft, t: TypeForm) {
 
 /// Makes `t` the only type `e` has as this part.
 pub fn Draft.only_type(mut e: Draft, part: str, t: TypeForm) {
-    e.types = [one.clone() for one in e.types if one.0 != part]
+    if e.types.any({ one => one.0 == part }) {
+        e.types = [one.clone() for one in e.types if one.0 != part]
+    }
     if t.is_read() {
         e.types.push((part.clone(), t.clone()))
     }
@@ -143,6 +145,8 @@ pub struct Reading {
     pub imports: Vec<Import> = []
     /// Names of type aliases, and of Swift's associated types.
     pub type_aliases: Vec<str> = []
+    /// Swift's associated types, which are in no other list with what they're in.
+    pub hidden_names: Vec<HiddenName> = []
     pub entities: Vec<Draft> = []
     /// Only for Swift. A name is listed once for each declaration that mentions it.
     pub mentions: Vec<Mention> = []
@@ -155,6 +159,52 @@ pub struct Reading {
     pub comments: Vec<Comment> = []
     /// Entities being read, outermost first.
     pub unfinished: Vec<u64> = []
+    /// The same file with its type aliases, if it has any, and which number each entity has there.
+    pub whole: Vec<Reading> = []
+    pub numbers: Vec<u64> = []
+}
+
+/// Leaves type aliases and everything in them out of what rules see, and keeps them in `whole` for looking up types.
+pub fn Reading.set_aliases_aside(mut f: Reading) {
+    if !f.entities.any({ e => e.kind == "typealias" }) {
+        return
+    }
+    let all = std.mem.take(mut f.entities)
+    // Where each of them is now, or what comes after it when it's gone.
+    let places: Vec<u64> = Vec.with_capacity(all.len() + 1)
+    // One past the last alias so far.
+    let end: u64 = 0
+    for i in 0..all.len() {
+        places.push(f.numbers.len())
+        if all[i].kind == "typealias" {
+            end = std.num.max(end, all[i].next)
+        }
+        if i >= end {
+            f.numbers.push(i)
+        }
+    }
+    places.push(f.numbers.len())
+    for i in f.numbers {
+        let e = all[i].clone()
+        e.parent = if e.parent == NONE { NONE } else { places[e.parent] }
+        e.inside = if e.inside == NONE { NONE } else { places[e.inside] }
+        // In broken code, something can end after the last entity.
+        e.next = places[std.num.min(e.next, all.len())]
+        f.entities.push(move e)
+    }
+    for i in 0..f.arms.len() {
+        f.arms[i].from = places[f.arms[i].from]
+        f.arms[i].to = places[std.num.min(f.arms[i].to, all.len())]
+    }
+    for i in 0..f.mentions.len() {
+        if f.mentions[i].owner != NONE {
+            f.mentions[i].owner = places[f.mentions[i].owner]
+        }
+    }
+    f.whole.push(Reading {
+        path: f.path.clone(), lang: f.lang, package: f.package.clone(), imports: f.imports.clone(), type_aliases: f.type_aliases.clone()
+        hidden_names: std.mem.take(mut f.hidden_names), entities: all, snippet: f.snippet, error_at: f.error_at
+    })
 }
 
 /// Whether this is part of another entity. Parts are only seen by rules that ask for them.
@@ -228,10 +278,21 @@ priv fn Reading.type_parts(mut f: Reading, e: u64, me: u64, t: TypeForm) {
     for a in t.annotations {
         let _ = f.part(e, me, "annotation", a)
     }
-    for (kind, all) in [("receiver", t.receiver.clone()), ("input", t.takes.clone()), ("result", t.returns.clone()), ("type-argument", t.arguments.clone()), ("type", t.bounds.clone())] {
-        for one in all {
-            f.type_part(e, me, kind, one)
-        }
+    // One loop each, because a list of these would copy everything in them again at every level.
+    for one in t.receiver {
+        f.type_part(e, me, "receiver", one)
+    }
+    for one in t.takes {
+        f.type_part(e, me, "input", one)
+    }
+    for one in t.returns {
+        f.type_part(e, me, "result", one)
+    }
+    for one in t.arguments {
+        f.type_part(e, me, "type-argument", one)
+    }
+    for one in t.bounds {
+        f.type_part(e, me, "type", one)
     }
 }
 
@@ -321,12 +382,14 @@ priv fn Reading.parts_of(mut f: Reading, e: u64) {
     for a in std.mem.take(mut f.entities[e].annotations) {
         let _ = f.part(e, e, "annotation", a)
     }
-    let types = std.mem.take(mut f.entities[e].types)
-    let of_function = f.entities[e].kind == "function"
-    for part in ["type-parameter", "type-argument", "supertype", "receiver", "type"] {
-        for (one, t) in types {
-            if one == part {
-                f.type_part(e, e, if part == "type" && of_function { "result" } else { part }, t)
+    if !f.entities[e].types.is_empty() {
+        let types = std.mem.take(mut f.entities[e].types)
+        let of_function = f.entities[e].kind == "function"
+        for part in ["type-parameter", "type-argument", "supertype", "receiver", "type"] {
+            for i in 0..types.len() {
+                if types[i].0 == part {
+                    f.type_part(e, e, if part == "type" && of_function { "result" } else { part }, types[i].1)
+                }
             }
         }
     }
@@ -361,14 +424,18 @@ priv fn Reading.parts_of(mut f: Reading, e: u64) {
 
 /// What kind of literal some code is, if that's all it is.
 pub fn literal_words(code: str) -> Vec<str> {
-    let c = code.trim()
+    let c: view str = std.text.trim_view(code)
+    // Most code is none of these, and its first byte already says so.
+    if c.is_empty() || !(c.byte(0) is 'n' | 't' | 'f' | '-' | '.' | '"' | '$' | '0' | '1' | '2' | '3' | '4' | '5' | '6' | '7' | '8' | '9') {
+        return []
+    }
     if c == "null" || c == "nil" {
         ["null"]
     } else if c == "true" || c == "false" {
         ["boolean"]
     } else if is_number(c) {
         ["number"]
-    } else if !c.is_empty() && string_end(c, if c.starts_with("$$$$\"") { 2 } else { 0 }, 50) == c.len() {
+    } else if string_end(c, if c.starts_with("$$$$\"") { 2 } else { 0 }, 50) == c.len() {
         ["string"]
     } else {
         []
@@ -453,13 +520,8 @@ priv fn has_byte(c: str, i: u64, wanted: u8) -> bool {
 
 /// The compact form that rules run on. A project can have hundreds of thousands of entities.
 pub fn Reading.finish(move r: Reading) -> SourceFile {
-    let calls: Map<u64, u64> = Map.new()
-    for i in 0..r.entities.len() {
-        if r.entities[i].kind is "call" | "operation" | "reference" {
-            calls.insert(r.entities[i].node, i)
-        }
-    }
-    let terms: Map<str, u64> = Map.new()
+    let calls = r.call_places()
+    let terms = [("", NONE) for _ in 0..TERM_SLOTS]
     let entities = Vec.with_capacity<Entity>(r.entities.len())
     let links: Vec<Links> = []
     // Most entities have none, and the others share a few.
@@ -486,21 +548,23 @@ pub fn Reading.finish(move r: Reading) -> SourceFile {
         // Where a starting value is belongs to the `default`.
         let is_own = kind != PROPERTY && kind != PARAMETER
         let link = NONE
-        let values: Vec<u64> = [i for v in e.values if calls.lookup(v) is .Some(i)]
-        let value = if values.len() == 1 { values[0] } else { NONE }
-        if value != NONE {
-            values = []
-        }
-        let found = Links {
-            values
-            modifies: [i for v in e.modifies if calls.lookup(v) is .Some(i)]
-        }
-        if !found.values.is_empty() || !found.modifies.is_empty() {
-            link = links.len()
-            links.push(move found)
+        let value = if e.values.len() == 1 { call_place(calls, e.values[0]) } else { NONE }
+        if e.values.len() > 1 || !e.modifies.is_empty() {
+            let found = Links {
+                values: if value == NONE { call_nodes_at(calls, e.values) } else { [] }
+                modifies: call_nodes_at(calls, e.modifies)
+            }
+            if found.values.len() == 1 {
+                value = found.values[0]
+                found.values = []
+            }
+            if !found.values.is_empty() || !found.modifies.is_empty() {
+                link = links.len()
+                links.push(move found)
+            }
         }
         entities.push(Entity {
-            name: e.name.clone()
+            name: ""
             marks
             kind_and_modifiers: pack_kind(kind, set_number(mut modifiers, e.modifiers))
             at: small(e.at)
@@ -513,32 +577,29 @@ pub fn Reading.finish(move r: Reading) -> SourceFile {
             link: small(link)
             value: small(value)
         })
+        entities[i].name = std.mem.take(mut r.entities[i].name)
     }
-    let by_kind: Vec<u32> = Vec.with_capacity<u32>(r.entities.len())
-    let starts: Vec<u32> = [0]
-    for all in of_kind {
-        for i in all {
-            by_kind.push(i)
-        }
-        starts.push(by_kind.len().to_u32())
-    }
+    let (by_kind, starts) = by_kind_in_order(of_kind)
     SourceFile {
-        path: r.path.clone()
-        lang: r.lang
-        package: r.package.clone()
-        imports: r.imports.clone()
-        type_aliases: r.type_aliases.clone()
         aliases: [i.clone() for i in r.imports if !i.name.is_empty() && last_segment(i.path) != i.name]
+        path: std.mem.take(mut r.path)
+        lang: r.lang
+        package: std.mem.take(mut r.package)
+        imports: std.mem.take(mut r.imports)
+        type_aliases: std.mem.take(mut r.type_aliases)
+        hidden_names: std.mem.take(mut r.hidden_names)
         entities
         links
         modifiers
-        mentions: r.mentions.clone()
-        arms: r.arms.clone()
+        mentions: std.mem.take(mut r.mentions)
+        arms: std.mem.take(mut r.arms)
         snippet: r.snippet
         error_at: r.error_at
         src: std.mem.take(mut r.src)
         by_kind
         starts
+        whole: [(move one).finish() for one in move std.mem.take(mut r.whole)]
+        numbers: std.mem.take(mut r.numbers)
     }
 }
 
@@ -553,12 +614,55 @@ priv fn set_number(mut all: Vec<Vec<str>>, set: Vec<str>) -> u32 {
     (all.len() - 1).to_u32()
 }
 
-/// `term`, remembering the words that were asked before.
-priv fn known_term(mut known: Map<str, u64>, word: str) -> u64 {
-    if known.lookup(word) is .Some(t) {
-        return t
+/// The calls, operations and references by their nodes, or `SMALL_NONE` for a node that's none of them. Nodes are numbers
+/// of tokens, so a list is small enough and a lot faster than a map.
+priv fn Reading.call_places(r: Reading) -> Vec<u32> {
+    let out: Vec<u32> = []
+    let last: u64 = 0
+    for e in r.entities {
+        if e.node != NONE && e.node > last {
+            last = e.node
+        }
     }
-    let t = term(word)
-    known.insert(word.clone(), t)
+    out = Vec.filled(last + 1, SMALL_NONE)
+    for i in 0..r.entities.len() {
+        let e = r.entities[i]
+        if e.node != NONE && e.kind is "call" | "operation" | "reference" {
+            out[e.node] = small(i)
+        }
+    }
+    out
+}
+
+priv fn call_place(calls: Vec<u32>, node: u64) -> u64 {
+    if node >= calls.len() || calls[node] == SMALL_NONE { NONE } else { calls[node].to_u64() }
+}
+
+priv fn call_nodes_at(calls: Vec<u32>, nodes: Vec<u64>) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for n in nodes {
+        let place = call_place(calls, n)
+        if place != NONE {
+            out.push(place)
+        }
+    }
+    out
+}
+
+/// More than there are words, so that few of them share a slot.
+const TERM_SLOTS: u64 = 256
+
+/// `term`, remembering the words that were asked last. A file asks about the same few for each of its entities.
+priv fn known_term(mut known: Vec<(str, u64)>, word: str) -> u64 {
+    if word.is_empty() {
+        return NONE
+    }
+    let n = word.len()
+    let slot = (n * 31 + word.byte(0).to_u64() * 7 + word.byte(n - 1).to_u64() * 3 + word.byte(n / 2).to_u64()) % TERM_SLOTS
+    if known[slot].0 == word {
+        return known[slot].1
+    }
+    let t = if word == "typealias" { TYPE_ALIAS } else { term(word) }
+    known[slot] = (word.clone(), t)
     t
 }

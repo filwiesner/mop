@@ -34,6 +34,8 @@ pub enum Verb {
     /// Whether something is a call that could be to a function like that, as far as its own file can tell.
     CouldCall
     Inferred
+    ResolvesTo
+    Yields
     Lines
     LineLength
     FileImports
@@ -171,6 +173,8 @@ pub fn verbs() -> Vec<VerbSpec> {
     [
         VerbSpec { word: "is", verb: .Is, operand: .Word, help: "one of the kinds and words listed below, or in quotes a modifier: Fun is \"suspend\"" }
         VerbSpec { word: "named", verb: .Named, operand: .Pattern, help: "its name equals \"text\", matches /regex/ or is the same as another's: Type named Fun" }
+        VerbSpec { word: "resolves-to", verb: .ResolvesTo, operand: .Pattern, help: "this type, or what it's an alias for, has this name: with `typealias Name = String`, a type written `Name` resolves-to \"Name\" and \"String\", but is only named \"Name\". Types without a name are function-type and tuple: Type resolves-to tuple" }
+        VerbSpec { word: "yields", verb: .Yields, operand: .Pattern, help: "calling this gives that type, also through aliases. It's a function type, or a property or parameter with one: in `val load: () -> User`, Load yields \"User\". Takes function-type and tuple too" }
         VerbSpec { word: "written", verb: .Written, operand: .Pattern, help: "how an argument, a default or a call's name is written: Wait written \"it.await\", or as another: Left written Right" }
         VerbSpec { word: "calls", verb: .Calls, operand: .Pattern, help: "a call to this \"function\", to a function, parameter or property: First calls Slot, or to anything in the project that a matcher finds: Inner calls team.matcher" }
         VerbSpec { word: "used-in", verb: .UsedIn, operand: .Matcher, help: "a Kotlin function or Swift type that something the matcher finds uses, anywhere in the project: Fun used-in team.matcher" }
@@ -195,6 +199,8 @@ pub fn verbs() -> Vec<VerbSpec> {
 
 /// One condition line. Variables are slots in the definition's `variables`.
 pub struct Atom {
+    /// Which of a program's type comparisons it is.
+    question: u64 = 0
     pub verb: Verb
     pub subject: u64
     /// The kind, name or literal text the verb compares with.
@@ -954,14 +960,14 @@ priv fn Parser.one_condition(mut p: Parser, mut d: Definition) -> Condition fail
                 }
                 a.verb = .CallsMatching
                 a.text = p.take(.Word, "a matcher's name")?
-            } else if a.verb == .Inferred && p.kind() == .Word && text_hole(d, p.tokens[p.at].text) == NONE {
+            } else if a.compares_type() && p.kind() == .Word && text_hole(d, p.tokens[p.at].text) == NONE {
                 let why = a.fill(Given { text: p.take(.Word, "a word")?, is_word: true })
                 if !why.is_empty() {
                     fail Problem { line, why }
                 }
             } else {
                 p.pattern(mut a, d, line)?
-                let why = if a.verb == .Inferred && a.hole == NONE { a.fill(Given { text: a.text.clone(), is_regex: a.is_regex, before: "$first inferred " }) } else { "" }
+                let why = if a.compares_type() && a.hole == NONE { a.fill(Given { text: a.text.clone(), is_regex: a.is_regex, before: "$first ${spec.word} " }) } else { "" }
                 if !why.is_empty() {
                     fail Problem { line, why }
                 }
@@ -1011,8 +1017,8 @@ pub fn wrong_relation(a: Atom) -> str {
     }
 }
 
-/// The words for types that have no name. `inferred` takes them too, and so do matchers that pass a text on to it or
-/// to `named`, such as `typed`.
+/// The words for types that have no name. Conditions that compare types take them too, and so do matchers that pass a text
+/// on to one or to `named`, such as `typed`.
 const NAMELESS: str = " function-type tuple "
 
 /// Compares `a` with this text. Says why that can't be right, or nothing when it can.
@@ -1036,7 +1042,7 @@ pub fn Atom.fill(mut a: Atom, given: Given) -> str {
         if a.is_regex || own_word(a.text).is_empty() {
             return ""
         }
-        if a.verb == .Inferred {
+        if a.compares_type() {
             return nameless_mistake(a.text, given.before, given.after)
         }
         // Whether this is about a type is only known with the conditions around it.
@@ -1044,7 +1050,7 @@ pub fn Atom.fill(mut a: Atom, given: Given) -> str {
         return ""
     }
     // `file named` is about a file, which can't be a function type.
-    let takes_words = a.verb == .Inferred || (a.verb == .Named && a.subject != NONE)
+    let takes_words = a.compares_type() || (a.verb == .Named && a.subject != NONE)
     if !takes_words {
         return "this goes in quotes: `\"${a.text}\"`. It's compared with text here, not with one of mop's own words"
     }

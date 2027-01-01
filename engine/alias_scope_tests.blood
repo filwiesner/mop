@@ -1,0 +1,213 @@
+namespace mop
+
+/// The properties whose type is hidden from aliases, in the whole file and in one with only some of its entities.
+priv fn hidden(lang: Lang, code: str) -> str {
+    let read = read_code(lang, "a", code.clone(), false)
+    let f: view SourceFile = read.with_aliases()
+    assert f.error_at is .None
+    let out: Vec<str> = []
+    for i in 0..f.entities.len() {
+        if f.entities[i].kind() != PROPERTY {
+            continue
+        }
+        let t = f.part_of(i, TYPE)
+        let name = f.entities[t].name
+        let head = name[..name.find(".") ?? name.len()].clone()
+        let is_hidden = f.shadows_alias(t, head)
+        // What's around it is all that's left of the other types.
+        let kept = [e for e in 0..f.entities.len() if e <= t && t < f.entities[e].next()]
+        for around in kept.clone() {
+            for p in around + 1..f.entities[around].next() {
+                if f.entities[p].inside() == around && (f.entities[p].kind() == TYPE_PARAMETER || f.entities[p].kind() == TYPE_ALIAS) && !kept.contains(p) {
+                    kept.push(p)
+                }
+            }
+        }
+        kept.sort()
+        let part = f.only(kept)
+        assert part.shadows_alias(kept.binary_search(t) ?? NONE, head) == is_hidden
+        if is_hidden {
+            out.push(f.entities[i].name.clone())
+        }
+    }
+    std.text.join(out, " ")
+}
+
+/// The type parameters that an alias called `Value` has for this many arguments.
+priv fn parameters(code: str, count: u64) -> str {
+    let read = read_code(.Swift, "a.swift", code.clone(), false)
+    let f: view SourceFile = read.with_aliases()
+    assert f.error_at is .None
+    let (from, to) = f.places(TYPE_ALIAS)
+    for place in from..to {
+        let i = f.at_place(place)
+        if f.entities[i].name == "Value" {
+            let found = std.text.join([f.entities[p].name.clone() for p in f.alias_parameters(i, count)], " ")
+            // The same from the file's aliases and what they extend.
+            let extended = f.extended_by_aliases()
+            let kept = [e for e in 0..f.entities.len() if e <= i && i < f.entities[e].next() || extended.contains(e) || f.entities[e].kind() == TYPE_PARAMETER]
+            let part = f.only(kept)
+            assert std.text.join([part.entities[p].name.clone() for p in part.alias_parameters(kept.binary_search(i) ?? NONE, count)], " ") == found
+            return found
+        }
+    }
+    "no alias"
+}
+
+test "an associated type hides an alias in its protocol" {
+    assert hidden(.Swift, "typealias Item = String?\nprotocol P { associatedtype Item; var a: Item { get } }\nlet b: Item") == "a"
+    assert hidden(.Swift, "protocol P { var a: Item { get }; var b: Item.Part { get }; var c: Other.Item { get }; associatedtype Item: Q = Int }") == "a b"
+    let f = read_code(.Swift, "a.swift", "protocol P { associatedtype Item }", false)
+    assert !f.entities.any({ e => e.name == "Item" })
+}
+
+test "extensions and types that follow a protocol get its associated types" {
+    let p = "typealias Item = String\nprotocol P { associatedtype Item }\n"
+    assert hidden(.Swift, "${p}extension P { var a: Item { b } }\nextension Q { var c: Item { d } }") == "a"
+    assert hidden(.Swift, "${p}protocol Q: P { var a: Item { get } }\nstruct R: Q { let b: Item\nstruct S { let c: Item } }\nstruct T { let d: Item }") == "a b c"
+    assert hidden(.Swift, "${p}struct A { let a: Item }\nextension A: P { }") == "a"
+    assert hidden(.Swift, "protocol A: B { var a: Item { get } }\nprotocol B: A { }\nprotocol C { associatedtype Item }") == ""
+    // The type says what it is.
+    assert hidden(.Swift, "${p}struct A: P { typealias Item = Int\nlet a: Item }\nstruct B: P { let b: Item }\nextension B { typealias Item = Int }") == ""
+}
+
+test "the closest type parameter or alias counts" {
+    assert hidden(.Swift, "struct Box<T> { let a: T\nstruct Part { let b: T } }\nlet c: T") == "a b"
+    assert hidden(.Swift, "struct Box<T> { struct Part { typealias T = Int\nlet a: T }\nlet b: T }") == "b"
+    assert hidden(.Swift, "func f<T>() { typealias T = Int\nlet a: T }\nfunc g<T>() { let b: T }") == "b"
+    assert hidden(.Swift, "struct Box<T> { struct Part<U> { } }\nextension Box { var a: T { b } }\nextension Box.Part { var c: T { d }\nvar e: U { f } }\nextension Part { var g: U { h } }") == "a c e"
+    assert hidden(.Kotlin, "class Box<T> { val a: T\ninner class Part { val b: T } }\nval c: T\nfun <T> d() { val e: T }") == "a b e"
+}
+
+test "arguments before an alias are for the types around it" {
+    let box = "struct Box<T> { typealias Value = T }"
+    assert parameters(box, 1) == "T" && parameters(box, 0) == "" && parameters(box, 2) == "" && parameters(box, NONE) == "T"
+    let pair = "struct Box<T> { typealias Value<U> = (T, U) }"
+    assert parameters(pair, 1) == "U" && parameters(pair, 2) == "T U" && parameters(pair, NONE) == "T U"
+    let nested = "enum Outer<A, B> { struct Plain { struct Inner<C> { typealias Value = A } } }"
+    assert parameters(nested, 1) == "C" && parameters(nested, 2) == "" && parameters(nested, 3) == "A B C"
+    // Nobody could tell which `T` is meant.
+    assert parameters("struct Box<T> { typealias Value<T> = T }", 2) == "T"
+    assert parameters("func f<T>() { typealias Value = T }", 1) == ""
+}
+
+test "an alias in an extension has the type's parameters" {
+    assert parameters("extension Box { typealias Value = T }\nstruct Box<T> { }", 1) == "T"
+    assert parameters("struct Outer<A> { struct Inner<B> { } }\nextension Outer.Inner { typealias Value<C> = A }", 3) == "A B C"
+    assert parameters("extension Box { typealias Value = T }", 1) == ""
+}
+
+/// The properties of the first file that fit, when every file is read once and only looked at again if an alias asks for it.
+priv fn swift_fits(condition: str, codes: Vec<str>) -> str fails { Problem, BadDefinition } {
+    let p = Program.link(parse_definitions("rule x {\nfiled 2026-12-31\nreason \"r\"\nwhen {\nFound is property\nFound $condition\n}\ninfo at Found \"m\"\nswift { bad \"x\" }\n}")?)?
+    p.run_only([0])
+    let files: Vec<SourceFile> = [read_code(.Swift, "$i.swift", codes[i].clone(), false) for i in 0..codes.len()]
+    let glances: Vec<Glance> = []
+    for f in files {
+        let answers = Answers.new()
+        let g = p.glance(f, [0], mut answers)
+        let _ = p.run_sharing(0, f, mut answers)
+        g.take_asked(answers)
+        glances.push(move g)
+    }
+    p.learn_from(move glances, [])
+    let found = [files[0].entities[hit.entity].name.clone() for hit in p.run(0, files[0])]
+    // Otherwise, a check would keep what it found before it knew the aliases.
+    assert found.is_empty() || p.is_unsettled(0)
+    std.text.join(found, " ")
+}
+
+test "rules see what Swift's scopes say about an alias" {
+    let item = "typealias Item = String?"
+    let p = "protocol P { associatedtype Item; var value: Item { get } }\nlet other: Item"
+    assert swift_fits("typed \"String\"", ["$item\n$p"])? == "other"
+    assert swift_fits("is nullable", [p, item.clone()])? == "other"
+    let uses = "let number: Box<Int>.Value = 1\nlet text: Box<String>.Value"
+    assert swift_fits("typed \"Int\"", ["struct Box<T> { typealias Value = T }\n$uses"])? == "number"
+    assert swift_fits("typed \"Int\"", [uses, "struct Box<T> { typealias Value = T }"])? == "number"
+    // An alias in an extension of the protocol isn't the one outside of it, also when that's read from another file.
+    assert swift_fits("typed \"String\"", ["let a: P.Made", "$item\nprotocol P { associatedtype Item }\nextension P { typealias Made = Item }"])? == ""
+}
+
+test "an alias in an extension gets the arguments of the type it extends" {
+    let box = "struct Box<T> { }\nextension Box { typealias Value = T }"
+    assert swift_fits("typed \"Int\"", ["let a: Box<Int>.Value", box.clone()])? == "a"
+    assert swift_fits("typed \"Int\"", ["$box\nlet a: Box<Int>.Value"])? == "a"
+}
+
+test "an associated type hides an alias in extensions in other files" {
+    assert swift_fits("typed \"String\"", ["extension P { var a: Item { b } }\nlet c: Item", "protocol P { associatedtype Item }", "typealias Item = String"])? == "c"
+}
+
+test "comments don't change what an associated type is in" {
+    let p = "// One.\nstruct Before { /* Two. */ let a: Item }\n// Three.\nprotocol P {\n// Four.\nassociatedtype Item\n// Five.\nvar b: Item { get }\ntypealias Made = Item }\n// Six.\nextension P { var c: Item { d } }"
+    assert hidden(.Swift, p) == "b c"
+    let item = "// Seven.\ntypealias Item = String"
+    assert swift_fits("typed \"String\"", ["let a: P.Made\nlet b: Item", "$p\n$item"])? == "b"
+}
+
+test "a long or circular line of protocols is followed to its end" {
+    let code = "protocol P0 { associatedtype Item }\n"
+    for i in 1..1500 {
+        code.push("protocol P$i: P${i - 1} { }\n")
+    }
+    code.push("struct Last: P1499 { let a: Item }\nprotocol A: B { }\nprotocol B: A { }\nstruct C: A { let b: Item }")
+    let f = read_code(.Swift, "a.swift", move code, false)
+    let (from, to) = f.places(PROPERTY)
+    assert [f.shadows_alias(f.part_of(f.at_place(place), TYPE), "Item") for place in from..to] == [true, false]
+}
+
+/// What `all_hidden_names` says for a whole file, as each type's path and the names, in order.
+priv fn names_by_type(code: str) -> str {
+    let read = read_code(.Swift, "a.swift", code.clone(), false)
+    let f: view SourceFile = read.with_aliases()
+    assert f.error_at is .None
+    let out = ["${f.type_path(one.around)}:${one.name}" for one in f.all_hidden_names([e for e in 0..f.entities.len()])]
+    out.sort()
+    std.text.join(out, " ")
+}
+
+test "a file with only some entities knows which names its types get" {
+    let p = "protocol P { associatedtype Item }\n"
+    assert names_by_type("${p}protocol Q: P { }\nstruct A: Q { }\nstruct B: P { typealias Item = Int }\nstruct C { }") == "A:Item P:Item Q:Item"
+    // What follows a type gets its alias, also when that's from an extension.
+    assert names_by_type("${p}protocol Q: P { }\nextension Q { typealias Item = Int }\nstruct A: Q { }") == "A:Item P:Item"
+    assert names_by_type("protocol A: B { }\nprotocol B: A { associatedtype Item }") == "A:Item B:Item"
+    // Only an extension needs the type parameters, and it also gets those around the type.
+    assert names_by_type("struct Box<T> { struct Part<U> { } }\nextension Box { }\nextension Box.Part { }") == "Box.Part:T Box.Part:U Box:T"
+    // The closest type with that name is the one it follows.
+    assert names_by_type("${p}enum Outer { protocol P { associatedtype Inner }\nstruct A: P { } }\nstruct B: P { }") == "B:Item Outer.A:Inner Outer.P:Inner P:Item"
+    assert names_by_type("${p}func f() { struct A: P { } }") == "P:Item"
+}
+
+test "a type parameter somewhere else doesn't change what a type gets" {
+    let p = "protocol P { }\nextension P { typealias Item = Int }\n"
+    for other in ["", "struct Box<Item> { }\n"] {
+        assert names_by_type("$p${other}struct A: P { }\nextension A { }") == ""
+        assert hidden(.Swift, "$p${other}struct A: P { let a: Item }\nextension A { var b: Item { c } }") == ""
+    }
+    // Only the extension of a class gets its type parameters, and not what follows that class.
+    let code = "class Box<T> { }\nextension Box { var a: T { b } }\nclass Part: Box<Int> { let c: T }"
+    assert names_by_type(code) == "Box:T" && hidden(.Swift, code) == "a"
+    let f = read_code(.Swift, "a.swift", move code, false)
+    let part = f.only([e for e in 0..f.entities.len()])
+    let (from, to) = part.places(PROPERTY)
+    assert [part.shadows_alias(part.part_of(part.at_place(place), TYPE), "T") for place in from..to] == [true, false]
+}
+
+test "many types with their own names don't take long" {
+    let code = ""
+    for i in 0..3000 {
+        code.push("struct Box$i<T$i> { typealias Value = T$i }\nextension Box$i { }\nprotocol P$i { associatedtype Item$i }\nstruct S$i: P$i { }\n")
+    }
+    let read = read_code(.Swift, "a.swift", move code, false)
+    let f: view SourceFile = read.with_aliases()
+    let found = f.all_hidden_names([e for e in 0..f.entities.len()])
+    // One for each extension, protocol and type that follows it.
+    assert found.len() == 9000
+    for one in found {
+        let path = f.type_path(one.around)
+        let number = path[(if path.starts_with("Box") { 3 } else { 1 })..].clone()
+        assert one.name == (if path.starts_with("Box") { "T$number" } else { "Item$number" })
+    }
+}

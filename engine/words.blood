@@ -25,7 +25,7 @@ const WORDS_TEXT: str = """
         any {
           all {
             Thing has type Type
-            Type named name
+            Type resolves-to name
           }
           all {
             Thing is property
@@ -57,18 +57,20 @@ const WORDS_TEXT: str = """
       when {
         any {
           all {
-            any {
-              Code has result Result
-              all {
-                Code has type Type
-                Type has result Result
-              }
-            }
-            Result named name
+            Code has result Result
+            Result resolves-to name
+          }
+          all {
+            Code has type Type
+            Type yields name
           }
           all {
             Code is function
             Code inferred name
+          }
+          all {
+            Code is property
+            Code yields name
           }
         }
       }

@@ -480,7 +480,7 @@ priv fn Search.on_this(s: Search, is_type: bool) -> Option<Resolution> {
 }
 
 /// The path of the closest type around `e`, or nothing.
-priv fn SourceFile.scope_at(f: SourceFile, e: u64) -> str {
+pub fn SourceFile.scope_at(f: SourceFile, e: u64) -> str {
     let home = if HOME_MARKS.has(f.entities[e].kind()) { e } else { f.home_of(e) }
     if home == NONE { "" } else { f.type_path(home) }
 }

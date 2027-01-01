@@ -393,12 +393,85 @@ fun load() = listOf("a", "b")       // returns "List"
 - `mop` understands a constructor, a text, number or `true`, a cast, a comparison, a function or property from the
   same file, and Kotlin's own functions such as `listOf`. A call that starts with a capital letter counts as a
   constructor.
-- It doesn't look into other files or libraries, so `val stops = repository.stops()` has no type. Neither does anything
-  that isn't clear, such as an `if` or a chain of calls.
+- It doesn't infer a call's result from another file or a library, so `val stops = repository.stops()` has no type.
+  Neither does anything that isn't clear, such as an `if` or a chain of calls.
 - That's why `not Property typed "Foo"` is also true when the type isn't known. To report something because of the type
   it has, say which types are wrong instead of which are right.
 - `has type` and `has result` only find types that are written down, and `inferred` only the others.
 - `mop facts FILE` shows the types it worked out, as in `inferred=List`.
+
+### Type aliases
+
+A `typealias` gives a type another name. Rules can check the type where the alias is used.
+
+Some conditions follow aliases, including those in other project files. The others are about the code as it's written:
+
+| Condition | Follows aliases |
+|---|---|
+| `typed`, `returns`, `inferred` | yes, also with `function-type` and `tuple`: `Param typed function-type` |
+| `is nullable` | yes, for a type and for what has one |
+| `resolves-to`, `yields` | yes. [They're for a type you've named](#comparing-a-type-yourself) |
+| `is function-type`, `is tuple` | no, only where the type itself is written |
+| `named`, `written`, `has` | no |
+| `extends` | no, only the name in the list of supertypes |
+| `returns-value` | no. With `typealias Done = Unit`, `fun save(): Done` still counts as returning a value |
+
+For example:
+
+```kotlin
+typealias Saved = String?
+typealias Username = Saved
+val name: Username = null
+val copy = name
+```
+
+Both properties are `typed "Username"`, `typed "Saved"`, `typed "String"` and `nullable`. Only `copy` is
+`inferred "String"`. To check the spelling, use `Property has type Type` and `Type named "Username"` or
+`Type written "Username"`. There's just one such `type`, on `name`.
+
+With `typealias Callback<T> = (T) -> Unit` and `typealias OnClick = Callback<Int>`, a parameter of type `OnClick`
+is `typed function-type` and `returns "Unit"`. The parameter's written type `OnClick` has no `input` or `result`.
+The same applies to Swift aliases for function types and tuples.
+
+For example, `kotlin.no-swallowed-cancellation` checks for a broad `catch` in a coroutine. With
+`typealias Failure = Exception` in another file, `catch (e: Failure)` still matches `Catch typed "Exception"`.
+
+Lookup uses the scope and imports where each name appears. It stops at a cycle, after 128 expansions or when there's
+no clear declaration. Swift files are treated as one module. Rules can't see Swift's `associatedtype`. A conformance or
+generic extension split across files can hide a name that mop still takes for an alias.
+
+#### Comparing a type yourself
+
+`typed` and `returns` start from a declaration. For a type inside another one, or a supertype, there's `resolves-to`. It's
+true of the name that's written and of everything that's an alias for:
+
+```
+Property has type Type
+Type has type-argument Item
+Item resolves-to "String"
+```
+
+That finds `List<Username>` as well as `List<String>`. `Class has supertype Parent` with `Parent resolves-to "Base"` is
+`extends` that follows aliases.
+
+`yields` is about what you get from calling something: a function type, or a property or parameter that has one. With
+`typealias Load = () -> Username`, both `val load: Load` and its type yield `"String"`. For functions there's `returns`.
+
+Both take a name, a regex, `function-type` or `tuple`. `resolves-to` needs a type that's written down, and `yields` also
+knows a property's inferred one.
+
+#### Coming from mop 0.2.3
+
+Rules you already have can report more or less than before:
+
+- **Inferred types can be `nullable`, even in a project without aliases.** With `val name: String? = null`, `val copy = name`
+  is `nullable` now too, and so is `fun read() = name`. A rule with `not Property is nullable` no longer finds `copy`.
+  For only a `?` in the code, use `Property has type Type` and `Type written /\?$/`.
+- **`returns` knows inferred function types, also without aliases.** With `val load: () -> String`, `val copy = load` also
+  `returns "String"`.
+- **`typed`, `returns`, `inferred` and `nullable` follow aliases.** With `not`, they find less.
+
+Run `mop check` after updating. Entries in `.mop/ignore` that no longer match anything are pointed out.
 
 ## Comments
 
@@ -472,8 +545,10 @@ folder with `.mop` or `.git`:
 | `Fun used-in team.screen` | Does something that `team.screen` finds use this Kotlin function or Swift type? | name |
 | `Fun used-outside team.screen` | Does something else use it? | name |
 | `State is passed` | Does a call give this Swift property a value by name, as in `Row(isOpen: true)`? | names of the type and property |
+| `Param typed "String"`, and others that [follow type aliases](#type-aliases) | Is the type an alias for this? | name, scope and imports |
 
-They read all of it, also when you check one file or folder. Findings are only reported in what you check.
+These conditions can make `mop` read the whole project even when you check one file or folder. For type comparisons
+alone it searches other files in the same language for aliases. Findings are only reported in what you check.
 
 ### From a call to its function
 
@@ -744,9 +819,10 @@ A rule that runs into one of these finds too little or too much, and nothing say
   `property` or `parameter` to go with it.
 - **When code runs.** A lambda may run now, later, often or never, and [`runs-before`](#order) doesn't know about rounds
   of a loop.
-- **Most types**, unless they're [clear from the file](#types).
+- **Most types**, unless they're [clear from the file](#types). Of a library's type aliases, only the name is known.
 - **Declarations in other files.** `Param has type Type` and `Type named Model` find a class only in the same file. Just
-  the conditions [about the whole project](#one-file-or-the-whole-project) go further, and of those only
+  the conditions [about the whole project](#one-file-or-the-whole-project) go further, such as `typed` for
+  [type aliases](#type-aliases), and of those only
   `Call calls Helper` gives a name to what's there.
 - **Calls that [aren't clear](#from-a-call-to-its-function)**, and the code of libraries.
 

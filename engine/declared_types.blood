@@ -1,0 +1,167 @@
+namespace mop
+
+// Which declaration in the project a type's name is to: an ordinary type or an alias. This only finds the declaration;
+// what an alias stands for is in `aliases.blood`.
+
+/// A declaration that a type's name can be to. Ordinary types can hide an alias.
+pub struct TypeName {
+    path: str
+    /// The index fills in this and `file`, because only few names get that far.
+    package: str = ""
+    lang: Lang
+    file: u64 = NONE
+    /// For an associated type, this is its protocol.
+    entity: u64
+    alias: bool
+    associated: bool = false
+    hidden: bool
+    restricted: bool
+    local: u64
+    end: u64
+}
+
+pub fn type_names(seen: SourceFile) -> Vec<TypeName> {
+    let f: view SourceFile = seen.with_aliases()
+    let out: Vec<TypeName> = []
+    for kind in DECLARED_TYPES {
+        let (from, to) = f.places(kind)
+        for place in from..to {
+            out.push(f.type_name_of(f.at_place(place)))
+        }
+    }
+    // An associated type also hides an alias in an extension of its protocol that's in another file.
+    for one in f.hidden_names {
+        let n = f.type_name_of(one.around)
+        n.path = "${n.path}.${one.name}"
+        // The name can be an alias's, but it isn't one itself.
+        n.alias = false
+        n.associated = true
+        out.push(move n)
+    }
+    out
+}
+
+priv const DECLARED_TYPES: [u64; 8] = [TYPE_ALIAS, term("class"), term("interface"), term("object"), term("enum"), term("struct"), term("protocol"), term("actor")]
+
+priv fn SourceFile.type_name_of(f: SourceFile, i: u64) -> TypeName {
+    let parent = f.entities[i].parent()
+    let local = NONE
+    if parent != NONE && !HOME_MARKS.has(f.entities[parent].kind()) {
+        local = f.block_of(i)
+        if local == NONE {
+            local = parent
+        }
+    }
+    TypeName {
+        path: f.type_path(i), lang: f.lang, entity: i, alias: f.entities[i].kind() == TYPE_ALIAS
+        hidden: f.is_unseen(i), restricted: parent != NONE && (f.has_modifier(i, "private") || f.has_modifier(i, "protected"))
+        local, end: if local == NONE { NONE } else { f.entities[local].next() }
+    }
+}
+
+/// Declarations of types by their last name. Whoever fills it decides which names are worth keeping, but then needs every
+/// declaration with such a name, because they can hide each other.
+pub struct TypeIndex {
+    names: Vec<TypeName> = []
+    by_name: Map<str, Vec<u64>> = Map.new()
+}
+
+pub fn TypeIndex.len(index: TypeIndex) -> u64 {
+    index.names.len()
+}
+
+pub fn TypeIndex.is_empty(index: TypeIndex) -> bool {
+    index.names.is_empty()
+}
+
+pub fn TypeIndex.at(index: TypeIndex, i: u64) -> view TypeName {
+    index.names[i]
+}
+
+pub fn TypeIndex.add(mut index: TypeIndex, file: u64, package: str, move names: Vec<TypeName>) {
+    for one in move names {
+        one.file = file
+        one.package = package.clone()
+        index.by_name.push_entry(last_segment(one.path), index.names.len())
+        index.names.push(one)
+    }
+}
+
+/// A larger rank means a closer declaration. An explicit import hides the same name in the package,
+/// even if what it imports is outside the project.
+priv fn TypeName.rank(n: TypeName, f: SourceFile, me: u64, at: u64, scope: str, written: str, imported: str) -> u64 {
+    if n.lang != f.lang || (n.hidden && n.file != me) {
+        return 0
+    }
+    if n.local != NONE {
+        // Local scopes come after every possible path length. Later enclosing blocks are closer.
+        return if n.file == me && n.local < at && at < n.end && last_segment(n.path) == written { PER_FILE + 5 + n.local } else { 0 }
+    }
+    if n.package == f.package && n.path.ends_with(".$written") {
+        let outer: view str = n.path[..n.path.len() - written.len() - 1]
+        if is_around(outer, scope) {
+            return 5 + outer.len()
+        }
+    }
+    if n.restricted && (!n.path.contains(".") || !is_around(n.path[..std.text.rfind(n.path, ".") ?? 0], scope)) {
+        return 0
+    }
+    let full = if n.package.is_empty() { n.path.clone() } else { "${n.package}.${n.path}" }
+    if !imported.is_empty() {
+        return if full == imported { 4 } else { 0 }
+    }
+    if n.package == f.package && n.path == written {
+        return if n.hidden && n.file == me { 4 } else { 3 }
+    }
+    if f.lang == .Kotlin {
+        if written == full && !n.package.is_empty() {
+            return 2
+        }
+        for i in f.imports {
+            if i.name.is_empty() && (is_member(i.path, written, full) || (i.path.ends_with(".*") && is_member(i.path[..i.path.len() - 2], written, full))) {
+                return 1
+            }
+        }
+    }
+    0
+}
+
+/// The number of the declaration that `written` is to, or `NONE` when that's a type parameter, an associated type, several
+/// declarations that are equally close or nothing in the index.
+///
+/// `at` is where it's written in `f`, and `number` is what that is in the whole file, if `f` is only a part of it. `me` is
+/// the number of that file.
+pub fn TypeIndex.lookup(index: TypeIndex, f: SourceFile, me: u64, at: u64, number: u64, written: str) -> u64 {
+    let head: view str = written[..written.find(".") ?? written.len()]
+    let imported = ""
+    for i in f.imports {
+        if !i.name.is_empty() && i.name == head {
+            if !imported.is_empty() {
+                return NONE
+            }
+            imported = "${i.path}${written[head.len()..]}"
+        }
+    }
+    let last = last_segment(written)
+    let other = if imported.is_empty() { last.clone() } else { last_segment(imported) }
+    let keys: Vec<str> = if last == other { [last] } else { [last, other] }
+    if !keys.any({ k => index.by_name.contains(k) }) || f.shadows_alias(at, head) {
+        return NONE
+    }
+    let scope = f.scope_at(at)
+    let best: u64 = 0
+    let found = NONE
+    for name in keys {
+        let .Some(same) = index.by_name.get_view(name) else { continue }
+        for i in same {
+            let rank = index.names[i].rank(f, me, number, scope, written, imported)
+            if rank > best {
+                best = rank
+                found = i
+            } else if rank == best {
+                found = NONE
+            }
+        }
+    }
+    if found != NONE && !index.names[found].associated { found } else { NONE }
+}

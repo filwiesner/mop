@@ -1,0 +1,48 @@
+namespace mop
+
+/// The properties of the first file that are typed `name`, both with the other files and with everything in one file.
+priv fn properties_typed(name: str, uses: str, types: str) -> str fails { Problem, BadDefinition } {
+    let p = Program.link(parse_definitions("rule x {\nfiled 2026-12-31\nreason \"r\"\nwhen {\nFound is property\nFound typed \"$name\"\n}\ninfo at Found \"m\"\nswift { bad \"x\" }\n}")?)?
+    let found = ""
+    let both: Vec<Vec<str>> = [[uses.clone(), types.clone()], ["$uses\n$types"]]
+    for codes in both {
+        let files: Vec<SourceFile> = [read_code(.Swift, "$i.swift", codes[i].clone(), false) for i in 0..codes.len()]
+        p.learn(files)
+        let names = std.text.join([files[0].entities[hit.entity].name.clone() for hit in p.run(0, files[0])], " ")
+        assert codes.len() == 2 || found == names
+        found = names
+    }
+    found
+}
+
+/// The same for what calling a property gives.
+priv fn properties_yielding(name: str, code: str) -> str fails { Problem, BadDefinition } {
+    let p = Program.link(parse_definitions("rule x {\nfiled 2026-12-31\nreason \"r\"\nwhen {\nFound is property\nFound yields \"$name\"\n}\ninfo at Found \"m\"\nswift { bad \"x\" }\n}")?)?
+    let f = read_code(.Swift, "a.swift", code.clone(), false)
+    p.learn([read_code(.Swift, "a.swift", code.clone(), false)])
+    std.text.join([f.entities[hit.entity].name.clone() for hit in p.run(0, f)], " ")
+}
+
+test "an alias in a generic type keeps its arguments when it names another" {
+    let box = "struct Box<T> { typealias Value = T\ntypealias Copy = Value\ntypealias Again = Copy\ntypealias Maker = () -> Value\ntypealias Of<U> = T\ntypealias Both = Of<Bool>\ntypealias Text = Box<String>.Value }"
+    assert properties_typed("Int", "let a: Box<Int>.Copy\nlet b: Box<Int>.Again\nlet c: Box<Int>.Both\nlet d: Box<Int>.Text\nlet e: Box<String>.Copy", box)? == "a b c"
+    assert properties_typed("String", "let d: Box<Int>.Text\nlet e: Box<String>.Copy", box)? == "d e"
+    assert properties_yielding("String", "$box\nlet make: Box<String>.Maker\nlet other: Box<Int>.Maker")? == "make"
+    assert properties_typed("Int", "let a: Box<Int>.Copy = 1", "struct Box<T> { typealias Value = T }\nextension Box { typealias Copy = Value }")? == "a"
+}
+
+test "an alias in a nested type keeps the arguments of the types around it" {
+    let outer = "struct Outer<A> { struct Inner<B> { typealias First = A\ntypealias Second = B }\ntypealias One = Inner<Bool>.First\ntypealias Two = Inner<Bool>.Second }"
+    assert properties_typed("Int", "let a: Outer<Int>.One\nlet b: Outer<Int>.Two", outer)? == "a"
+    assert properties_typed("Bool", "let a: Outer<Int>.One\nlet b: Outer<Int>.Two", outer)? == "b"
+}
+
+test "a type parameter never stands for another one with the same name" {
+    assert properties_typed("Int", "let a: Box<Int>.Copy", "struct Other<T> { typealias Value = T }\nstruct Box<T> { typealias Copy = Other.Value }")? == ""
+    assert properties_typed("Int", "let a: Same<Int>", "struct Box<T> { typealias Value = T }\ntypealias Same<T> = Box.Value")? == ""
+    assert properties_typed("Int", "let a: Outer<Int>.Copy", "struct Outer<T> { struct Inner<T> { typealias Value = T }\ntypealias Copy = Inner.Value }")? == ""
+    // An alias that's closer than the type parameter.
+    let inner = "struct Outer<T> { struct Inner { typealias T = String\ntypealias Value = T }\ntypealias Copy = Inner.Value }"
+    assert properties_typed("Int", "let a: Outer<Int>.Copy", inner)? == ""
+    assert properties_typed("String", "let a: Outer<Int>.Copy", inner)? == "a"
+}

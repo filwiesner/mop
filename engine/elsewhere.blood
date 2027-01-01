@@ -15,6 +15,7 @@ pub fn Program.asks_for_calls(p: Program) -> bool {
 
 /// Says which rules will run, so that nothing is worked out for those that don't.
 pub fn Program.run_only(mut p: Program, rules: Vec<u64>) {
+    p.asks_aliases = rules.any({ r => p.follows_aliases(r) })
     if !p.asks_for_calls() {
         return
     }
@@ -40,6 +41,11 @@ pub fn Program.hold(mut p: Program, move f: SourceFile) {
         p.held.insert(n, p.files.len())
         p.files.push(move f)
     }
+}
+
+/// The number of a file that there was a glance at.
+pub fn Program.number_of(p: Program, path: str) -> u64 {
+    p.numbers.lookup(path) ?? NONE
 }
 
 /// The paths of the files with functions that something asked about, apart from those that are here already. They're only
