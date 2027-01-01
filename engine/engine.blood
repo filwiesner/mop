@@ -2039,7 +2039,8 @@ priv fn Program.holds(p: Program, a: Atom, f: SourceFile, s: u64, mut answers: A
         // Names of types are looked up through the imports.
         .Named => if TYPE_NAME_MARKS.has(e.kind()) { p.is_named(a, f, e.name, mut answers) } else { p.text_matches(a, f.short_name(s), mut answers) }
         .Written => p.text_matches(a, f.written(s), mut answers)
-        .Calls => e.kind() == CALL && p.is_named(a, f, e.name, mut answers)
+        // `Thread.sleep()` on a parameter called `Thread` isn't Java's, unless a rule only asks for what's written.
+        .Calls => e.kind() == CALL && p.is_named(a, f, e.name, mut answers) && (a.pattern != NONE || !a.text.contains(".") || a.text == e.name || !f.is_on_value(s))
         .CouldCall => e.kind() == CALL && p.could_be_named(a, f, s, mut answers)
         .CallsMatching => p.calls_a(a.text, f, s)
         .UsedIn => p.is_used(a, f, s)

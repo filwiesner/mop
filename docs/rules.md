@@ -452,8 +452,9 @@ not {
 - Swift macros are `macro`, named without the `#`: `Code is macro` and `Code named "Preview"` find `#Preview { }`.
 - Names with dots are looked up through the file's imports, so `typed "androidx.compose.ui.Modifier"` doesn't find another
   library's `Modifier`.
-- `mop` 0.2.3 overlooks Kotlin's implicit `java.lang` import. `calls "java.lang.Thread.sleep"` misses `Thread.sleep(1)`.
-  Write `calls /^(java\.lang\.)?Thread\.sleep$/` to find both.
+- What Kotlin imports by itself counts too: `calls "java.lang.Thread.sleep"` finds `Thread.sleep(1)`, unless `Thread` is
+  a parameter or property there. An import such as `import x.Thread` goes first. `mop` 0.2.3 and older miss it, so write
+  `calls /^(java\.lang\.)?Thread\.sleep$/` for those.
 - The `subject` of a documentation tag is compared as it's written. `IOException` and `java.io.IOException` aren't the
   same there, so a rule that compares it with a type's name can miss some.
 - A rule that takes too long in a file is left out there, and `mop check` lists the file as "not fully checked". That

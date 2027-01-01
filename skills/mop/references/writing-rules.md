@@ -130,7 +130,7 @@ Ask for these with `has`. `mop` refuses most other combinations, because they ca
 | Thing | Parts |
 |---|---|
 | `function` | `parameter`, `result`, `body`, `receiver` for an extension |
-| Kotlin `class` | `parameter` for the primary constructor. `mop` 0.2.3 rejects `has parameter` on a secondary `constructor` |
+| Kotlin `class` | `parameter` for the primary constructor. A secondary `constructor` has its own, which `mop` 0.2.3 and older reject |
 | `call` | `receiver`, `argument`, and `lambda` for one after the `)` |
 | `argument` | `lambda` |
 | `reference` | `receiver`, such as `view` in `view.text` |
@@ -256,8 +256,8 @@ put `Call calls Helper` outside of the `not`.
 
 **Only `call`s are calls.** A name without `()` is a `reference`.
 
-**`mop` 0.2.3 misses Kotlin's implicit `java.lang` import.** `calls "java.lang.Thread.sleep"` misses `Thread.sleep(1)`. Write
-`calls /^(java\.lang\.)?Thread\.sleep$/`.
+**`mop` 0.2.3 and older miss Kotlin's implicit `java.lang` import.** There, `calls "java.lang.Thread.sleep"` misses
+`Thread.sleep(1)`. Write `calls /^(java\.lang\.)?Thread\.sleep$/`.
 
 **Names in documentation are compared as they're written.** `@throws java.io.IOException` and `throw IOException()`
 don't match in `Subject named New`. Don't rebuild that comparison out of regexes. Tell the person that the rule needs
