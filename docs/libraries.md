@@ -91,8 +91,8 @@ None of that makes `mop test` fail. It has one line for each reason, and `mop te
 note: Example.swift.mop:12 and 340 more: mop doesn't use functions that are called on an object yet
 ```
 
-`mop` reads the files each time it runs. That takes no time for a few hundred functions, but 96,000 lines of Apple's own
-interfaces added about 0.2 seconds and 75 MB. So leave out modules that no rule needs.
+`mop` only reads the files for the languages in your project, and only when a rule asks for types. Large files are fine:
+93,000 lines of Apple's own interfaces take about 15 milliseconds and 30 MB.
 
 ## When there's no type
 
@@ -107,7 +107,7 @@ A rule says that code is wrong because of these types, so there's none whenever 
   type that extends something, an extension or a Kotlin lambda. An import of the library's function by its name goes
   before others in the package, as in Kotlin itself.
 
-To look for those, `mop check FILE` reads the whole project when rules that ask for types run.
+When `FILE` uses such a type, `mop check FILE` also looks for those in the rest of the project.
 
 ## Limits
 

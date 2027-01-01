@@ -52,7 +52,7 @@ test "a look that failed is tried again within an hour" {
 }
 
 test "mop looks for newer rules when it can't tell when it last did" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
         let dir = std.r#test.TempDir.with_prefix("mop")?
         defer std.r#test.TempDir.close_quiet(move dir)
         assert is_due(dir.path(), DAY_NS) && !is_due(dir.path(), NEVER)
@@ -65,7 +65,7 @@ test "mop looks for newer rules when it can't tell when it last did" {
 }
 
 test "rules are only remembered for later where that's allowed" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
         let dir = std.r#test.TempDir.with_prefix("mop")?
         defer std.r#test.TempDir.close_quiet(move dir)
         let l = Library { program: Program.link(parse_definitions(definition("one", "is"))?)?, url: "git@example.com:a/b.git", commit: "1" }
@@ -137,7 +137,7 @@ priv fn commit_all(repo: str) needs { std.sys.Env, std.sys.Process } fails { Sto
 }
 
 test "rules come from Git, and ones that don't work are never used" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
         let dir = std.r#test.TempDir.with_prefix("mop")?
         defer std.r#test.TempDir.close_quiet(move dir)
         let repo = std.path.join(portable(dir.path()), "repo")
@@ -171,7 +171,7 @@ test "rules come from Git, and ones that don't work are never used" {
 }
 
 test "only the mop-rules folder of a repository is shared" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
         let dir = std.r#test.TempDir.with_prefix("mop")?
         defer std.r#test.TempDir.close_quiet(move dir)
         let repo = std.path.join(portable(dir.path()), "repo")
@@ -218,7 +218,7 @@ test "only the mop-rules folder of a repository is shared" {
 }
 
 test "rules that are never looked for only change when asked" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
         let dir = std.r#test.TempDir.with_prefix("mop-never")?
         defer std.r#test.TempDir.close_quiet(move dir)
         let repo = std.path.join(portable(dir.path()), "rules")
@@ -246,7 +246,7 @@ test "rules that are never looked for only change when asked" {
 }
 
 test "pinned rules stay the same until the line changes" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
         let dir = std.r#test.TempDir.with_prefix("mop")?
         defer std.r#test.TempDir.close_quiet(move dir)
         let repo = std.path.join(portable(dir.path()), "repo")
@@ -296,7 +296,7 @@ test "a line can pin rules to a commit" {
 }
 
 test "a project's own rules can use shared ones" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
         let dir = std.r#test.TempDir.with_prefix("mop")?
         defer std.r#test.TempDir.close_quiet(move dir)
         let shared = Program.link(parse_definitions("matcher team.fn(Fun) {\nreason \"r\"\nwhen {\nFun is function\n}\n}\n")?)?
@@ -309,7 +309,7 @@ test "a project's own rules can use shared ones" {
 }
 
 test "shared rules that don't fit a project's own are left for later" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
         let dir = std.r#test.TempDir.with_prefix("mop")?
         defer std.r#test.TempDir.close_quiet(move dir)
         let repo = std.path.join(portable(dir.path()), "repo")
@@ -379,7 +379,7 @@ test "a diff says which lines are new" {
 }
 
 test "the hook is a real file, and never replaces another one" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
         let dir = std.r#test.TempDir.with_prefix("mop")?
         defer std.r#test.TempDir.close_quiet(move dir)
         let repo = portable(dir.path())
@@ -433,7 +433,7 @@ test "rules are loaded from the folder that a config means" {
 }
 
 test "a folder that looks like a repository isn't used as one" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
         let dir = std.r#test.TempDir.with_prefix("mop")?
         defer std.r#test.TempDir.close_quiet(move dir)
         let repo = std.path.join(portable(dir.path()), "repo")

@@ -475,9 +475,13 @@ pub fn Reading.finish(move r: Reading) -> SourceFile {
     // Most entities have none, and the others share a few.
     let modifiers: Vec<Vec<str>> = [[]]
     let of_kind: Vec<Vec<u32>> = [[] for _ in 0..KIND_COUNT]
+    let declared: Vec<u64> = []
     for i in 0..r.entities.len() {
         let e = r.entities[i]
         let kind = known_term(mut terms, e.kind)
+        if kind == PROPERTY || kind == PARAMETER || kind == FUNCTION {
+            declared.push(i)
+        }
         let marks = NO_MARKS.with(kind)
         if TYPE_MARKS.has(kind) {
             marks = marks.with(TYPE_DECLARATION)
@@ -533,6 +537,10 @@ pub fn Reading.finish(move r: Reading) -> SourceFile {
         }
         starts.push(by_kind.len().to_u32())
     }
+    let names = NameFilter.new(declared.len())
+    for i in declared {
+        names.add(r.entities[i].name)
+    }
     SourceFile {
         path: r.path.clone()
         lang: r.lang
@@ -551,6 +559,7 @@ pub fn Reading.finish(move r: Reading) -> SourceFile {
         src: std.mem.take(mut r.src)
         by_kind
         starts
+        declared: names
     }
 }
 

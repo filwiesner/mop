@@ -126,7 +126,8 @@ pub struct BadDefinition {
     pub problem: Problem
 }
 
-pub fn Program.link(move definitions: Vec<Definition>, declared: Vec<DeclarationFile> = []) -> Program fails { BadDefinition } {
+pub fn Program.link(move definitions: Vec<Definition>, move declared: Vec<DeclarationFile> = []) -> Program fails { BadDefinition } {
+    let has_declarations = !declared.is_empty()
     let originals = definitions.clone()
     definitions.append_move(own_words())
     fill_in(mut definitions)?
@@ -156,7 +157,7 @@ pub fn Program.link(move definitions: Vec<Definition>, declared: Vec<Declaration
     let asks = definitions.any({ d => asks_for_uses(d) })
     let outlines = [by_name.lookup(outline_of(d.name)) ?? NONE for d in definitions]
     let p = Program { definitions, originals, patterns, by_name, outlines, asks_for_uses: asks, called_in, reports_away, declarations: Declarations.new(declared) }
-    if !declared.is_empty() {
+    if has_declarations {
         p.infer = p.inferring()
         p.asks_for_types = !p.infer.is_empty() || p.asks_for_calls()
     }
@@ -670,18 +671,35 @@ priv fn Program.inferring(p: Program) -> Set<u64> {
     out
 }
 
+/// The languages of the examples that can depend on what functions of libraries return, from definition `from` on.
+pub fn Program.types_in_examples(p: Program, from: u64) -> Vec<Lang> {
+    let out: Vec<Lang> = []
+    for i in from..p.originals.len() {
+        if p.depends_on_types(i) {
+            out.append_move([e.lang for e in p.definitions[i].examples if !out.contains(e.lang)])
+        }
+    }
+    out
+}
+
+/// Whether what a definition finds can depend on the type that a call gives, also to know which function another call is to.
+pub fn Program.depends_on_types(p: Program, i: u64) -> bool {
+    p.infer.contains(i) || p.behind(p.definitions[i].name).any({ n => p.find(n) is .Some(k) && !p.definitions[k].follows_calls_in().is_empty() })
+}
+
 /// What a file has to do with the functions of libraries.
 @derive(std.Default)
 pub struct LibraryNames {
     /// What it declares with the name of something in a library.
-    declares: Vec<str> = []
+    declares: Vec<(Lang, str)> = []
     /// What others could declare that changes a type in this one.
-    doubts: Vec<str> = []
+    doubts: Vec<(Lang, str)> = []
 }
 
-/// Empty when no rule asks for types.
-pub fn Program.library_names(p: Program, f: SourceFile) -> LibraryNames {
-    if p.asks_for_types { LibraryNames { declares: p.declarations.declared_like(f), doubts: p.declarations.doubts(f) } } else { LibraryNames {} }
+/// Empty when no rule asks for types. `answers` are from running the rules on the file, because those often don't get to where
+/// they'd ask.
+pub fn Program.library_names(p: Program, f: SourceFile, answers: Answers) -> LibraryNames {
+    if p.asks_for_types { LibraryNames { declares: p.declarations.declared_like(f), doubts: if answers.has_asked_for_types { p.declarations.doubts(f) } else { [] } } } else { LibraryNames {} }
 }
 
 /// Takes the names in every file of the project, and says for which of them a library's function turned out to be one of the
@@ -742,15 +760,17 @@ priv fn Program.could_find(p: Program, k: u64, f: SourceFile, mut answers: Answe
     answers.has_given_up() || could
 }
 
-/// Whether checking one file takes facts from the others.
+/// Whether checking one file takes facts from the others. What functions of libraries return only takes names from them, and
+/// only when a file uses such a type.
 pub fn Program.needs_project(p: Program) -> bool {
-    !p.follows.is_empty() || p.asks_for_calls() || p.asks_for_types
+    !p.follows.is_empty() || p.asks_for_calls()
 }
 
 /// Works out what `calls` refers to in a project.
 pub fn Program.learn(mut p: Program, files: Vec<SourceFile>) {
-    p.declarations.in_project = Set.new()
-    let _ = p.learn_names([p.library_names(f) for f in files])
+    p.declarations.read_alone()
+    p.declarations.forget_project()
+    let _ = p.learn_names([p.library_names(f, Answers.new()) for f in files])
     let glances: Vec<Glance> = []
     for f in files {
         let answers = Answers.new()
@@ -1484,6 +1504,8 @@ pub struct Answers {
     /// Whether the file has a Kotlin `fun B.() { }` without a name.
     has_unnamed: bool = false
     casts: Vec<Cast> = []
+    /// Whether something asked for the type of a call.
+    pub has_asked_for_types: bool = false
     /// The functions that calls are to, once something asks, by the numbers of the calls as `Ref` has them.
     pub targets: Map<u64, Resolution> = Map.new()
     /// What's known about the other files that calls lead to, by their places in `files`.
@@ -2101,6 +2123,7 @@ priv fn Program.holds(p: Program, a: Atom, f: SourceFile, s: u64, mut answers: A
         .UsedOutside => p.is_used(a, f, s)
         .Uses => p.uses_name(a, f, s, e.next(), mut answers)
         .Inferred => {
+            answers.has_asked_for_types = true
             let type = f.inferred_type(s, p.declarations)
             let left = MOST_ALIASES
             // Mop's own words and names never match each other.

@@ -6,7 +6,7 @@ pub const CONFIG_FILE: str = ".mop/config"
 const RULES_FOLDER: str = "mop-rules"
 
 /// Where copies of those go. It needs another name when the same commit should be read again.
-const CACHE_FOLDER: str = "rules-and-declarations"
+const CACHE_FOLDER: str = "rules-with-declarations"
 
 const HOUR_NS: i64 = 3_600_000_000_000
 /// How old a look for newer rules can get before the next one, unless the config says.
@@ -216,7 +216,7 @@ pub fn check_example_order(definitions: Vec<Definition>) fails { Stop } {
 }
 
 /// Reads and tests every `.mop` file under `path`, and the declarations of libraries there. They can use what's in `shared`.
-pub fn compile(path: str, shared: Program) -> Program needs { std.sys.Fs } fails { Stop } {
+pub fn compile(path: str, shared: Program) -> Program needs { std.sys.Fs, std.tasks.Tasks } fails { Stop } {
     let files: Vec<(str, str)> = []
     let w = walk.Walk.new(walk.Options.new([std.path.OsPath.from_str(path)]))
     while w.next() is .Some(e) {
@@ -235,8 +235,9 @@ pub fn compile(path: str, shared: Program) -> Program needs { std.sys.Fs } fails
     if files.is_empty() {
         fail Stop { why: "there are no .mop files in $path" }
     }
-    let p = read_rules(portable(path), files, shared)?
+    let p = read_rules(portable(path), move files, shared)?
     p.check_sense()?
+    p.declarations.read(p.types_in_examples(shared.authored().len()))
     let wrong = p.failing_examples(shared.authored().len())
     if !wrong.is_empty() {
         fail Stop { why: std.text.join(wrong, "\n") }
@@ -258,18 +259,18 @@ pub fn rules_at(folder: str, version: str, shared: Program) -> Program needs { s
             files.push(("$version:$name", git(["-C", folder.clone(), "show", "$version:./$name"], 30, false)?))
         }
     }
-    read_rules("$version:", files, shared)?
+    read_rules("$version:", move files, shared)?
 }
 
 /// What's in `files`, which are names with their text and start with `folder`.
-priv fn read_rules(folder: str, files: Vec<(str, str)>, shared: Program) -> Program fails { Stop } {
+priv fn read_rules(folder: str, move files: Vec<(str, str)>, shared: Program) -> Program fails { Stop } {
     let all: Vec<Definition> = []
     let declared: Vec<DeclarationFile> = []
-    for (file, text) in files {
+    for (file, text) in move files {
         let inner = std.text.strip_prefix(file, folder) ?? file
         let name = (std.text.strip_prefix(inner, "/") ?? inner).clone()
         if declaration_lang(name) is .Some(_) {
-            declared.push(DeclarationFile { file: name, text: text.clone() })
+            declared.push(DeclarationFile { file: name, text })
             continue
         }
         let found = try {
@@ -289,7 +290,7 @@ priv fn read_rules(folder: str, files: Vec<(str, str)>, shared: Program) -> Prog
             all.push(move mine)
         }
     }
-    combine(shared, all, declared)?
+    combine(shared, all, move declared)?
 }
 
 /// Gives private matchers a name that only their own file uses: `callback` becomes `callback in kotlin.mop of rules`.
@@ -374,7 +375,7 @@ pub fn is_address(source: str) -> bool {
 /// Everything a project's `sources` come to, and the Git repositories among them. A folder's rules
 /// can use those from the sources before it. When the newest shared rules don't fit the project's own,
 /// such as when both define the same name, it uses the last ones that did. `max_age` is for `fetch_rules`.
-pub fn load_sources(root: str, sources: Vec<str>, cache: str, max_age: i64) -> (Program, Vec<Library>) needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process } fails { Stop, std.Malformed } {
+pub fn load_sources(root: str, sources: Vec<str>, cache: str, max_age: i64) -> (Program, Vec<Library>) needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.tasks.Tasks } fails { Stop, std.Malformed } {
     let newest: Vec<Library> = []
     for s in sources {
         if is_address(s) {
@@ -423,14 +424,14 @@ pub fn load_sources(root: str, sources: Vec<str>, cache: str, max_age: i64) -> (
 
 /// The rules of all `sources`. Those in the project's own folders are as they were at the Git version `at`, or as
 /// they are now without one.
-pub fn put_together(root: str, sources: Vec<str>, fetched: Vec<Library>, at: str) -> Program needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { Stop } {
+pub fn put_together(root: str, sources: Vec<str>, fetched: Vec<Library>, at: str) -> Program needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.tasks.Tasks } fails { Stop } {
     let program = Program.empty()
     for s in sources {
         let is_fetched = false
         for l in fetched {
             if l.url == s {
                 is_fetched = true
-                program = combine(program, l.program.authored(), l.program.declarations.files)?
+                program = combine(program, l.program.authored(), l.program.declarations.files.clone())?
             }
         }
         if !is_fetched {
@@ -454,27 +455,27 @@ priv fn kept_file(url: str, root: str, cache: str) -> str {
 /// because a sandbox may not allow it.
 fn Library.keep_for(l: Library, root: str, cache: str) -> bool needs { std.sys.Fs } {
     let file = kept_file(l.url, root, cache)
-    if read_copy(file, l.url) is .Some(k) && k.commit == l.commit {
-        return true
-    }
     try {
+        // The same commit has the same rules, so there's no need to look at those.
+        if std.sys.Fs.exists(file)? && std.sys.Fs.read_text(file)?.starts_with("# ${l.commit}\n") {
+            return true
+        }
         std.sys.Fs.make_dir_all(std.path.join(repository_cache(cache, l.url), "used-by"))?
         std.sys.Fs.write_atomic(file, std.bytes.of_str(copy_text(l.commit, l.program.authored(), l.program.declarations.files)))?
         true
     } catch {
-        std.sys.IoError { .. } => false
+        std.sys.IoError { .. } | std.Malformed { .. } => false
     }
 }
 
-/// Everything in one text that can be read like a `.mop` file. Declarations go first, in comments. Above each definition is
-/// the file it's from, for the private ones.
+/// Everything in one text. Declarations go first, as they are, each after a line with its file and length. Above each
+/// definition is the file it's from, for the private ones.
 priv fn copy_text(commit: str, definitions: Vec<Definition>, declared: Vec<DeclarationFile>) -> str {
     let text = "# $commit\n"
     for d in declared {
-        text.push("$DECLARATIONS_FROM${d.file}\n")
-        for line in d.text.lines() {
-            text.push("$DECLARED$line\n")
-        }
+        text.push("$DECLARATIONS_FROM${d.text.len()} ${d.file}\n")
+        text.push(d.text)
+        text.push("\n")
     }
     for d in definitions {
         text.push("\n$FROM_FILE${d.file}\n${d.text}\n")
@@ -482,25 +483,26 @@ priv fn copy_text(commit: str, definitions: Vec<Definition>, declared: Vec<Decla
     text
 }
 
-/// The declarations at the start of a copy.
-priv fn declarations_in(text: str) -> Vec<DeclarationFile> {
+/// The declarations at the start of a copy, and the rest, which can be read like a `.mop` file.
+priv fn declarations_in(text: str) -> (Vec<DeclarationFile>, str) fails { NotFound, std.Malformed, std.Overflow } {
     let out: Vec<DeclarationFile> = []
-    let lines = text.lines()
-    for i in 1..lines.len() {
-        let line = lines[i]
-        if line.starts_with(DECLARATIONS_FROM) {
-            out.push(DeclarationFile { file: line[DECLARATIONS_FROM.len()..].clone(), text: "" })
-        } else if line.starts_with(DECLARED) && !out.is_empty() {
-            out[out.len() - 1].text.push("${line[DECLARED.len()..]}\n")
-        } else {
-            break
+    let at = text.find("\n")? + 1
+    while text[at..].starts_with(DECLARATIONS_FROM) {
+        let length = at + DECLARATIONS_FROM.len()
+        let space = text.find_from(" ", length)?
+        let start = text.find_from("\n", space)? + 1
+        let end = start + std.num.min(std.num.parse_u64(text[length..space])?, text.len())
+        if end >= text.len() || !text.is_char_boundary(end) {
+            fail NotFound {}
         }
+        out.push(DeclarationFile { file: text[space + 1..start - 1].clone(), text: text[start..end].clone() })
+        at = end + 1
     }
-    out
+    (out, text[at..].clone())
 }
 
 /// A program with more definitions and declarations, which were read separately.
-pub fn combine(program: Program, second: Vec<Definition>, declared: Vec<DeclarationFile>) -> Program fails { Stop } {
+pub fn combine(program: Program, second: Vec<Definition>, move declared: Vec<DeclarationFile>) -> Program fails { Stop } {
     let first = program.authored()
     let all = first.clone()
     for d in second {
@@ -508,8 +510,14 @@ pub fn combine(program: Program, second: Vec<Definition>, declared: Vec<Declarat
         all.push(d.clone())
     }
     let files = program.declarations.files.clone()
-    files.append_move(declared.clone())
-    link(move all, files)?
+    let has_new = !declared.is_empty()
+    files.append_move(declared)
+    let out = link(move all, move files)?
+    if !has_new {
+        // They don't have to be read again.
+        out.declarations = program.declarations.clone()
+    }
+    out
 }
 
 /// `file:line` for a line of a definition, or just its name when it isn't from a file.
@@ -524,13 +532,13 @@ pub fn only_own_words() -> Program fails { Stop } {
     link([], [])?
 }
 
-priv fn link(move all: Vec<Definition>, declared: Vec<DeclarationFile>) -> Program fails { Stop } {
+priv fn link(move all: Vec<Definition>, move declared: Vec<DeclarationFile>) -> Program fails { Stop } {
     let places: Map<str, str> = Map.new()
     for d in all {
         places.insert(d.name.clone(), d.place.clone())
     }
     try {
-        Program.link(move all, declared)?
+        Program.link(move all, move declared)?
     } catch {
         BadDefinition { name, problem } => fail Stop { why: "${at_line(name, places.lookup(name) ?? "", problem.line)}: ${problem.why}" }
     }
@@ -602,7 +610,7 @@ pub fn newest_commit(address: str, folder: str, interactive: bool) -> str needs 
 /// last look was `max_age` nanoseconds ago, so always with 0, and only when there's no copy with `NEVER`.
 /// If those can't be fetched or don't work, the copy stays in use. Ones pinned to a commit never change,
 /// so they're only fetched once.
-pub fn fetch_rules(url: str, cache: str, max_age: i64) -> Library needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process } fails { Stop, std.Malformed } {
+pub fn fetch_rules(url: str, cache: str, max_age: i64) -> Library needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.tasks.Tasks } fails { Stop, std.Malformed } {
     let dir = repository_cache(cache, url)
     let file = std.path.join(dir, "rules.mop")
     let copy = read_copy(file, url)
@@ -627,7 +635,7 @@ pub fn fetch_rules(url: str, cache: str, max_age: i64) -> Library needs { std.sy
     library
 }
 
-priv fn look_for_newer(url: str, dir: str, max_age: i64) needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process } fails { std.sys.IoError } {
+priv fn look_for_newer(url: str, dir: str, max_age: i64) needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.tasks.Tasks } fails { std.sys.IoError } {
     std.sys.Fs.with_lock(std.path.join(dir, "lock"), .Exclusive) {
         // Another check may have done it while this one waited.
         if read_copy(std.path.join(dir, "rules.mop"), url) is .None || is_due(dir, max_age) {
@@ -670,9 +678,7 @@ priv fn is_old(age: i64, max_age: i64, has_failed: bool) -> bool {
 }
 
 const FROM_FILE: str = "# from "
-const DECLARATIONS_FROM: str = "# declarations from "
-/// What's in front of each line of those.
-const DECLARED: str = "#|"
+const DECLARATIONS_FROM: str = "# declarations "
 
 /// The definitions in a copy of the rules from `url`.
 priv fn definitions_in(text: str, url: str) -> Vec<Definition> fails { Problem } {
@@ -692,12 +698,13 @@ priv fn read_copy(file: str, url: str) -> Option<Library> needs { std.sys.Fs } {
     try {
         let text = std.sys.Fs.read_text(file)?
         let first = text[..text.find("\n")?].clone()
-        let definitions = definitions_in(text, url)?
-        Library { program: link(move definitions, declarations_in(text))?, url: url.clone(), commit: std.text.strip_prefix(first, "# ") ?? "" }
+        let (declared, rest) = declarations_in(text)?
+        let definitions = definitions_in(rest, url)?
+        Library { program: link(move definitions, move declared)?, url: url.clone(), commit: std.text.strip_prefix(first, "# ") ?? "" }
     }
 }
 
-priv fn refresh(url: str, dir: str, interactive: bool) needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { Stop, std.sys.IoError } {
+priv fn refresh(url: str, dir: str, interactive: bool) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.tasks.Tasks } fails { Stop, std.sys.IoError } {
     let (address, pinned) = pin_of(url)
     let commit = if pinned.is_empty() { newest_commit(address, dir, interactive)? } else { pinned.clone() }
     if read_copy(std.path.join(dir, "rules.mop"), url) is .Some(copy) && copy.commit == commit {

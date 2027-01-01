@@ -111,26 +111,36 @@ priv struct Read {
     names: LibraryNames = LibraryNames {}
     /// What the rules found that don't depend on other files.
     hits: Vec<Hit> = []
-    /// Only when other rules or files need it.
+    /// Only when other rules or files need it, or when it's a `LARGE_FILE` that may have to be checked again.
     file: Option<SourceFile> = .None
+    is_needed: bool = false
 }
+
+/// Files of this many bytes aren't read twice. Reading one can take longer than checking the rest again, and there are few.
+const LARGE_FILE: u64 = 200_000
 
 /// Reads a file and runs the rules on it that need no others. Few files have to be kept after that.
 priv fn read_source(p: Program, root: str, full: str, rules: Vec<u64>, anchored: Set<u64>) -> Read needs { std.sys.Fs } {
-    let out = Read { path: std.path.relative(root, full) }
-    let .Some(f) = read_project_file(full, out.path) else { return out }
+    let path = std.path.relative(root, full)
+    let .Some(f) = read_project_file(full, path) else { return Read { path } }
+    check_source(p, move f, rules, anchored)
+}
+
+priv fn check_source(p: Program, move f: SourceFile, rules: Vec<u64>, anchored: Set<u64>) -> Read {
+    let out = Read { path: f.path.clone() }
     let answers = Answers.new()
     let glance = p.glance(f, rules, mut answers)
     out.lang = .Some(f.lang)
-    out.names = p.library_names(f)
     out.error_line = if f.error_at is .Some(at) { position(f.src, at).0 } else { 0 }
     out.error = "the parser lost track here"
     out.hits = hits_in(p, [r for r in rules if !p.takes_others(r)], anchored, f, mut answers)
+    out.names = p.library_names(f, answers)
     if answers.is_partial && out.error_line == 0 {
         out.error_line = 1
         out.error = TOO_MANY
     }
-    if glance.is_needed {
+    out.is_needed = glance.is_needed
+    if out.is_needed || (f.src.len() >= LARGE_FILE && !out.names.doubts.is_empty()) {
         out.file = .Some(f)
     }
     out.glance = .Some(glance)
@@ -256,14 +266,13 @@ priv fn Place.whole_project(place: Place, more: Vec<str>) -> Place {
 }
 
 /// The files to read for a place, and which of them were asked about. Calls can lead to others, which aren't reported on.
-priv fn paths_to_read(p: Program, place: Place) -> (Vec<str>, Set<str>) needs { std.sys.Fs, std.tasks.Tasks } {
-    let wanted = source_paths(place)
+priv fn paths_to_read(p: Program, place: Place, wanted: Vec<str>) -> (Vec<str>, Set<str>) needs { std.sys.Fs, std.tasks.Tasks } {
     let asked: Set<str> = Set.new()
     for w in wanted {
         let _ = asked.insert(w.clone())
     }
     if !p.needs_project() || place.path == place.root {
-        return (wanted, asked)
+        return (wanted.clone(), asked)
     }
     // Someone can ask about a file that Git ignores, for example.
     let paths = source_paths(place.whole_project(wanted))
@@ -275,15 +284,43 @@ pub fn Declarations.learn_project(mut d: Declarations, place: Place) needs { std
     if d.files.is_empty() {
         return
     }
-    let paths = source_paths(place.whole_project(source_paths(place)))
-    for some in move std.tasks.for_n_bounded(paths.len(), FILES_AT_ONCE, { i => if read_project_file(paths[i], paths[i]) is .Some(f) { d.declared_like(f) } else { [] } }) {
+    d.read([.Kotlin, .Swift])
+    d.learn_files(source_paths(place.whole_project(source_paths(place))), .None)
+}
+
+/// The same for some files. With `names`, it only looks for those, so most files don't have to be parsed.
+priv fn Declarations.learn_files(mut d: Declarations, paths: Vec<str>, names: Option<Vec<str>>) needs { std.sys.Fs, std.tasks.Tasks } {
+    let found = std.tasks.for_n_bounded(paths.len(), FILES_AT_ONCE, { i =>
+        if names is .Some(some) && !could_declare_any(paths[i], some) {
+            return []
+        }
+        if read_project_file(paths[i], paths[i]) is .Some(f) { d.declared_like(f) } else { [] }
+    })
+    for some in move found {
         d.add_project(some)
     }
+}
+
+/// False for a file that can't be read, because nothing is known of those either way.
+priv fn could_declare_any(path: str, names: Vec<str>) -> bool needs { std.sys.Fs } {
+    let text = try { read_file(path)? } catch {
+        Stop { .. } | std.Malformed { .. } | std.sys.IoError { .. } => return false
+    }
+    names.any({ n => could_declare(text, n) })
+}
+
+priv fn languages_of(paths: Vec<str>) -> Vec<Lang> {
+    [lang for lang in [Lang.Kotlin, Lang.Swift] if paths.any({ f => Lang.from_path(f) == .Some(lang) })]
 }
 
 /// Everything that the rules find. `use_too` turns on more of them, by name or the first part of it. With `is_saved`,
 /// it's for `.mop/ignore`, which needs anchors.
 pub fn scan(move p: Program, place: Place, use_too: Vec<str>, is_saved: bool) -> Scan needs { std.sys.Fs, std.tasks.Tasks } fails { Stop, std.sys.IoError, std.Malformed } {
+    scan_listed(move p, place, source_paths(place), use_too, is_saved)?
+}
+
+/// The same when the `source_paths` of the place are already known.
+pub fn scan_listed(move p: Program, place: Place, wanted: Vec<str>, use_too: Vec<str>, is_saved: bool) -> Scan needs { std.sys.Fs, std.tasks.Tasks } fails { Stop, std.sys.IoError, std.Malformed } {
     let ignores = read_ignores(place.root)?
     let config = project_config(place.root)?
     let useless = config.useless(p)
@@ -307,7 +344,19 @@ pub fn scan(move p: Program, place: Place, use_too: Vec<str>, is_saved: bool) ->
             let _ = anchored.insert(r)
         }
     }
-    let (paths, asked) = paths_to_read(p, place)
+    // Reading declarations and listing the rest of the project both take a while, and neither needs the other.
+    let declarations = std.mem.replace(mut p.declarations, Declarations {})
+    let (paths, asked) = scope {
+        let listing = fork { paths_to_read(p, place, wanted) }
+        if p.asks_for_types {
+            declarations.read(languages_of(wanted))
+        }
+        listing.join_ok()
+    }
+    if p.asks_for_types {
+        declarations.read(languages_of(paths))
+    }
+    p.declarations = move declarations
     // Those that can find something in the files that were asked about while they check another one.
     let from_afar = [r for r in running if p.reports_elsewhere(r)]
     // Which rules run on each file that's read.
@@ -315,9 +364,25 @@ pub fn scan(move p: Program, place: Place, use_too: Vec<str>, is_saved: bool) ->
     let all = std.tasks.for_n_bounded(paths.len(), FILES_AT_ONCE, { i => read_source(p, place.root, paths[i], rules[i], anchored) })
     // What looked like a library's function can be the project's own. Few files have such a call, so they're read again.
     let names = [std.mem.take(mut all[i].names) for i in 0..all.len()]
+    if !p.needs_project() && place.path != place.root {
+        // The other files weren't read.
+        let doubted: Set<str> = Set.new()
+        for one in names {
+            for (_, name) in one.doubts {
+                let _ = doubted.insert(last_segment(name))
+            }
+        }
+        if doubted.len() > 0 {
+            let others = [path.clone() for path in source_paths(place.whole_project(paths)) if !asked.contains(path)]
+            p.declarations.learn_files(others, .Some(doubted.items_view().to_vec()))
+        }
+    }
     let again = p.learn_names(names)
     let at_again: u64 = 0
-    for r in move std.tasks.for_n_bounded(again.len(), FILES_AT_ONCE, { i => read_source(p, place.root, paths[again[i]], rules[again[i]], anchored) }) {
+    for r in move std.tasks.for_n_bounded(again.len(), FILES_AT_ONCE, { i =>
+        let k = again[i]
+        if all[k].file is .Some(f) { check_source(p, f.clone(), rules[k], anchored) } else { read_source(p, place.root, paths[k], rules[k], anchored) }
+    }) {
         all[again[at_again]] = r
         at_again += 1
     }
@@ -355,7 +420,7 @@ pub fn scan(move p: Program, place: Place, use_too: Vec<str>, is_saved: bool) ->
                 }
             }
         }
-        if r.file is .Some(f) {
+        if r.is_needed && r.file is .Some(f) {
             files.push(f)
             places.push(at)
         }

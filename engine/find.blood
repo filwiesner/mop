@@ -77,11 +77,11 @@ pub fn search_program(known: Program, text: str, show: str) -> Program fails { S
     let matchers = [d.clone() for d in known.authored() if d.report is .None]
     let all = matchers.clone()
     all.push(search.clone())
-    let p = link(all, known.declarations.files)?
+    let p = link(all, known.declarations.files.clone())?
     p.check_sense()?
     // Without the other matchers, fewer files have to be kept.
     let needed = p.behind(SEARCH)
     let fewer = [m.clone() for m in matchers if needed.any({ n => n == m.name || n.starts_with("${m.name} ") })]
     fewer.push(search)
-    link(fewer, known.declarations.files)?
+    link(fewer, known.declarations.files.clone())?
 }

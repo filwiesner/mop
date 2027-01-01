@@ -193,6 +193,9 @@ priv fn SourceFile.is_composable(f: SourceFile, e: u64) -> bool {
 
 /// Whether this file declares something that call `c` to `name` could be to, and what that returns if it's clear.
 priv fn SourceFile.result_of(f: SourceFile, name: str, c: u64, hops: u64, known: Declarations) -> (bool, str) {
+    if !f.declared.could_have(name) {
+        return (false, "")
+    }
     // A parameter or variable can hold a function.
     for kind in [PROPERTY, PARAMETER] {
         let (from, to) = f.places(kind)

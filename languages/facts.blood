@@ -224,6 +224,43 @@ pub struct SourceFile {
     /// All entities, one kind after the other, and where each kind starts.
     by_kind: Vec<u32>
     starts: Vec<u32>
+    declared: NameFilter
+}
+
+/// Says that a name isn't among some others without comparing it to each. It can be wrong about one that it says is there.
+pub struct NameFilter {
+    bits: Vec<u64>
+}
+
+pub fn NameFilter.new(count: u64) -> NameFilter {
+    // With 16 bits for each name, it's wrong about 1 in 16.
+    NameFilter { bits: Vec.filled(count / 4 + 1, 0) }
+}
+
+pub fn NameFilter.add(mut n: NameFilter, name: str) {
+    let (word, bit) = n.place(name)
+    n.bits[word] = n.bits[word] | bit
+}
+
+pub fn NameFilter.could_have(n: NameFilter, name: str) -> bool {
+    let (word, bit) = n.place(name)
+    n.bits[word] & bit != 0
+}
+
+priv fn NameFilter.place(n: NameFilter, name: str) -> (u64, u64) {
+    let hash = name_hash(name)
+    let one: u64 = 1
+    ((hash >> 6) % n.bits.len(), one << (hash & 63))
+}
+
+@overflow(wrap)
+priv fn name_hash(name: str) -> u64 {
+    let bytes: [u8] = name
+    let hash: u64 = 14695981039346656037
+    for b in bytes {
+        hash = (hash ^ b.to_u64()) * 1099511628211
+    }
+    hash ^ (hash >> 32)
 }
 
 /// Where the entities of a kind are, for `at_place`.
