@@ -26,7 +26,8 @@ const USAGE: str = """
 
     For writing rules:
 
-      mop test [PATH]                 test the .mop files in PATH, or this project's own rules
+      mop test [PATH] [--all]         test the .mop files in PATH, or this project's own rules
+                                      --all: list everything in declarations that can't be used
       mop compare VERSION PATH        what the rules in this folder find in PATH that they didn't
                                       at a Git VERSION such as main, and the other way around
       mop verbs                       list the conditions rules can use
@@ -47,7 +48,7 @@ const USAGE: str = """
       rules .mop/rules
 
     A repository shares what's in its `mop-rules` folder. Files there and in the project's own rules that end in
-    `.mop.kt` or `.mop.swift` declare what functions of libraries return.
+    `.kotlin.mop` or `.swift.mop` declare what functions of libraries return.
     New rules in a repository arrive within a day, or as often as a line such as `update-hours 6` says.
     With `update-hours 0`, only `mop update` looks for them. Projects on one computer share what was fetched.
     `rules ADDRESS at COMMIT` stays at one commit instead, and `mop update` says when there are newer ones.
@@ -289,12 +290,36 @@ priv fn is_absolute(path: str) -> bool {
     path.starts_with("/") || (std.os.windows() && path.contains(":"))
 }
 
-
 /// How much is in the rules, such as `12 definitions and 1 file with declarations`.
 priv fn Program.size(p: Program) -> str {
     let files = p.declarations.files.len()
     let declared = if files == 0 { "" } else { " and $files file${if files == 1 { "" } else { "s" }} with declarations" }
     "${p.authored().len()} definitions$declared"
+}
+
+/// Notes on what mop can't use of the files with declarations. Generated ones can have thousands, so there's one line for
+/// each reason, unless `is_all`.
+priv fn say_unused(p: Program, is_all: bool) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let all = p.declarations.unused()
+    let lines = ""
+    let i: u64 = 0
+    let is_short = false
+    while i < all.len() {
+        let next = i + 1
+        while !is_all && next < all.len() && all[next].why == all[i].why {
+            next += 1
+        }
+        let more = if next - i > 1 { " and ${next - i - 1} more" } else { "" }
+        is_short = is_short || next - i > 1
+        lines.push("note: ${all[i].file}:${all[i].line}$more: ${all[i].why}\n")
+        i = next
+    }
+    if is_short {
+        lines.push("`mop test --all` lists each of them\n")
+    }
+    if !lines.is_empty() {
+        say(lines)?
+    }
 }
 
 /// Only a note: an example isn't a whole file, so another rule can be wrong about it.
@@ -320,6 +345,7 @@ priv fn test_rules(a: Args) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio
             let own = p.authored().filter({ d => !config.sources.contains(d.place) })
             check_example_order(own)?
             say_clashes(p.clone(), own)?
+            say_unused(p, a.has("--all"))?
             say("${p.size()} work\n")?
             return 0
         }
@@ -327,6 +353,7 @@ priv fn test_rules(a: Args) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio
     let p = compile(path, Program.empty())?
     check_example_order(p.authored())?
     say_clashes(p.clone(), p.authored())?
+    say_unused(p, a.has("--all"))?
     say("${p.size()} work\n")?
     0
 }
@@ -361,6 +388,7 @@ priv fn facts(a: Args) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std
         return called_functions(place)?
     }
     let known = a.matchers(place)?.declarations
+    known.learn_project(place)
     for full in source_paths(place) {
         let rel = std.path.relative(place.root, full)
         let .Some(lang) = Lang.from_path(full) else { continue }

@@ -45,7 +45,7 @@ pub fn Reading.describe(f: Reading, known: Declarations) -> str {
             }
         }
         push_details(mut out, "evaluates-to", values)
-        push_detail(mut out, "inferred", finished.inferred_type(i, known))
+        push_detail(mut out, "inferred", readable_type(finished.inferred_type(i, known)))
         out.push("\n")
     }
     out

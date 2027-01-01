@@ -67,7 +67,7 @@ test "declarations help a scan, and aren't checked themselves" {
                   }
                 }
                 """),
-            ("rules/example.mop.kt", "package example\nclass User\nfun currentUser(): User\nval user: User\nval other = currentUser()\n"),
+            ("rules/example.kotlin.mop", "package example\nclass User\nfun currentUser(): User\nval user: User\nval other = currentUser()\n"),
             ("app/a.kt", "package app\nimport example.*\nval a = currentUser()\n"),
             ("app/b.kt", "package app\nval b = 1\n")
         ] {
@@ -76,13 +76,24 @@ test "declarations help a scan, and aren't checked themselves" {
         let p = compile(std.path.join(root, "rules"), Program.empty())?
         for path in [".", "app/a.kt"] {
             let s = scan(p.clone(), locate(root, path)?, [], false)?
-            assert [h.path.clone() for h in s.hits] == ["app/a.kt"] && !s.files.contains("rules/example.mop.kt")
+            assert [h.path.clone() for h in s.hits] == ["app/a.kt"] && !s.files.contains("rules/example.kotlin.mop")
         }
-        assert scan(p.clone(), locate(root, "rules/example.mop.kt")?, [], false)?.files.is_empty()
+        assert scan(p.clone(), locate(root, "rules/example.kotlin.mop")?, [], false)?.files.is_empty()
+        // Only the name of the file says so. This one is code of the project.
+        std.sys.write_text(std.path.join(root, "app/example.mop.kt"), "package app\nimport example.*\nval c = currentUser()\n")?
+        assert scan(p.clone(), locate(root, ".")?, [], false)?.hits.len() == 2
+        std.sys.Fs.remove(std.path.join(root, "app/example.mop.kt"))?
+        let a = read_code(.Kotlin, "a", "package app\nimport example.*\nval a = currentUser()\n", false)
+        let known = p.declarations.clone()
+        known.learn_project(locate(root, "app/a.kt")?)
+        assert a.inferred_type(1, known) == ".example.User"
         // A function in another file counts, also when only this one is checked.
         std.sys.write_text(std.path.join(root, "app/b.kt"), "package app\nfun currentUser() = 1\n")?
         for path in [".", "app/a.kt"] {
             assert scan(p.clone(), locate(root, path)?, [], false)?.hits.is_empty()
         }
+        // `mop facts` has to say the same.
+        known.learn_project(locate(root, "app/a.kt")?)
+        assert a.inferred_type(1, known).is_empty()
     }
 }

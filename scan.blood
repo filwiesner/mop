@@ -108,6 +108,7 @@ priv struct Read {
     error_line: u64 = 1
     error: str = "it can't be read"
     glance: Option<Glance> = .None
+    names: LibraryNames = LibraryNames {}
     /// What the rules found that don't depend on other files.
     hits: Vec<Hit> = []
     /// Only when other rules or files need it.
@@ -121,10 +122,10 @@ priv fn read_source(p: Program, root: str, full: str, rules: Vec<u64>, anchored:
     let answers = Answers.new()
     let glance = p.glance(f, rules, mut answers)
     out.lang = .Some(f.lang)
+    out.names = p.library_names(f)
     out.error_line = if f.error_at is .Some(at) { position(f.src, at).0 } else { 0 }
     out.error = "the parser lost track here"
-    let later = p.taking_others(f, rules)
-    out.hits = hits_in(p, [r for r in rules if !later.contains(r)], anchored, f, mut answers)
+    out.hits = hits_in(p, [r for r in rules if !p.takes_others(r)], anchored, f, mut answers)
     if answers.is_partial && out.error_line == 0 {
         out.error_line = 1
         out.error = TOO_MANY
@@ -249,6 +250,11 @@ priv fn read_project_file(full: str, path: str) -> Option<SourceFile> needs { st
     }
 }
 
+/// The project that a place is in, together with files that Git may ignore.
+priv fn Place.whole_project(place: Place, more: Vec<str>) -> Place {
+    Place { root: place.root.clone(), path: place.root.clone(), more: more.clone() }
+}
+
 /// The files to read for a place, and which of them were asked about. Calls can lead to others, which aren't reported on.
 priv fn paths_to_read(p: Program, place: Place) -> (Vec<str>, Set<str>) needs { std.sys.Fs, std.tasks.Tasks } {
     let wanted = source_paths(place)
@@ -260,8 +266,19 @@ priv fn paths_to_read(p: Program, place: Place) -> (Vec<str>, Set<str>) needs { 
         return (wanted, asked)
     }
     // Someone can ask about a file that Git ignores, for example.
-    let paths = source_paths(Place { root: place.root.clone(), path: place.root.clone(), more: wanted })
+    let paths = source_paths(place.whole_project(wanted))
     (paths, asked)
+}
+
+/// Lets these know what the project declares itself, as a check of it does.
+pub fn Declarations.learn_project(mut d: Declarations, place: Place) needs { std.sys.Fs, std.tasks.Tasks } {
+    if d.files.is_empty() {
+        return
+    }
+    let paths = source_paths(place.whole_project(source_paths(place)))
+    for some in move std.tasks.for_n_bounded(paths.len(), FILES_AT_ONCE, { i => if read_project_file(paths[i], paths[i]) is .Some(f) { d.declared_like(f) } else { [] } }) {
+        d.add_project(some)
+    }
 }
 
 /// Everything that the rules find. `use_too` turns on more of them, by name or the first part of it. With `is_saved`,
@@ -296,6 +313,14 @@ pub fn scan(move p: Program, place: Place, use_too: Vec<str>, is_saved: bool) ->
     // Which rules run on each file that's read.
     let rules = [if !asked.contains(f) { from_afar.clone() } else if Lang.from_path(f) == .Some(.Kotlin) { kotlin.rules.clone() } else { swift.rules.clone() } for f in paths]
     let all = std.tasks.for_n_bounded(paths.len(), FILES_AT_ONCE, { i => read_source(p, place.root, paths[i], rules[i], anchored) })
+    // What looked like a library's function can be the project's own. Few files have such a call, so they're read again.
+    let names = [std.mem.take(mut all[i].names) for i in 0..all.len()]
+    let again = p.learn_names(names)
+    let at_again: u64 = 0
+    for r in move std.tasks.for_n_bounded(again.len(), FILES_AT_ONCE, { i => read_source(p, place.root, paths[again[i]], rules[again[i]], anchored) }) {
+        all[again[at_again]] = r
+        at_again += 1
+    }
     let read: Set<str> = Set.new()
     // By the places of the files in `paths`.
     let found: Vec<Vec<Hit>> = []
@@ -369,7 +394,7 @@ pub fn scan(move p: Program, place: Place, use_too: Vec<str>, is_saved: bool) ->
         let round = std.tasks.for_n_bounded(others.left.len(), FILES_AT_ONCE, { i =>
             let k = others.left[i]
             let answers = Answers.new()
-            let hits = hits_in(p, [r for r in p.taking_others(p.files[k], rules[places[k]]) if p.can_tell(r)], anchored, p.files[k], mut answers)
+            let hits = hits_in(p, [r for r in rules[places[k]] if p.takes_others(r) && p.can_tell(r)], anchored, p.files[k], mut answers)
             tried((hits, answers.is_partial), answers)
         })
         others.take_in(move round, mut p, place.root)

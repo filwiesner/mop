@@ -25,8 +25,8 @@ priv fn SourceFile.type_label(f: SourceFile, t: u64) -> str {
     if one.is(FUNCTION_TYPE) { "<function-type>" } else if one.is(TUPLE) { "<tuple>" } else { one.name.clone() }
 }
 
-/// The type of a property or function that doesn't say it, or nothing when that isn't clear. It's a `type_label`. What's from
-/// a library in `known` has its whole name.
+/// The type of a property or function that doesn't say it, or nothing when that isn't clear. It's a `type_label`, or
+/// starts with a dot when it's from a library in `known`. See `Declarations.full_name`.
 pub fn SourceFile.inferred_type(f: SourceFile, e: u64, known: Declarations) -> str {
     let kind = f.entities[e].kind()
     if kind != PROPERTY && kind != FUNCTION {

@@ -332,7 +332,8 @@ fun load() = listOf("a", "b")       // returns "List"
 - That's why `not Property typed "Foo"` is also true when the type isn't known. To report something because of the type
   it has, say which types are wrong instead of which are right.
 - `has type` and `has result` only find types that are written down, and `inferred` only the others.
-- `mop facts FILE` shows the types it worked out, as in `inferred=List`.
+- `mop facts FILE` shows the types it worked out, as in `inferred=Foo`, or
+  `inferred=kotlin.collections.List` for what `listOf` returns.
 
 ## Comments
 

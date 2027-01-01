@@ -4,7 +4,7 @@
 declarations of those functions in Kotlin or Swift:
 
 ```kotlin
-// example.mop.kt
+// example.kotlin.mop
 package example
 
 class User
@@ -31,14 +31,15 @@ val session = Session.start()   // typed "Session"
 ## Where they go
 
 Put the files next to `.mop` files, in any folder that a `rules` line in `.mop/config` names, or below `mop-rules` in a
-repository that shares rules. Every `.mop.kt` and `.mop.swift` file there is used, by the rules from all sources. So a
-team can share what it knows of a library together with its rules, and a folder can also have only declarations.
+repository that shares rules. Every file there that ends in `.kotlin.mop` or `.swift.mop` is used, by the rules from all
+sources. So a team can share what it knows of a library together with its rules, and a folder can also have only
+declarations. What's in the files is plain Kotlin or Swift, not the language of rules.
 
 - **Kotlin:** the name of the file is up to you, and `package` says what it's about.
-- **Swift:** the file has the name of the module: `Example.mop.swift` is about what `import Example` brings in.
+- **Swift:** the file has the name of the module: `Example.swift.mop` is about what `import Example` brings in.
 
-These files are never checked, and what's in them never counts as a use of anything, wherever they are. `mop test` says
-when one can't be read. `mop facts FILE` shows the types that it worked out in your code, as in `inferred=example.User`.
+These files are never checked, and what's in them never counts as a use of anything. `mop facts FILE` shows the types that
+`mop` worked out in your code, as in `inferred=example.User`. It reads the whole project for that, like a check does.
 
 ## What to declare
 
@@ -47,10 +48,51 @@ Only what your rules need. Functions don't need a body, and `public` isn't neede
 - Functions outside of types, and those that are called on a type itself: in a Kotlin `object` or `companion object`, or
   `static` in Swift.
 - **All overloads** of a function, with their parameters and defaults. `mop` can't know that one is missing.
-- The types they return. A type that no file declares is taken to be from the same package or module. For others, use
-  an import with its name in Kotlin, and write `Foundation.URL` in Swift. The languages' basic types, such as `String`
-  and `List`, are known.
+- The types they return, or an import of those. The languages' basic types, such as `String` and `List`, are known.
 - A `typealias` at the top of a file, which also matches what it stands for.
+
+## Where a type is from
+
+A type means what it does in the file with the declarations, whatever the code that calls the function imports. If
+`getUsername()` returns Kotlin's `String`, it's `typed "String"` and `typed "kotlin.String"`, and never
+`typed "custom.String"`, also in a file that imports `custom.String`.
+
+So the file has to say where each type is from, as it would for the compiler:
+
+```swift
+// Example.swift.mop
+import Foundation
+
+struct User {}
+
+func currentUser() -> User            // typed "User" and typed "Example.User"
+func endpoint() -> Foundation.URL     // typed "URL" and typed "Foundation.URL"
+func other() -> URL                   // only typed "URL"
+```
+
+- **Swift** needs `import Foundation` for `Foundation.URL`. Without it, `Foundation` could also be a type in `Example`, so
+  only the short name matches: `typed "URL"`. `URL` alone could be from any import, so that's the same. To use short
+  names, import the type itself: `import struct Foundation.URL`.
+- **Kotlin** needs an import with the type's name, or the whole name, as in `java.util.UUID`. An import with `*` only
+  counts for types that are declared in another of these files.
+
+`mop test` lists types for which nothing says where they're from.
+
+## Generated files
+
+Files can also come from a tool that writes down the API of a library. They can have anything in them: `mop` skips what
+it doesn't use, and reads around a declaration that it doesn't understand. Functions with the same name as one in there
+have no type, because it could be another overload. An `import` or `package` that can't be read leaves out the whole
+file.
+
+None of that makes `mop test` fail. It has one line for each reason, and `mop test --all` lists every place:
+
+```
+note: Example.swift.mop:12 and 340 more: mop doesn't use functions that are called on an object yet
+```
+
+`mop` reads the files each time it runs. That takes no time for a few hundred functions, but 96,000 lines of Apple's own
+interfaces added about 0.2 seconds and 75 MB. So leave out modules that no rule needs.
 
 ## When there's no type
 

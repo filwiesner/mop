@@ -4,7 +4,7 @@ namespace mop
 // is a file. To teach mop another function, declare it here with everything it can take.
 
 /// Kotlin's, which files can use without an import.
-const KOTLIN_DECLARATIONS: [str; 4] = [
+const KOTLIN_DECLARATIONS: [str; 5] = [
     """
     package kotlin
 
@@ -27,7 +27,12 @@ const KOTLIN_DECLARATIONS: [str; 4] = [
     class ULong
     class Number
     class Throwable
-    class Exception
+    typealias Exception = java.lang.Exception
+    class Comparable
+    class Enum
+    class Annotation
+    class Lazy
+    class AutoCloseable
     class Pair
     class Triple
     class Result
@@ -65,11 +70,12 @@ const KOTLIN_DECLARATIONS: [str; 4] = [
     class MutableList
     class MutableSet
     class MutableMap
-    class ArrayList
-    class HashSet
-    class LinkedHashSet
-    class HashMap
-    class LinkedHashMap
+    class Iterator
+    typealias ArrayList = java.util.ArrayList
+    typealias HashSet = java.util.HashSet
+    typealias LinkedHashSet = java.util.LinkedHashSet
+    typealias HashMap = java.util.HashMap
+    typealias LinkedHashMap = java.util.LinkedHashMap
 
     fun <T> listOf(vararg elements: T): List<T>
     fun <T> listOfNotNull(vararg elements: T?): List<T>
@@ -105,7 +111,19 @@ const KOTLIN_DECLARATIONS: [str; 4] = [
     fun <T> emptySequence(): Sequence<T>
     """,
     """
+    package kotlin.ranges
+
+    class ClosedRange
+    class IntRange
+    class LongRange
+    class CharRange
+    """,
+    """
     package kotlin.text
+
+    typealias StringBuilder = java.lang.StringBuilder
+    class Regex
+    class MatchResult
 
     fun buildString(builderAction: StringBuilder.() -> Unit): String
     fun buildString(capacity: Int, builderAction: StringBuilder.() -> Unit): String
@@ -132,12 +150,20 @@ const SWIFT_DECLARATIONS: str = """
     struct UInt64 {}
     struct Float {}
     struct Double {}
+    enum Optional {}
+    struct Range {}
+    struct ClosedRange {}
+    struct ObjectIdentifier {}
     struct Array {}
     struct Dictionary {}
     struct Set {}
     struct Result {}
     struct Duration {}
     protocol Error {}
+    protocol Equatable {}
+    protocol Hashable {}
+    protocol Comparable {}
+    protocol Identifiable {}
     protocol Sequence {}
     protocol Collection {}
     """

@@ -32,11 +32,9 @@ pub fn Lang.from_name(name: str) -> Option<Lang> {
     }
 }
 
-/// The language of a source file. Declarations of libraries look like one, but they aren't part of any project.
+/// The language of a source file.
 pub fn Lang.from_path(path: str) -> Option<Lang> {
-    if declaration_lang(path) is .Some(_) {
-        .None
-    } else if path.ends_with(".kt") || path.ends_with(".kts") {
+    if path.ends_with(".kt") || path.ends_with(".kts") {
         .Some(.Kotlin)
     } else if path.ends_with(".swift") {
         .Some(.Swift)

@@ -670,11 +670,27 @@ priv fn Program.inferring(p: Program) -> Set<u64> {
     out
 }
 
-/// The ones among `all` for which the rest of the project matters in this file. Inferred types only depend on that where
-/// something is called that rules came with a declaration of.
-pub fn Program.taking_others(p: Program, f: SourceFile, all: Vec<u64>) -> Vec<u64> {
-    let is_unsure = p.asks_for_types && p.declarations.are_called_in(f)
-    [k for k in all if p.takes_others(k) || (is_unsure && p.infer.contains(k))]
+/// What a file has to do with the functions of libraries.
+@derive(std.Default)
+pub struct LibraryNames {
+    /// What it declares with the name of something in a library.
+    declares: Vec<str> = []
+    /// What others could declare that changes a type in this one.
+    doubts: Vec<str> = []
+}
+
+/// Empty when no rule asks for types.
+pub fn Program.library_names(p: Program, f: SourceFile) -> LibraryNames {
+    if p.asks_for_types { LibraryNames { declares: p.declarations.declared_like(f), doubts: p.declarations.doubts(f) } } else { LibraryNames {} }
+}
+
+/// Takes the names in every file of the project, and says for which of them a library's function turned out to be one of the
+/// project. What was found in those before can be wrong.
+pub fn Program.learn_names(mut p: Program, all: Vec<LibraryNames>) -> Vec<u64> {
+    for one in all {
+        p.declarations.add_project(one.declares)
+    }
+    [i for i in 0..all.len() if p.declarations.has_any(all[i].doubts)]
 }
 
 /// What other files need to know about one, so that most don't have to be kept.
@@ -686,8 +702,6 @@ pub struct Glance {
     uses: FileUses
     /// The same. It's a list of one, so that it takes no room for thousands of files when no rule asks.
     calls: Vec<FileCalls>
-    /// What it declares with the name of something in a library.
-    like_library: Vec<str>
     /// What the matchers named by `calls` find in it, unless that depends on other files.
     finds: Vec<Find>
     /// The matchers that had too many combinations to try.
@@ -701,12 +715,9 @@ pub fn Program.glance(p: Program, f: SourceFile, rules: Vec<u64>, mut answers: A
     let finds: Vec<Find> = []
     let unsure: Vec<str> = []
     let is_needed = false
-    let is_unsure = p.asks_for_types && p.declarations.are_called_in(f)
     for n in p.follows {
         let .Some(k) = p.find(n) else { continue }
-        if is_unsure && p.infer.contains(k) {
-            is_needed = true
-        } else if p.takes_others(k) {
+        if p.takes_others(k) {
             is_needed = is_needed || p.could_find(k, f, mut answers)
         } else {
             if p.finds_of(k, f, mut answers) is .Some(found) {
@@ -717,9 +728,9 @@ pub fn Program.glance(p: Program, f: SourceFile, rules: Vec<u64>, mut answers: A
         }
     }
     for r in rules {
-        is_needed = is_needed || (is_unsure && p.infer.contains(r)) || (p.takes_others(r) && p.could_find(r, f, mut answers))
+        is_needed = is_needed || (p.takes_others(r) && p.could_find(r, f, mut answers))
     }
-    Glance { path: f.path.clone(), lang: f.lang, package: f.package.clone(), uses: if p.asks_for_uses { uses_in(f) } else { FileUses {} }, calls: if p.called_in.contains(f.lang) { [calls_in(f)] } else { [] }, like_library: if p.asks_for_types { p.declarations.declared_like(f) } else { [] }, finds, unsure, is_needed }
+    Glance { path: f.path.clone(), lang: f.lang, package: f.package.clone(), uses: if p.asks_for_uses { uses_in(f) } else { FileUses {} }, calls: if p.called_in.contains(f.lang) { [calls_in(f)] } else { [] }, finds, unsure, is_needed }
 }
 
 priv fn Program.could_find(p: Program, k: u64, f: SourceFile, mut answers: Answers) -> bool {
@@ -738,6 +749,8 @@ pub fn Program.needs_project(p: Program) -> bool {
 
 /// Works out what `calls` refers to in a project.
 pub fn Program.learn(mut p: Program, files: Vec<SourceFile>) {
+    p.declarations.in_project = Set.new()
+    let _ = p.learn_names([p.library_names(f) for f in files])
     let glances: Vec<Glance> = []
     for f in files {
         let answers = Answers.new()
@@ -785,11 +798,7 @@ pub fn Program.start_learning(mut p: Program, move glances: Vec<Glance>) -> Lear
     p.held = Map.new()
     p.asked = Set.new()
     p.resolved = Map.new()
-    p.declarations.in_project = Set.new()
     for i in 0..glances.len() {
-        for name in move std.mem.take(mut glances[i].like_library) {
-            let _ = p.declarations.in_project.insert(name)
-        }
         for n in glances[i].unsure {
             p.give_up(n, glances[i].path)
         }
@@ -800,7 +809,7 @@ pub fn Program.start_learning(mut p: Program, move glances: Vec<Glance>) -> Lear
         }
     }
     p.calls = if p.asks_for_calls() { calls_together(mut glances, p.packages) } else { Calls {} }
-    let left = [n.clone() for n in p.follows if p.find(n) is .Some(k) && (p.takes_others(k) || p.infer.contains(k))]
+    let left = [n.clone() for n in p.follows if p.find(n) is .Some(k) && p.takes_others(k)]
     Learning { left, now: [], is_circular: false, is_growing: false, seen: Set.new() }
 }
 
@@ -2015,10 +2024,11 @@ priv fn Program.file_holds(p: Program, a: Atom, f: SourceFile, mut answers: Answ
 
 /// Whether a type or function written in the code is the one the condition names. What a regex
 /// matches can start at any part of the name, but has to reach the last one: in `A.B`, `^B` and `^A.B` do, but not `^A`.
-priv fn Program.is_named(p: Program, a: Atom, f: SourceFile, written: str, mut answers: Answers) -> bool {
+priv fn Program.is_named(p: Program, a: Atom, f: SourceFile, name: str, mut answers: Answers) -> bool {
     if a.pattern == NONE {
-        return f.names(written, a.text)
+        return f.names(name, a.text)
     }
+    let written = readable_type(name)
     if written.is_empty() {
         return false
     }

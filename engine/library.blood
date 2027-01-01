@@ -220,7 +220,7 @@ pub fn compile(path: str, shared: Program) -> Program needs { std.sys.Fs } fails
     let files: Vec<(str, str)> = []
     let w = walk.Walk.new(walk.Options.new([std.path.OsPath.from_str(path)]))
     while w.next() is .Some(e) {
-        if e.kind != .File || !(e.path.ends_with_bytes(".mop") || declaration_lang(e.path.to_str_lossy()) is .Some(_)) {
+        if e.kind != .File || !e.path.ends_with_bytes(".mop") {
             continue
         }
         let name = e.path.to_str_lossy()
@@ -254,7 +254,7 @@ pub fn rules_at(folder: str, version: str, shared: Program) -> Program needs { s
     }
     let files: Vec<(str, str)> = []
     for name in git(["-C", folder.clone(), "-c", "core.quotePath=false", "ls-tree", "-r", "--name-only", version.clone(), "."], 30, false)?.lines() {
-        if name.ends_with(".mop") || declaration_lang(name) is .Some(_) {
+        if name.ends_with(".mop") {
             files.push(("$version:$name", git(["-C", folder.clone(), "show", "$version:./$name"], 30, false)?))
         }
     }
@@ -269,9 +269,7 @@ priv fn read_rules(folder: str, files: Vec<(str, str)>, shared: Program) -> Prog
         let inner = std.text.strip_prefix(file, folder) ?? file
         let name = (std.text.strip_prefix(inner, "/") ?? inner).clone()
         if declaration_lang(name) is .Some(_) {
-            let one = DeclarationFile { file: name, text: text.clone() }
-            one.check(file)?
-            declared.push(move one)
+            declared.push(DeclarationFile { file: name, text: text.clone() })
             continue
         }
         let found = try {

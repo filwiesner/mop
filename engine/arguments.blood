@@ -45,7 +45,7 @@ priv fn SourceFile.value_given(f: SourceFile, a: u64, known: Declarations) -> Va
         return .Other
     }
     let d = f.declaration_of(values[0])
-    if d == NONE || f.is_bound_in_code(f.entities[d].name, a, if d < a && f.entities[d].is(LOCAL) { f.entities[d].next() } else { 0 }) { .Other } else { value_of(f.type_of(d, 3, known)) }
+    if d == NONE || f.is_bound_in_code(f.entities[d].name, a, if d < a && f.entities[d].is(LOCAL) { f.entities[d].next() } else { 0 }) { .Other } else { value_of(basic_name(f.type_of(d, 3, known), f.lang)) }
 }
 
 /// Whether a parameter can be given this. Only texts, numbers and truth values are told apart.

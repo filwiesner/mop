@@ -199,7 +199,8 @@ priv fn Calls.named(k: Calls, lang: Lang, name: str) -> Vec<u64> {
 
 /// The type that `written` means in a file that's being checked. `Nothing` when nothing in the project says anything about
 /// it.
-pub fn Program.type_in(p: Program, f: SourceFile, me: u64, written: str, scope: str) -> On {
+pub fn Program.type_in(p: Program, f: SourceFile, me: u64, name: str, scope: str) -> On {
+    let written = std.text.strip_prefix(name, ".") ?? name
     let found = p.calls.find_type(TypePlace { lang: f.lang, file: me, imports: f.imports, packages: p.packages }, written, scope, false)
     let inherited = p.calls.inherited_type(f.lang, written, scope)
     if inherited != .Nothing && inherited != found {

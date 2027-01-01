@@ -689,6 +689,7 @@ fn is_member(around: str, name: str, whole: str) -> bool {
 
 /// Whether `written`, as it appears in this file, names `wanted`.
 /// A `wanted` without a dot matches any type or function with that name.
+/// A library's type starts with a dot and means the same in every file, so it has nothing to do with the imports.
 pub fn SourceFile.names(f: SourceFile, written: str, wanted: str) -> bool {
     if written.is_empty() {
         return false
@@ -698,6 +699,9 @@ pub fn SourceFile.names(f: SourceFile, written: str, wanted: str) -> bool {
     }
     if written == wanted {
         return true
+    }
+    if written.starts_with(".") {
+        return written[1..] == wanted
     }
     let dot = written.find(".") ?? written.len()
     let head: view str = written[..dot]
