@@ -175,13 +175,12 @@ pub fn Program.is_true_elsewhere(p: Program, a: Atom, f: SourceFile, s: u64, o: 
             let text = h.written(other)
             !text.is_empty() && text == g.written(one)
         }
-        .Uses => p.uses_elsewhere(f, s, o, mut answers)
-        _ => false
+        _ => if a.verb.access() is .Some(access) { p.uses_elsewhere(f, s, o, access, mut answers) } else { false }
     }
 }
 
 /// Whether code in one file uses a function or property that's in another. Code is `s`, or all of `f` when that's `NONE`.
-priv fn Program.uses_elsewhere(p: Program, f: SourceFile, s: u64, o: u64, mut answers: Answers) -> bool {
+priv fn Program.uses_elsewhere(p: Program, f: SourceFile, s: u64, o: u64, access: Access, mut answers: Answers) -> bool {
     let (g, code) = p.at(f, s)
     let (from, to): (u64, u64) = if code == NONE { (0, g.entities.len()) } else { (code, g.entities[code].next()) }
     if !answers.may_read(to - from) {
@@ -190,14 +189,14 @@ priv fn Program.uses_elsewhere(p: Program, f: SourceFile, s: u64, o: u64, mut an
     let (h, d) = p.at(f, o)
     let declared = Ref.new(p.numbers.lookup(h.path) ?? return false, d)
     if elsewhere(s) is .Some(r) {
-        answers.within(p.place_of(r.file())) { mut inner => p.uses_from(g, from, to, h, declared, mut inner) }
+        answers.within(p.place_of(r.file())) { mut inner => p.uses_from(g, from, to, h, declared, access, mut inner) }
     } else {
-        p.uses_from(g, from, to, h, declared, mut answers)
+        p.uses_from(g, from, to, h, declared, access, mut answers)
     }
 }
 
 /// Whether something from `from` to `to` in file `f` uses `d`, which is in file `other`.
-priv fn Program.uses_from(p: Program, f: SourceFile, from: u64, to: u64, other: SourceFile, d: Ref, mut answers: Answers) -> bool {
+priv fn Program.uses_from(p: Program, f: SourceFile, from: u64, to: u64, other: SourceFile, d: Ref, access: Access, mut answers: Answers) -> bool {
     let declared = other.entities[d.entity()]
     let me = p.numbers.lookup(f.path) ?? return false
     if declared.kind() == FUNCTION {
@@ -213,6 +212,10 @@ priv fn Program.uses_from(p: Program, f: SourceFile, from: u64, to: u64, other: 
         return false
     }
     let on = p.calls.type_at(d.file(), declared.parent())
+    if access != .Any {
+        answers.find_changes(f)
+    }
+    let is_var = other.has_modifier(d.entity(), "var")
     for i in from..to {
         let kind = f.entities[i].kind()
         if kind != CALL && kind != REFERENCE {
@@ -222,6 +225,9 @@ priv fn Program.uses_from(p: Program, f: SourceFile, from: u64, to: u64, other: 
         let at: u64 = if names.len() > 1 && (names[0] == "self" || names[0] == "this") { 1 } else { 0 }
         let is_it = names[at] == declared.name || (f.lang == .Swift && names[at] == "_${declared.name}")
         if !is_it || (at == 0 && (f.has_nearer(declared.name, i) || f.is_bound_in_code(declared.name, i, 0))) {
+            continue
+        }
+        if !access.fits(if at + 1 == names.len() { answers.changes.lookup(i) } else { .None }, is_var) {
             continue
         }
         // Something after a call is on what that gives.
@@ -284,7 +290,7 @@ pub fn Program.step_elsewhere(p: Program, a: Atom, f: SourceFile, m: Vec<u64>, m
         next[a.object] = Ref.new(r.file(), x[1]).number()
         out.push(move next)
     }
-    if !(a.verb is .Uses | .Named | .Written) {
+    if !(a.verb is .Uses | .Reads | .Writes | .Named | .Written) {
         return
     }
     // Or in the one that's being checked.

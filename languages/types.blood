@@ -256,6 +256,12 @@ pub fn SourceFile.declaration_of(f: SourceFile, r: u64) -> u64 {
     if name.is_empty() || name.contains(".") || f.has_part(r, RECEIVER) || f.entities[r].is(CALLABLE) {
         return NONE
     }
+    let closest = f.closest_named(name, r)
+    if closest == NONE || (closest < r && f.is_hidden(closest, r)) { NONE } else { closest }
+}
+
+/// The closest property, variable or parameter with this name that can be seen at `r`, or `NONE`.
+pub fn SourceFile.closest_named(f: SourceFile, name: str, r: u64) -> u64 {
     let closest = NONE
     for kind in [PROPERTY, PARAMETER] {
         let (from, to) = f.places(kind)
@@ -266,7 +272,7 @@ pub fn SourceFile.declaration_of(f: SourceFile, r: u64) -> u64 {
             }
         }
     }
-    if closest == NONE || (closest < r && f.is_hidden(closest, r)) { NONE } else { closest }
+    closest
 }
 
 /// Whether `d` is already there at `r`. Members always are, except in their own value.

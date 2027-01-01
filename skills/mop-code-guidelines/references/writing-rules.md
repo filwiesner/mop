@@ -90,6 +90,7 @@ rule shop.no-run-blocking {
 | inside it, but not in a lambda or branch | `Fun contains-directly return Out` |
 | the closest call around it | `Button encloses call Text` |
 | that it's used | `Fun uses Param` |
+| that its value is needed, or that it gets another one. `a += 1` does both, and `a.b = 1` reads `a` and writes `b` | `Fun reads Variable`, `Fun writes Variable` |
 | one of several | `any { … }`, with `all { … }` for conditions that belong together |
 | how many | `at-least 7 Param { Fun has parameter Param }` |
 | how many lines it's on | `Block lines 1`, `Fun lines at-least 60` |

@@ -190,6 +190,10 @@ test "conditions go on in the file of the function" {
     assert found_among("Prop named \"isOn\"\nHelper uses Prop\nProp is property\nFound calls Helper", "", files)? == "a:edit"
     assert found_among("Param typed \"Int\"\nHelper has parameter Param\nOne contains call Inner\nInner calls Helper\nFound calls One", "", files)? == "a:edit"
     assert found_among("Prop named \"isOn\"\nProp is property\nFound calls Helper\nnot Helper uses Prop", "", files)? == "a:edit a:far"
+    for order in ["Found calls Helper\nHelper writes Prop\nProp is property", "Prop named \"isOn\"\nProp is property\nHelper writes Prop\nFound calls Helper"] {
+        assert found_among(order, "", files)? == "a:edit"
+    }
+    assert found_among("Prop named \"isOn\"\nProp is property\nFound calls Helper\nHelper reads Prop", "", files)? == ""
     assert found_among("Type is struct\nType contains call Found\nFound calls Helper\nHelper named \"edit\"", "", files)? == "a:edit a:edit"
     // Through matchers, and those of other matchers.
     assert found_among("team.goes(Found, Helper)\nteam.waits(Helper)", "matcher team.goes(From, To) {\nreason \"r\"\nwhen { From calls To }\n}\nmatcher team.waits(Fun) {\nreason \"r\"\nwhen {\nFun contains call Any\nAny calls \"next\"\n}\n}", files)? == "a:edit"

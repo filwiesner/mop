@@ -150,7 +150,7 @@ test "rules see the bodies of functions" {
 }
 
 test "conditions that can never be true are refused" {
-    for (body, is_possible) in [("Found is function\nFound has argument Value", false), ("Found is function\nFound has parameter Param\nParam has argument Any", false), ("Found calls \"a\"\nnot Found has parameter Param", false), ("Found calls \"a\"\nFound is \"suspend\"", false), ("any {\nFound is function\nFound calls \"a\"\n}\nFound has argument Value", true), ("Found has receiver Scope", true), ("Found is function\nFound has operand Side", false), ("Found is call\nFound is forced", false), ("Found is annotation\nFound lines 1", false), ("Found is function\nFound has body Body\nBody is empty", true), ("Found is property\nFound has body Body", false), ("Found is property\nFound has accessor Getter", true), ("Found is function\nFound has accessor Getter", false)] {
+    for (body, is_possible) in [("Found is function\nFound has argument Value", false), ("Found is function\nFound has parameter Param\nParam has argument Any", false), ("Found calls \"a\"\nnot Found has parameter Param", false), ("Found calls \"a\"\nFound is \"suspend\"", false), ("any {\nFound is function\nFound calls \"a\"\n}\nFound has argument Value", true), ("Found has receiver Scope", true), ("Found is function\nFound has operand Side", false), ("Found is call\nFound is forced", false), ("Found is annotation\nFound lines 1", false), ("Found is function\nFound has body Body\nBody is empty", true), ("Found is property\nFound has body Body", false), ("Found is property\nFound has accessor Getter", true), ("Found is function\nFound has accessor Getter", false), ("Found reads Call\nCall is call", false), ("Found writes Param\nParam is parameter", true)] {
         let p = Program.link(parse_definitions("matcher a.b(Found) {\nreason \"r\"\nwhen {\n$body\n}\n}")?)?
         assert (try p.check_sense()).is_ok() == is_possible
     }
@@ -647,6 +647,59 @@ test "names can be asked about" {
     assert reported("Found is reference\nFound named \"e\"\nFound written \"b.e\"", code)? == "b.e"
     assert reported("Found is call\nThing is parameter\nFound mentions Thing", code)? == "d"
     assert reported("Found is reference\nFound has receiver List\nList evaluates-to Call\nCall named \"h\"", "val i = h().j")? == ".j"
+}
+
+test "reads and writes can be asked about" {
+    let code = "class A { private var b = 1; fun c() { b = 2 }\nfun d(e: E) { e.f = b }\nfun g() { b += 1 }\nfun h(b: B) { i(b) } }"
+    assert reported("Found is function\nProp is property\nProp named \"b\"\nFound writes Prop", code)? == "c g"
+    assert reported("Found is function\nProp is property\nProp named \"b\"\nFound reads Prop", code)? == "d g"
+    assert reported("Found is function\nFound has parameter Param\nFound reads Param", code)? == "d h"
+    assert reported("Found is function\nFound has parameter Param\nFound writes Param", code)? == ""
+    // `uses` still only compares names.
+    assert reported("Found is function\nProp is property\nProp named \"b\"\nFound uses Prop", code)? == "c d g h"
+    assert reported("Found is property\nfile writes Found\nfile reads Found", code)? == "b"
+    assert reported("Found is function\nFound writes \"f\"", code)? == "d"
+    assert reported("Found is function\nFound reads /^[ef]$$/", code)? == "d"
+    assert reported("Change is assignment\nChange has value Value\nValue reads Found\nFound is property", code)? == "b"
+    assert reported("Found has accessor Setter\nSetter writes \"field\"", "var a = 1\n  set(b) { field = b }\nvar c = 1\n  set(d) { e(field) }")? == "a"
+    assert found_in_swift("Found is function\nFound has parameter Param\nParam is \"inout\"\nnot Found writes Param", "func a(b: inout B) { b = c }; func d(e: inout E) { f(e) }; func g(h: inout H) { i(&h) }")? == "d"
+    assert refused("file reads") != "" && refused("file writes \"a\"\nFound is function") == ""
+}
+
+test "a rule can find what's written and never read, from the source alone" {
+    let rule = """
+        rule x {
+        filed 2026-12-31
+        reason "Nothing needs what's stored here."
+        when {
+          Fun contains property Variable
+          Variable is local
+          Variable is "var"
+          Fun writes Variable
+          not Fun reads Variable
+        }
+        warning at Variable "Nothing reads `{Variable}`"
+        kotlin {
+          bad "fun load() { var last = 0; last = next() }"
+          good "fun load() { var last = 0; last = next(); show(last) }"
+          good "fun load() { var last = 0; last++ }"
+          good "fun load() { var last = Item(); last = next(); last.size = 1 }"
+          good "fun load() { var last = 0; show(last) }"
+        }
+        swift {
+          bad "func load() { var last = 0; last = next() }"
+          bad "func load(items: [Int]) { var last = 0; last = 1; items.forEach { last in show(last) } }"
+          good "func load() { var last = 0; last = next(); show(last) }"
+          good "func load() { var last = 0; fill(&last) }"
+        }
+        }
+        """
+    let p = Program.link(parse_definitions(rule)?)?
+    p.check_sense()?
+    for e in p.definitions[0].examples {
+        let found = p.run(0, read_code(e.lang, if e.lang == .Kotlin { "a.kt" } else { "a.swift" }, e.code.clone(), true))
+        assert found.len() == (if e.bad { 1 } else { 0 })
+    }
 }
 
 test "modifiers go in quotes" {

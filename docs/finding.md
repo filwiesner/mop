@@ -39,6 +39,7 @@ when a search finds nothing.
 | Composables without documentation | `compose.composable(Fun)` `not Fun has doc Any` |
 | Composables that no other composable uses | `compose.composable(Fun)` `not Fun used-in compose.composable` |
 | Functions that a button calls | `Button calls "Button"` `Button contains call Call` `Call calls Helper` |
+| Variables that are written but never read | `Fun contains property Variable` `Variable is local` `Fun writes Variable` `not Fun reads Variable` |
 | Classes that extend something | `Type is class` `Type extends "ViewModel"` |
 | Calls without a named argument | `Call calls "AsyncImage"` `not { Call has argument Text` `Text named "contentDescription" }` |
 

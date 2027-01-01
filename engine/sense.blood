@@ -147,6 +147,8 @@ priv fn sides(a: Atom) -> (Marks, Marks) {
         .Calls => (kinds(" call "), all)
         .Inferred => (kinds(" function property "), all)
         .CallsMatching => (kinds(" call "), all)
+        .Reads => (all, kinds(" property parameter "))
+        .Writes => (all, kinds(" property parameter "))
         .UsedIn => (kinds("$TYPES function "), all)
         .UsedOutside => (kinds("$TYPES function "), all)
         .Modifies => (kinds(" call "), kinds(" call "))
