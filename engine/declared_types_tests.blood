@@ -60,3 +60,24 @@ test "a type parameter or associated type isn't the declaration with its name" {
     assert swift_declarations(["struct Item { }\nstruct Box<Item> { let a: Item }\nlet b: Item"]) == "b:Item"
     assert swift_declarations(["extension P { var a: Item { b } }\nlet c: P.Item\nlet d: Item", "struct Item { }\nprotocol P { associatedtype Item }"]) == "d:Item"
 }
+
+test "a Swift name without a dot is looked up in every type around it" {
+    assert swift_declarations(["struct A { typealias Value = Int\nlet a: Value }\nstruct B { typealias Value = Int\nlet b: Value }\nlet c: Value"]) == "a:A.Value= b:B.Value="
+    assert swift_declarations(["typealias Value = Int\nstruct A { typealias Value = Int\nstruct B { struct C { let a: Value } } }\nstruct AB { let b: Value }\nlet c: Value"]) == "a:A.Value= b:Value= c:Value="
+    assert swift_declarations(["extension A.B { struct C { let a: Value\nlet b: Other } }", "extension A.B { typealias Value = Int }\nstruct A { typealias Value = Int\nstruct B { }\ntypealias Other = Int }"]) == "a:A.B.Value= b:A.Other="
+    // The closest one is ambiguous, so the one further out doesn't count.
+    assert swift_declarations(["typealias Value = Int\nextension A { let a: Value }", "extension A { typealias Value = Int }", "extension A { struct Value { } }"]) == ""
+    assert swift_declarations(["typealias Value = Int\nextension A { let a: Value }", "extension A { private typealias Value = Int }"]) == "a:Value="
+    // Kotlin has a class with the same last name in another package.
+    assert kotlin_declarations(["package a\nimport b.Home.Value\nclass Home { val a: Value }", "package b\nclass Home { class Value }", "package a\nclass Value"]) == "a:b.Home.Value"
+}
+
+test "a local Swift type is found in the types around it" {
+    assert swift_declarations(["struct Value { }\nstruct A { struct Value { }\nfunc f() { typealias Value = Int\nlet a: Value\nstruct B { let b: Value } }\nlet c: Value }\nlet d: Value"]) == "a:A.Value= b:A.Value= c:A.Value d:Value"
+    assert swift_declarations(["func f() { typealias Value = Int\nlet a: Value }\nfunc g() { let b: Value }"]) == "a:Value="
+    assert swift_declarations(["typealias Value = Int\nfunc f() { struct A { struct Value { }\nlet a: Value }\nlet b: Value }"]) == "a:A.Value b:Value="
+}
+
+test "an associated type only hides a name in its protocol and what extends that" {
+    assert swift_declarations(["extension P { var a: Item { b } }\nstruct A { let b: Item }", "typealias Item = Int\nprotocol P { associatedtype Item }"]) == "b:Item="
+}

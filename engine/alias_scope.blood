@@ -1,7 +1,8 @@
 namespace mop
 
 // What a name means before any alias is looked up: a type parameter or one of Swift's associated types hides an alias
-// with the same name. Extensions and types that follow a protocol get those names too.
+// with the same name. Extensions and types that follow a protocol get those names too. A class gets the types in its superclass,
+// but what those are isn't looked up, so such a name is to nothing that's known.
 
 /// Whether `head`, written at `at`, is something closer than any alias outside of it.
 pub fn SourceFile.shadows_alias(f: SourceFile, at: u64, head: str, scopes: TypeScopes) -> bool {
@@ -30,7 +31,7 @@ pub fn SourceFile.shadows_alias(f: SourceFile, at: u64, head: str, scopes: TypeS
             if closest != NONE && o <= closest {
                 break
             }
-            if HOME_MARKS.has(f.entities[o].kind()) && f.names_gotten(o, scopes).contains(head) {
+            if HOME_MARKS.has(f.entities[o].kind()) && f.names_gotten(o, head, scopes).contains(head) {
                 closest = o
                 break
             }
@@ -157,7 +158,7 @@ pub fn SourceFile.all_hidden_names(f: SourceFile, kept: Vec<u64>, scopes: TypeSc
     }
     let around = [e for e in kept if HOME_MARKS.has(f.entities[e].kind())]
     let (from, to) = f.places(TYPE_PARAMETER)
-    if around.is_empty() || f.hidden_names.is_empty() && from == to {
+    if around.is_empty() || scopes.gettable.len() == 0 && f.hidden_names.is_empty() && from == to {
         return out
     }
     let known: Set<str> = Set.new()
@@ -165,7 +166,7 @@ pub fn SourceFile.all_hidden_names(f: SourceFile, kept: Vec<u64>, scopes: TypeSc
         let _ = known.insert("${one.around} ${one.name}")
     }
     for e in around {
-        for name in f.names_gotten(e, scopes) {
+        for name in f.names_gotten(e, "", scopes) {
             if known.insert("$e $name") {
                 out.push(HiddenName { around: e, name: name.clone() })
             }
@@ -182,6 +183,10 @@ priv struct PathNames {
     own: Vec<str> = []
     /// The associated types and the aliases for some associated type, which whatever follows it gets.
     given: Set<str> = Set.new()
+    /// The types and aliases declared directly in it.
+    members: Set<str> = Set.new()
+    /// For a class, those of `members` that its subclasses get.
+    inherited: Set<str> = Set.new()
     /// The numbers of the paths it follows.
     follows: Vec<u64> = []
 }
@@ -196,12 +201,16 @@ pub struct TypeScopes {
 }
 
 priv const PROTOCOL: u64 = term("protocol")
+priv const CLASS: u64 = term("class")
 
 /// Takes a file with its aliases. This is empty when every name in it can only come from what's around it.
 pub fn TypeScopes.of(f: SourceFile) -> TypeScopes {
     let out = TypeScopes {}
     let (first_extension, last_extension) = f.places(EXTENSION)
-    if f.lang != .Swift || (f.hidden_names.is_empty() && first_extension == last_extension) {
+    let (first_class, last_class) = f.places(CLASS)
+    let (first_supertype, last_supertype) = f.places(SUPERTYPE)
+    let has_subclass = first_class != last_class && first_supertype != last_supertype
+    if f.lang != .Swift || (f.hidden_names.is_empty() && first_extension == last_extension && !has_subclass) {
         return out
     }
     let homes = f.homes()
@@ -245,6 +254,9 @@ pub fn TypeScopes.of(f: SourceFile) -> TypeScopes {
             let _ = out.all[number].given.insert(e.name.clone())
         }
     }
+    if has_subclass {
+        out.add_members(f, number_of)
+    }
     for h in homes {
         let number = out.numbers.lookup(h.path) ?? NONE
         for s in f.parts_in(h.entity, SUPERTYPE) {
@@ -255,6 +267,27 @@ pub fn TypeScopes.of(f: SourceFile) -> TypeScopes {
     }
     out
 }
+
+/// Adds the types and aliases that are directly in each type or its extensions.
+priv fn TypeScopes.add_members(mut scopes: TypeScopes, f: SourceFile, number_of: Map<u64, u64>) {
+    for kind in MEMBER_KINDS {
+        let (from, to) = f.places(kind)
+        for place in from..to {
+            let i = f.at_place(place)
+            let e = f.entities[i]
+            let .Some(number) = number_of.lookup(e.parent()) else { continue }
+            let declared = scopes.all[number].declared
+            let _ = scopes.all[number].members.insert(e.name.clone())
+            // Swift looks further out when a subclass can't see the one in its superclass.
+            if declared != NONE && f.entities[declared].kind() == CLASS && !f.has_modifier(i, "private") {
+                let _ = scopes.all[number].inherited.insert(e.name.clone())
+                let _ = scopes.gettable.insert(e.name.clone())
+            }
+        }
+    }
+}
+
+priv const MEMBER_KINDS: [u64; 6] = [TYPE_ALIAS, CLASS, term("enum"), term("struct"), PROTOCOL, term("actor")]
 
 /// The number of the type that `written` means in the type at `scope`, or nothing when it isn't in this file.
 priv fn TypeScopes.number_named(scopes: TypeScopes, written: str, scope: str) -> Option<u64> {
@@ -269,28 +302,30 @@ priv fn TypeScopes.number_named(scopes: TypeScopes, written: str, scope: str) ->
 }
 
 /// The names that type or extension `e` gets from what it extends or follows. Some can be there more than once.
-priv fn SourceFile.names_gotten(f: SourceFile, e: u64, scopes: TypeScopes) -> Vec<str> {
+/// A class can have thousands of types and as many uses of one, so with a `head` only that one is taken from superclasses.
+priv fn SourceFile.names_gotten(f: SourceFile, e: u64, head: str, scopes: TypeScopes) -> Vec<str> {
     let out: Vec<str> = []
     let path = f.type_path(e)
     if f.entities[e].kind() != EXTENSION {
-        scopes.add_followed(path, mut out)
+        scopes.add_followed(path, path, head, mut out)
         return out
     }
     // `extension Outer.Inner` also sees what `Outer` has.
+    let from = path.clone()
     while !path.is_empty() {
         if scopes.numbers.lookup(path) is .Some(number) {
             for name in scopes.all[number].own {
                 out.push(name.clone())
             }
         }
-        scopes.add_followed(path, mut out)
+        scopes.add_followed(path, from, head, mut out)
         path = outer_path(path)
     }
     out
 }
 
-/// Adds what the type at `path` gets from everything that it follows.
-priv fn TypeScopes.add_followed(scopes: TypeScopes, path: str, mut out: Vec<str>) {
+/// Adds what the type at `path` gets from everything that it follows. `from` is that type, or one in it that's looked from.
+priv fn TypeScopes.add_followed(scopes: TypeScopes, path: str, from: str, head: str, mut out: Vec<str>) {
     let .Some(number) = scopes.numbers.lookup(path) else { return }
     // Generated code can have a long line of protocols, so this doesn't call itself.
     let seen: Set<u64> = Set.new()
@@ -307,10 +342,31 @@ priv fn TypeScopes.add_followed(scopes: TypeScopes, path: str, mut out: Vec<str>
                 out.push(name.clone())
             }
         }
+        let inherited: view Set<str> = scopes.all[next].inherited
+        let names: Vec<str> = if head.is_empty() { inherited.items_view().to_vec() } else if inherited.contains(head) { [head.clone()] } else { [] }
+        for name in names {
+            let closest = scopes.closest_with(name, from)
+            // A closer one overrides it, and in a class inside of its own superclass it's the same one.
+            if closest.len() < path.len() && (closest.is_empty() || scopes.numbers.lookup(closest) != .Some(next)) {
+                out.push(name.clone())
+            }
+        }
         for more in scopes.all[next].follows {
             left.push(more)
         }
     }
+}
+
+/// The path of the closest type from `path` outwards that has `name` directly in it, or nothing.
+priv fn TypeScopes.closest_with(scopes: TypeScopes, name: str, path: str) -> str {
+    let at = path.clone()
+    while !at.is_empty() {
+        if scopes.numbers.lookup(at) is .Some(number) && scopes.all[number].members.contains(name) {
+            return at
+        }
+        at = outer_path(at)
+    }
+    at
 }
 
 /// The types that extensions with an alias extend, and what's around those, in order. A file with only its aliases needs

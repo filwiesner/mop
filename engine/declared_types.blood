@@ -58,10 +58,12 @@ priv fn SourceFile.type_name_of(f: SourceFile, i: u64) -> TypeName {
     }
 }
 
-/// Declarations of types by their last name. Whoever fills it decides which names are worth keeping, but then needs every
+/// Declarations of types by name. Whoever fills it decides which last names are worth keeping, but then needs every
 /// declaration with such a name, because they can hide each other.
 pub struct TypeIndex {
     names: Vec<TypeName> = []
+    /// Kotlin's by their last name, because imports and packages also decide what a name is to. Swift has one module here,
+    /// so there it's the whole path, and hundreds of types can have their own `Value`.
     by_name: Map<str, Vec<u64>> = Map.new()
 }
 
@@ -77,12 +79,7 @@ pub fn TypeIndex.add(mut index: TypeIndex, file: u64, package: str, move names: 
     for one in move names {
         one.file = file
         one.package = package.clone()
-        index.by_name.push_entry(last_segment(one.path), index.names.len())
-        // Swift has one module here. A qualified reference can go straight to its path,
-        // even if hundreds of other types also declare a nested `Value`.
-        if one.lang == .Swift && one.path.contains(".") {
-            index.by_name.push_entry(one.path.clone(), index.names.len())
-        }
+        index.by_name.push_entry(if one.lang == .Swift { one.path.clone() } else { last_segment(one.path) }, index.names.len())
         index.names.push(one)
     }
 }
@@ -149,7 +146,9 @@ pub fn TypeIndex.lookup(index: TypeIndex, f: SourceFile, me: u64, at: u64, numbe
     let last = last_segment(written)
     let other = if imported.is_empty() { last.clone() } else { last_segment(imported) }
     let scope = f.scope_at(at)
-    let keys: Vec<str> = if f.lang == .Swift && imported.is_empty() && written.contains(".") {
+    // Swift's imports give nothing another name. The types around a local declaration are also around what can see it, so
+    // these paths have those too.
+    let keys: Vec<str> = if f.lang == .Swift {
         let paths: Vec<str> = [written.clone()]
         let around = scope.clone()
         while !around.is_empty() {

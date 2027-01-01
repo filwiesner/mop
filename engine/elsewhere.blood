@@ -13,23 +13,6 @@ pub fn Program.asks_for_calls(p: Program) -> bool {
     !p.called_in.is_empty()
 }
 
-/// Says which rules will run, so that nothing is worked out for those that don't.
-pub fn Program.run_only(mut p: Program, rules: Vec<u64>) {
-    p.asks_aliases = rules.any({ r => p.follows_aliases(r) })
-    if !p.asks_for_calls() {
-        return
-    }
-    let langs: Vec<Lang> = []
-    for r in rules {
-        for n in p.behind(p.definitions[r].name) {
-            if p.find(n) is .Some(k) {
-                langs.append_move([lang for lang in p.definitions[k].follows_calls_in() if !langs.contains(lang)])
-            }
-        }
-    }
-    p.called_in = langs
-}
-
 /// Works out calls to functions without a rule that asks.
 pub fn Program.follow_all_calls(mut p: Program) {
     p.called_in = [.Kotlin, .Swift]

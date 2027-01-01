@@ -157,7 +157,6 @@ pub fn Program.link(move definitions: Vec<Definition>) -> Program fails { BadDef
         }
     }
     let reports_away = follow_functions(mut definitions)?
-    let called_in: Vec<Lang> = [lang for lang in [Lang.Kotlin, Lang.Swift] if definitions.any({ d => d.follows_calls_in().contains(lang) })]
     add_outlines(mut definitions)
     for d in 0..definitions.len() {
         // Those with texts are only used through their copies.
@@ -176,21 +175,10 @@ pub fn Program.link(move definitions: Vec<Definition>) -> Program fails { BadDef
     for i in 0..definitions.len() {
         by_name.insert(definitions[i].name.clone(), i)
     }
-    let asks = definitions.any({ d => asks_for_uses(d) })
     let outlines = [by_name.lookup(outline_of(d.name)) ?? NONE for d in definitions]
-    let p = Program { definitions, originals, patterns, by_name, outlines, asks_for_uses: asks, called_in, reports_away, questions }
+    let p = Program { definitions, originals, patterns, by_name, outlines, reports_away, questions }
     p.comparing = [p.behind(d.name).any({ n => p.find(n) is .Some(k) && p.definitions[k].compares_types() }) for d in p.definitions]
-    p.asks_aliases = p.comparing.contains(true)
-    p.follows = p.followed()
-    for k in 0..p.definitions.len() {
-        if p.takes_others(k) || p.follows.contains(p.definitions[k].name) {
-            for n in p.behind(p.definitions[k].name) {
-                if p.find(n) is .Some(used) {
-                    p.followed_questions = p.followed_questions | p.definitions[used].question_bits()
-                }
-            }
-        }
-    }
+    p.run_only([i for i in 0..p.definitions.len()])
     for d in p.definitions {
         if !d.texts.is_empty() {
             continue
@@ -206,7 +194,7 @@ pub fn Program.link(move definitions: Vec<Definition>) -> Program fails { BadDef
             }
         }
     }
-    for name in p.followed() {
+    for name in p.follows {
         for u in p.behind(name) {
             let .Some(i) = p.find(u) else { continue }
             let negated: Vec<str> = []
@@ -222,6 +210,45 @@ pub fn Program.link(move definitions: Vec<Definition>) -> Program fails { BadDef
         }
     }
     p
+}
+
+/// Says which rules will run, so that nothing is worked out for those that don't.
+pub fn Program.run_only(mut p: Program, rules: Vec<u64>) {
+    p.asks_aliases = rules.any({ r => p.follows_aliases(r) })
+    let reached: Set<str> = Set.new()
+    for r in rules {
+        for n in p.behind(p.definitions[r].name) {
+            let _ = reached.insert(n.clone())
+        }
+    }
+    let follows: Vec<str> = []
+    let called_in: Vec<Lang> = []
+    let uses = false
+    for d in p.definitions {
+        if !reached.contains(d.name) {
+            continue
+        }
+        for v in d.variants {
+            followed_rules(v.conditions, mut follows)
+        }
+        called_in.append_move([lang for lang in d.follows_calls_in() if !called_in.contains(lang)])
+        uses = uses || asks_for_uses(d)
+    }
+    p.follows = follows
+    p.called_in = called_in
+    p.asks_for_uses = uses
+    p.followed_questions = 0
+    for n in reached.items_view() {
+        let .Some(k) = p.find(n) else { continue }
+        if !p.takes_others(k) && !p.follows.contains(n) {
+            continue
+        }
+        for u in p.behind(n) {
+            if p.find(u) is .Some(used) {
+                p.followed_questions = p.followed_questions | p.definitions[used].question_bits()
+            }
+        }
+    }
 }
 
 /// The definitions this was linked from, which can be linked again with others.
@@ -488,17 +515,7 @@ priv fn Atom.is_about_passing(a: Atom) -> bool {
     a.verb == .Is && a.term == PASSED
 }
 
-/// The matchers named by `calls`, `used-in` and `used-outside`.
-priv fn Program.followed(p: Program) -> Vec<str> {
-    let out: Vec<str> = []
-    for d in p.definitions {
-        for v in d.variants {
-            followed_rules(v.conditions, mut out)
-        }
-    }
-    out
-}
-
+/// Adds the matchers named by `calls`, `used-in` and `used-outside`.
 priv fn followed_rules(conditions: Vec<Condition>, mut out: Vec<str>) {
     for c in conditions {
         match c {

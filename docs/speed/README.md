@@ -8,7 +8,9 @@ Set `MOP` to this folder.
 Run `python3 "$MOP/type_resolution.py" ./mop-before ./mop-after` with release binaries that resolve aliases.
 It checks the number of matches and reports median wall time in milliseconds over five runs after warm-up.
 The same generic aliases are declared inside structs, in extensions, then in extensions with the same alias name
-on every struct. Each row is a single generated Swift file with one use per alias.
+on every struct. It also times struct properties that use an alias by its unqualified name, once with the same alias
+name in every struct and once with a unique name in each. Each row is a single generated Swift file with one use per
+alias.
 
 ## Kotlin
 

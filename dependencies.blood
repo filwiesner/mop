@@ -195,22 +195,33 @@ priv fn files_in(g: u64, count: u64) -> Vec<u64> {
     [i for i in g * SEARCHED_AT_ONCE..std.num.min(count, (g + 1) * SEARCHED_AT_ONCE)]
 }
 
-/// Where the next word starts and ends, from byte `from` on. They're the same when there is none.
+/// Where the next word of ASCII letters, digits and `_` starts and ends, from byte `from` on. They're the same when there is
+/// none.
 priv fn next_word(text: [u8], from: u64) -> (u64, u64) {
     let start = from
-    while start < text.len() && !is_name_byte(text[start]) {
+    while start < text.len() && !is_plain(text[start]) {
         start += 1
     }
     let end = start
-    while end < text.len() && is_name_byte(text[end]) {
+    while end < text.len() && is_plain(text[end]) {
         end += 1
     }
     (start, end)
 }
 
+priv fn is_plain(c: u8) -> bool {
+    std.text.is_ascii_alnum(c) || c == '_'
+}
+
+/// Whether a name can go on, end or be split at this byte, depending on the language. Only the lexers know which characters
+/// outside ASCII are letters. Swift has names with `$`, and `#if` can come before a name.
+priv fn is_unclear(c: u8) -> bool {
+    c >= 128 || c == '$' || c == '#'
+}
+
 /// Whether some code could declare a type with one of these names. In both languages, the name comes right after one of these
 /// words. Many more files only use the type. A name in backticks can have anything in it, so one that isn't a word could be
-/// any of them.
+/// any of them. So could one with a character that `is_unclear` in it or next to it.
 priv fn could_declare(text: [u8], names: Set<str>) -> bool {
     let (from, to) = next_word(text, 0)
     while from < to {
@@ -218,6 +229,9 @@ priv fn could_declare(text: [u8], names: Set<str>) -> bool {
         if text[from] >= 'a' && text[from] <= 's' && is_type_word(text[from..to]) {
             // There can be a comment before the name, and Kotlin has a name for a companion without one.
             if std.bytes.find_byte(text, to, start, '/') < start || names.contains("Companion") {
+                return true
+            }
+            if text[to..start].any({ c => is_unclear(c) }) || (end < text.len() && is_unclear(text[end])) {
                 return true
             }
             if std.bytes.find_byte(text, to, start, '`') < start && (text[start - 1] != '`' || end == text.len() || text[end] != '`') {

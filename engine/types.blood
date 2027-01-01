@@ -165,7 +165,7 @@ pub fn Types.expand(types: Types, t: Type, mut memo: TypeMemo) -> Step {
         if target != NONE {
             step = .To(types.type_at(t.file, target, t.frame))
         }
-    } else if !t.name.is_empty() && (t.frame != NONE || types.index.could_be(f, t.name)) {
+    } else if !t.name.is_empty() && !f.entities[t.at].is(BUILTIN_NAME) && (t.frame != NONE || types.index.could_be(f, t.name)) {
         let key = (t.file, t.at, t.frame)
         if memo.steps.lookup(key) is .Some(known) {
             step = known

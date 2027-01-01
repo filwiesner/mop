@@ -2,11 +2,7 @@ namespace mop
 
 // An alias is another name for a type. Follow it only when comparing types; the parts of a declaration
 // and their names, spelling and source locations stay exactly as the parser read them. `types.blood` has how to follow one.
-priv const TYPE_FORMS: Marks = marks(" type type-argument result input receiver supertype ")
-
 priv const CODE_WITH_RECEIVER: Marks = marks(" call reference ")
-/// What can have a `type`. `typed` is about these, and `returns` also about functions and types themselves.
-priv const TYPED: Marks = marks(" property parameter context catch operation type-parameter typealias ")
 
 /// Whether a condition compares a type with a name or a word such as `nullable`, and follows aliases for that. Conditions
 /// with `is` are only about the code as it's written.
@@ -381,7 +377,7 @@ pub fn Program.matches_type(p: Program, a: Atom, f: SourceFile, s: u64, mut answ
         return a.verb != .Typed && p.type_fits(a, f, Inferred { name: f.entities[s].name.clone(), origin: s }, a.verb == .Returns, mut answers)
     }
     let kind = f.entities[s].kind()
-    if a.verb == .ResolvesTo || !(TYPED.has(kind) || (a.verb == .Returns && kind == FUNCTION)) {
+    if a.verb == .ResolvesTo || !(TYPE_HOLDERS.has(kind) || (a.verb == .Returns && kind == FUNCTION)) {
         return false
     }
     // A function's own result is the one that's meant, and not what calling that would give.
