@@ -46,3 +46,19 @@ test "a type parameter never stands for another one with the same name" {
     assert properties_typed("Int", "let a: Outer<Int>.Copy", inner)? == ""
     assert properties_typed("String", "let a: Outer<Int>.Copy", inner)? == "a"
 }
+
+test "Self is the closest type and only has its own aliases" {
+    assert properties_typed("String", "struct Box { typealias Value = String\nlet a: Self.Value\nlet b: Box.Value\nlet c: Value }", "")? == "a b c"
+    assert properties_typed("String", "extension Box { var a: Self.Value { b } }", "struct Box { typealias Value = String }")? == "a"
+    // Not what's global.
+    assert properties_typed("String", "struct Box { let a: Self.Value }\nlet b: Value", "typealias Value = String")? == "b"
+}
+
+test "a local Box and a global Box have separate members and superclasses" {
+    let uses = "func f() {\nstruct Box { typealias Value = String }\nlet a: Box.Value = \"\"\n}\nlet b: Box.Value = 1"
+    let box = "struct Box { typealias Value = Int }"
+    assert properties_typed("String", uses, box)? == "a"
+    assert properties_typed("Int", uses, box)? == "b"
+    let outer = "typealias Value = Bool\nclass Base { typealias Value = Int }\nclass Box: Base {}"
+    assert properties_typed("Bool", "func f() { struct Box { let a: Value } }", outer)? == "a"
+}

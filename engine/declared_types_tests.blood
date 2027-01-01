@@ -78,6 +78,85 @@ test "a local Swift type is found in the types around it" {
     assert swift_declarations(["typealias Value = Int\nfunc f() { struct A { struct Value { }\nlet a: Value }\nlet b: Value }"]) == "a:A.Value b:Value="
 }
 
+test "what's in a local type can only be seen where that type can" {
+    assert swift_declarations(["struct Box { typealias Value = Int }\nfunc f() { struct Box { struct Value { } }\nlet a: Box.Value }\nlet b: Box.Value"]) == "a:Box.Value b:Box.Value="
+    assert swift_declarations(["func f() { struct Box { typealias Value = Int\nlet a: Value }\nlet b: Value\nlet c: Box.Value }\nlet d: Box.Value\nfunc g() { let e: Box.Value }"]) == "a:Box.Value= c:Box.Value="
+    assert swift_declarations(["struct Box { typealias Value = Int }; func f() { struct Box { typealias Value = String }; let a: Box.Value = \"\" }; let b: Box.Value = 1"]) == "a:Box.Value= b:Box.Value="
+    // Another file can't see it either.
+    assert swift_declarations(["let a: Box.Value\nfunc f() { let b: Box.Value }", "func f() { struct Box { typealias Value = Int } }"]) == ""
+    // The function is in a type, which isn't a way to get to what's in the function.
+    assert swift_declarations(["struct A { func f() { struct Box { typealias Value = Int }\nlet a: Box.Value\nlet b: A.Box.Value }\nlet c: Box.Value }"]) == "a:A.Box.Value="
+}
+
+test "a name in nested local types is to the one furthest in" {
+    assert swift_declarations(["func f() { struct Box { struct Part { typealias Value = Int\nlet a: Value }\nlet b: Part.Value\nlet c: Value }\nlet d: Box.Part.Value\nlet e: Part.Value }"]) == "a:Box.Part.Value= b:Box.Part.Value= d:Box.Part.Value="
+    assert swift_declarations(["func f() { struct Box { typealias Value = Int }\nif x { struct Box { struct Value { } }\nlet a: Box.Value }\nlet b: Box.Value\nif x { let c: Box.Value } }"]) == "a:Box.Value b:Box.Value= c:Box.Value="
+    assert swift_declarations(["func f() { struct A { typealias Value = Int\nfunc g() { let a: Value\nstruct B { struct Value { }\nlet b: Value }\nlet c: B.Value\nlet d: A.Value }\nlet e: B.Value } }"]) == "a:A.Value= b:A.B.Value c:A.B.Value d:A.Value="
+    // Two local types with the same path have nothing to do with each other.
+    assert swift_declarations(["func f() { struct Box { typealias Value = Int }\nif x { struct Box { let a: Value } } }"]) == ""
+}
+
+test "a local type has nothing from one outside with the same path" {
+    assert swift_declarations(["typealias Value = Bool\nstruct Box { typealias Value = Int }\nfunc f() { struct Box { let a: Value } }"]) == "a:Value="
+    assert swift_declarations(["struct Box { typealias Value = Int }\nfunc f() { struct Box { let a: Value\nlet b: Self.Value } }"]) == ""
+    assert kotlin_declarations(["package a\ntypealias Value = Boolean\nclass Box { class Value }\nfun f() { class Box { val a: Value } }"]) == "a:a.Value="
+    // What's around the method still counts, but not together with the local type in it.
+    assert swift_declarations(["typealias Value = Bool\nstruct A { typealias Value = Int\nstruct Box { typealias Value = String }\nfunc f() { struct Box { struct Part { let a: Value } }\nlet b: Value } }"]) == "a:A.Value= b:A.Value="
+    assert swift_declarations(["typealias Value = Bool\nstruct A { struct Box { typealias Value = String\nlet a: Value }\nfunc f() { struct Box { func g() { struct Part { let b: Value } } } } }"]) == "a:A.Box.Value= b:Value="
+}
+
+test "Self in a local type is that type" {
+    assert swift_declarations(["struct Box { typealias Value = Int\nfunc g() { let b: Self.Value } }\nfunc f() { struct Box { typealias Value = Bool\nlet a: Self.Value } }"]) == "b:Box.Value= a:Box.Value="
+    assert swift_declarations(["func f() { struct Box { typealias Value = Int\nlet a: Self.Value } }"]) == "a:Box.Value="
+    assert swift_declarations(["struct A { func f() { struct Box { typealias Value = Int\nlet a: Self.Value } } }"]) == "a:A.Box.Value="
+}
+
+test "what's in a local Kotlin class is found from the declaration of that class onwards" {
+    assert kotlin_declarations(["package a\nclass Box { typealias Value = Int }\nfun f() {\nval b: Box.Value\nclass Box { val c: Value\nclass Value }\nval d: Box.Value\n}\nval e: Box.Value"]) == "b:a.Box.Value= c:a.Box.Value d:a.Box.Value e:a.Box.Value="
+    assert kotlin_declarations(["package a\nfun f() {\nval b: Box.Value\nclass Box { val c: Value\nclass Value }\nval d: Box.Value\n}\nval e: Box.Value"]) == "c:a.Box.Value d:a.Box.Value"
+}
+
 test "an associated type only hides a name in its protocol and what extends that" {
     assert swift_declarations(["extension P { var a: Item { b } }\nstruct A { let b: Item }", "typealias Item = Int\nprotocol P { associatedtype Item }"]) == "b:Item="
+}
+
+test "Self only has what is in the closest type" {
+    // Not what's in a type further out.
+    assert swift_declarations(["struct Home { typealias Value = Int\nstruct Box { let a: Self.Value\nlet b: Value } }"]) == "b:Home.Value="
+    assert swift_declarations(["typealias Value = Int\nlet a: Self.Value"]) == ""
+    // A local alias isn't in the type.
+    assert swift_declarations(["struct Box { func f() { typealias Value = Int\nlet a: Self.Value\nlet b: Value } }"]) == "b:Box.Value="
+    assert swift_declarations(["struct Box { private typealias Value = Int\nstruct Part { typealias Value = Int }\nlet a: Self.Value\nlet b: Self.Part.Value }"]) == "a:Box.Value= b:Box.Part.Value="
+    assert swift_declarations(["extension P { var a: Self.Item { b } }", "protocol P { associatedtype Item }"]) == ""
+}
+
+test "a Kotlin name is looked up in the types around it, its package and its imports" {
+    assert kotlin_declarations(["package a\nclass A { typealias Value = Int\nval a: Value\nclass In { val b: Value } }\nclass B { typealias Value = Int\nval c: Value\nval d: A.Value }\nval e: Value"]) == "a:a.A.Value= b:a.A.Value= c:a.B.Value= d:a.A.Value="
+    // The same type in another package, in full and through each kind of import.
+    let b = "package x.b\nclass Home { class Value }\nclass Value"
+    assert kotlin_declarations(["package a\nval a: x.b.Home.Value\nval b: x.b.Value\nval c: Value", b.clone()]) == "a:x.b.Home.Value b:x.b.Value"
+    assert kotlin_declarations(["package a\nimport x.b.Home as H\nimport x.b.Home.Value as V\nval a: H.Value\nval b: V\nval c: Value", b.clone()]) == "a:x.b.Home.Value b:x.b.Home.Value"
+    assert kotlin_declarations(["package a\nimport x.b.*\nval a: Value\nval b: Home.Value", b.clone()]) == "a:x.b.Value b:x.b.Home.Value"
+    assert kotlin_declarations(["package a\nimport x.b.Home.*\nval a: Value", b.clone()]) == "a:x.b.Home.Value"
+    // Found in several ways, it's still one declaration.
+    assert kotlin_declarations(["package x.b\nimport x.b.*\nimport x.b.*\nval a: Value\nval b: x.b.Value", b.clone()]) == "a:x.b.Value b:x.b.Value"
+    assert kotlin_declarations(["import x.b.*\nval a: Value\nval b: x.b.Value", b.clone(), "class Value"]) == "a:Value b:x.b.Value"
+}
+
+test "a Kotlin name can be local, private or ambiguous" {
+    assert kotlin_declarations(["package a\nclass Value\nclass Home { fun f() { class Value\nval a: Value }\nval b: Value }\nfun g() { class Value\nval c: Value }"]) == "a:a.Home.Value b:a.Value c:a.Value"
+    assert kotlin_declarations(["package a\nval a: Value", "package a\nprivate class Value"]) == ""
+    assert kotlin_declarations(["package a\nprivate class Value\nval a: Value", "package a\nprivate class Value", "package a\nclass Value"]) == "a:a.Value"
+    assert kotlin_declarations(["package a\nval a: Value", "package a\nclass Value", "package a\ntypealias Value = Int"]) == ""
+}
+
+test "looking up a name doesn't look at what other types call the same" {
+    for lang in [Lang.Kotlin, Lang.Swift] {
+        let keyword = if lang == .Kotlin { "val" } else { "let" }
+        let code = std.text.join(["class Box$i { typealias Value = String\n$keyword x: Value }" for i in 0..50], "\n")
+        let index = TypeIndex {}
+        index.add(0, "", type_names(read_code(lang, "a", code, false)))
+        assert index.by_name.get_view("Box7.Value") is .Some(same) && same.len() == 1
+        assert index.by_name.get_view("Value") is .None
+    }
 }
