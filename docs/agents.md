@@ -9,8 +9,7 @@ An agent can do all of this for you: paste [these lines](install.md) to it. By h
 Before you finish, run `mop check . --changed` and fix what it reports. If a finding is wrong for this
 code, don't work around it: add it with `mop ignore`, with the reason, and mention it in your summary.
 Don't skip the pre-commit hook unless a person agrees. If `mop` isn't installed, skip the check and say
-so in your summary. To add or change one of our code guidelines, use the `mop-code-guidelines` skill, if
-you have it.
+so in your summary. To add or change one of our code guidelines, use the `mop` skill if you have it.
 ```
 
 Claude Code only reads `AGENTS.md` when there's no `CLAUDE.md`. If you have both, add a line with `@AGENTS.md` to
@@ -36,7 +35,7 @@ has and says so. Run `mop update` once outside the sandbox to get one.
 
 ## The skill
 
-[`mop-code-guidelines`](../skills/mop-code-guidelines/SKILL.md) teaches agents to handle findings and to write rules.
+The [`mop` skill](../skills/mop/SKILL.md) teaches agents to handle findings and to write rules.
 With it, "write a rule for this" is enough. Copy its folder to `~/.agents/skills`, where Codex, OpenCode and many others
 look, or to `~/.claude/skills` for Claude Code. If you have Node.js, this does it for the agents you choose:
 

@@ -93,18 +93,19 @@ cd - && rm -r "$dir"
 The skill explains findings and how to write rules. This also updates an older copy:
 
 ```sh
-skill=~/.agents/skills/mop-code-guidelines
+skill=~/.agents/skills/mop
 mkdir -p "$skill/references" "$skill/examples"
 for file in SKILL.md references/writing-rules.md references/troubleshooting.md \
             examples/missing-check.mop examples/early-exit.mop; do
-  curl -fsSL "https://raw.githubusercontent.com/filwiesner/mop/main/skills/mop-code-guidelines/$file" -o "$skill/$file"
+  curl -fsSL "https://raw.githubusercontent.com/filwiesner/mop/main/skills/mop/$file" -o "$skill/$file"
 done
-link=~/.claude/skills/mop-code-guidelines
+link=~/.claude/skills/mop
 if [ -d ~/.claude ] && [ ! -e "$link" ]; then mkdir -p ~/.claude/skills && ln -s "$skill" "$link"; fi
 ```
 
 Codex, OpenCode and many others look in `~/.agents/skills`, and Claude Code in `~/.claude/skills`. On Windows, copy the
-folder instead of linking it.
+folder instead of linking it. If the old `mop-code-guidelines` skill is still installed, ask before removing it.
+Update references to it in the project's agent instructions to use `mop`.
 
 ## 4. Write `.mop/config`
 
@@ -143,8 +144,7 @@ Add this to the project's `AGENTS.md`, as a section of its own. Create the file 
 Before you finish, run `mop check . --changed` and fix what it reports. If a finding is wrong for this
 code, don't work around it: add it with `mop ignore`, with the reason, and mention it in your summary.
 Don't skip the pre-commit hook unless a person agrees. If `mop` isn't installed, skip the check and say
-so in your summary. To add or change one of our code guidelines, use the `mop-code-guidelines` skill, if
-you have it.
+so in your summary. To add or change one of our code guidelines, use the `mop` skill if you have it.
 ```
 
 Claude Code only reads `AGENTS.md` when there's no `CLAUDE.md`. If the project has a `CLAUDE.md` that doesn't contain

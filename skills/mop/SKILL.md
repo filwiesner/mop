@@ -1,5 +1,5 @@
 ---
-name: mop-code-guidelines
+name: mop
 description: Work with mop, which checks Kotlin/Compose and Swift/SwiftUI code against a team's written guidelines. Use when mop or its Git hook reports a finding, when someone wants a code guideline, lint rule or review comment turned into a rule, when changing or testing .mop files or .mop/config, or when searching code by its structure with mop find.
 license: MIT
 compatibility: Needs the mop command, https://github.com/filwiesner/mop
