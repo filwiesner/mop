@@ -153,6 +153,64 @@ test "folders are listed in the same order however many there are" {
     }
 }
 
+test "files next to folders keep their place, and a `.gitignore` is only for its own folder" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.with_prefix("mop")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = portable(dir.path())
+        std.sys.Fs.make_dir_all(std.path.join(root, ".git"))?
+        let files: Vec<str> = []
+        // One walk lists several of these folders, and only some of them ignore `own.kt`.
+        for i in 0..MOST_WALKS * 3 + 1 {
+            let folder = "a/${100 + i}"
+            std.sys.Fs.make_dir_all(std.path.join(root, "$folder/in"))?
+            for name in ["in/b.kt", "own.kt"] {
+                std.sys.write_text(std.path.join(root, "$folder/$name"), "")?
+            }
+            files.push("$folder/in/b.kt")
+            if i % 3 == 0 {
+                std.sys.write_text(std.path.join(root, "$folder/.gitignore"), "own.kt\n")?
+            } else {
+                files.push("$folder/own.kt")
+            }
+            // Comes after this folder and before the next one.
+            std.sys.write_text(std.path.join(root, "$folder.kt"), "")?
+            files.push("$folder.kt")
+        }
+        std.sys.write_text(std.path.join(root, "b.kt"), "")?
+        files.push("b.kt")
+        assert [std.path.relative(root, f) for f in sources_in(root)] == files
+        // One walk through all of it has the same order.
+        assert [std.path.relative(root, f.path) for f in listed([root.clone()], .None)[0]] == files
+    }
+}
+
+test "a file at the top of a drive or share is in a folder that can be listed" {
+    for (file, folder) in [("C:/a.kt", "C:/"), ("C:/app/a.kt", "C:/app"), ("//server/share/app/a.kt", "//server/share/app")] {
+        assert folder_of(.Windows, file) == folder && std.path.relative(folder, file) == "a.kt"
+    }
+    let share = folder_of(.Windows, "//server/share/a.kt")
+    assert share.starts_with("//server/share") && std.path.relative(share, "//server/share/a.kt") == "a.kt"
+    assert folder_of(.Posix, "/a.kt") == "/" && folder_of(.Posix, "/app/a.kt") == "/app"
+}
+
+test "a project's own rules are where its config says" {
+    for (source, path) in [
+        (".mop/rules", "C:/work/app/.mop/rules/a.mop")
+        ("C:/shared/rules", "C:/shared/rules")
+        ("c:\\shared\\rules", "C:/shared/rules/a.mop")
+        ("C:rules", "C:/work/app/rules")
+        ("\\shared", "C:/shared/a.mop")
+        ("../rules", "C:/work/rules")
+        ("D:/", "D:/a.mop")
+        ("\\\\server\\share\\rules", "//server/share/rules/a.mop")
+    ] {
+        assert is_in_source(.Windows, "C:/work/app", source, path)
+    }
+    assert !is_in_source(.Windows, "C:/work/app", "C:/shared/rules", "C:/shared/rules-old")
+    assert is_in_source(.Posix, "/work/app", "/shared/rules", "/shared/rules/a.mop") && !is_in_source(.Posix, "/work/app", "rules", "/work/app/rules2")
+}
+
 test "a path means the same as in other programs" {
     for (given, full) in [
         ("src", "C:/work/app/src")
@@ -160,6 +218,7 @@ test "a path means the same as in other programs" {
         ("..\\lib/a.kt", "C:/work/lib/a.kt")
         ("D:\\lib", "D:/lib")
         ("C:\\", "C:/")
+        ("c:\\work\\app", "C:/work/app")
         // These start from the current folder of the drive, or from its top.
         ("C:src", "C:/work/app/src")
         ("c:..\\lib", "C:/work/lib")
@@ -169,6 +228,8 @@ test "a path means the same as in other programs" {
     ] {
         assert full_path(.Windows, "C:/work/app", given) == full
     }
+    // The folder mop runs in can have a small letter too.
+    assert full_path(.Windows, "c:/work/app", "src") == full_path(.Windows, "C:/work/app", "C:src")
     assert full_path(.Windows, "//server/share/app", "src") == "//server/share/app/src"
     assert full_path(.Windows, "//server/share/app", ".") == "//server/share/app"
     // Looking for the project goes up to the top of the drive or share, and stops there.

@@ -387,6 +387,23 @@ test "a folder in the project can't stand in for an address" {
     }
 }
 
+test "rules are loaded from the folder that a config means" {
+    for (root, source, folder) in [
+        ("C:/work/app", ".mop\\rules", "C:/work/app/.mop/rules")
+        ("C:/work/app", "C:/shared/rules", "C:/shared/rules")
+        ("C:/work/app", "c:rules", "C:/work/app/rules")
+        ("C:/work/app", "\\shared", "C:/shared")
+        ("//server/share/app", "rules", "//server/share/app/rules")
+        // From `--rules`, which starts where mop runs.
+        (".", "c:\\shared", "C:/shared")
+        (".", "C:rules", "C:rules")
+    ] {
+        assert path_from(.Windows, root, source) == folder
+    }
+    // `..` stays, because it can come after a link to another folder.
+    assert path_from(.Posix, "/work/app", "../rules") == "/work/app/../rules" && path_from(.Posix, "/work/app", "C:\\a") == "/work/app/C:\\a"
+}
+
 test "a folder that looks like a repository isn't used as one" {
     provide { std.sys.Host } {
         let dir = std.r#test.TempDir.with_prefix("mop")?
