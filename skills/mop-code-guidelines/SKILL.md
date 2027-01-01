@@ -8,7 +8,7 @@ compatibility: Needs the mop command, https://github.com/filwiesner/mop
 # Code guidelines with mop
 
 `mop` checks a project against rules in `.mop` files. `.mop/config` in the project says where its rules are: shared Git
-repositories, and maybe a folder of its own. Agents draft rules, and a person approves them.
+repositories, files on a server, and maybe a folder of its own. Agents draft rules, and a person approves them.
 
 `mop help` lists all commands. When it says something else than this skill, `mop` is right.
 
@@ -43,8 +43,9 @@ These are lines in `.mop/config`:
 
 | Line | What it does |
 |---|---|
-| `rules ADDRESS` | uses the rules in a Git repository, and gets new ones within an hour |
-| `rules ADDRESS at COMMIT` | stays at one commit. `mop update` says when there are newer rules |
+| `rules ADDRESS` | uses the rules in a Git repository (`….git`) or a file (`https://….mop`), and gets new ones within a day |
+| `rules ADDRESS at COMMIT` | stays at one commit of a repository. `mop update` says when there are newer rules |
+| `update-hours 6` | looks for new rules every 6 hours, instead of once a day |
 | `rules .mop/rules` | uses the project's own rules in that folder |
 | `use NAME` | turns on an optional rule, or all that start with `NAME.` |
 | `use NAME as info` | changes how serious a rule is: `info`, `warning` or `error` |
@@ -53,7 +54,8 @@ These are lines in `.mop/config`:
 
 - `mop list` shows every rule, and which are off.
 - `mop ignore RULE --project --by WHO --reason WHY` turns one off for the project. Ask the person first.
-- Ask before you add a repository. Agents do what rules say, so everyone who can merge there has to be trusted.
+- Ask before you add a repository or a file on a server. Agents do what rules say, so everyone who can change them has to
+  be trusted.
 
 ## Search code by its structure
 

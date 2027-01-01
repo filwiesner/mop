@@ -16,9 +16,17 @@ rules git@github.com:team/rules.git
 
 `check` fetches each repository's default branch with your own Git access, tests every rule against
 its examples, and keeps a copy in `~/.cache/mop` (or `$XDG_CACHE_HOME/mop`). It looks for newer rules
-at most once an hour; `mop update` looks right away. When the newest ones can't be fetched or don't
+once a day; `mop update` looks right away. When the newest ones can't be fetched or don't
 work, it says so and keeps using the last ones that did. That includes shared rules that no longer fit the
 project's own, because both define the same name or a matcher the project uses is gone.
+
+To look more or less often, add a line with the number of hours between looks:
+
+```
+update-hours 6
+```
+
+After a look that failed, such as without a network, `mop` tries again within an hour.
 
 Agents do what rules say, so only use repositories where you trust everyone who can merge. To look at new rules before
 they arrive, pin a repository to a commit. That's a good idea for rules from outside your team:
@@ -30,6 +38,22 @@ rules https://github.com/filwiesner/mop.git at fa2acda7449c26c3306e63cc2e4f7e3e9
 The rules then only change when that line does. `mop update` says when there are newer ones and prints the new line.
 The commit has to be a whole one from the default branch, because tags and branches can move.
 [Security](../SECURITY.md#what-rules-can-do) has more about what rules can and can't do.
+
+Rules can also come from a single file on a server, instead of a Git repository:
+
+```
+rules https://example.com/team.mop
+```
+
+- When the file changes, everyone gets the new rules as soon as from a repository. It can't be pinned, because
+  a server only has the newest one.
+- Its rules can't use matchers from the other lines.
+- `mop` downloads files with `curl`, without logging in, and only over `https://`. It leaves out your
+  `~/.curlrc`, but uses a proxy from variables such as `HTTPS_PROXY`.
+- When the file is empty or doesn't work, the last rules that did stay in use.
+
+An address has to end in `.git` for a repository, or in `.mop` for a file. Only after `.mop` can something like `?v=2`
+follow. Any other address is an error, and nothing is checked until it's fixed.
 
 A project can have rules of its own too. Add a line for a folder in the project:
 

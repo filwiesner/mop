@@ -20,7 +20,7 @@ const USAGE: str = """
                                       accept what a rule reports on that line. FILE alone
                                       covers the file, and --project the whole project
       mop baseline PATH --by WHO      accept everything that is reported now
-      mop update                      get the newest rules now, instead of within the hour
+      mop update                      get the newest rules now, instead of within a day
       mop install-hook                check changed code before each commit, in every worktree
 
     For writing rules:
@@ -40,13 +40,15 @@ const USAGE: str = """
 
     `mop verbs` lists the conditions, `mop list` the matchers they can use, and `mop facts FILE` what's in a file.
 
-    A project's .mop/config names its rules, as Git addresses and folders in the project:
+    A project's .mop/config names its rules, as Git addresses, files on a server and folders in the project:
 
       rules git@github.com:team/rules.git
+      rules https://example.com/team.mop
       rules .mop/rules
 
-    New rules in a repository arrive within an hour. `rules ADDRESS at COMMIT` stays at one commit instead, and
-    `mop update` says when there are newer ones.
+    An address ends in .git for a repository, or in .mop for a file. Others are an error.
+    New rules at an address arrive within a day, or as often as a line such as `update-hours 6` says.
+    For a repository, `rules ADDRESS at COMMIT` stays at one commit instead, and `mop update` says when there are newer ones.
 
     It can say which versions the project uses, for rules that need them: `kotlin 2.3`, `ios 16`, `swift 6`.
     `use NAME` turns on an optional rule, or several by the first part of their names. `mop list` shows which are
@@ -252,19 +254,24 @@ priv fn Args.rules(a: Args, place: Place) -> Program needs { std.sys.Fs, std.sys
     let (program, sources) = a.library(place, false)?
     for s in sources {
         if !s.problem.is_empty() {
-            warn("mop: using the rules from commit ${short(s.commit)}, because newer ones can't be used: ${indented(s.problem, 4)}")
+            warn("mop: using the rules from ${s.version()}, because newer ones can't be used: ${indented(s.problem, 4)}")
         }
     }
     program
 }
 
-/// The project's rules, or those from `--rules`, and the Git repositories they came from.
+/// The project's rules, or those from `--rules`, and those that were fetched.
 priv fn Args.library(a: Args, place: Place, force: bool) -> (Program, Vec<Library>) needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process } fails { Stop, std.sys.IoError, std.Malformed } {
     let given = a.options.lookup("--rules") ?? ""
     if given.is_empty() {
-        return load_sources(place.root, configuration(place.root)?.sources, cache_folder()?, force)?
+        let config = configuration(place.root)?
+        return load_sources(place.root, config.sources, cache_folder()?, if force { 0 } else { config.update_ns ?? DAY_NS })?
     }
-    load_sources(".", [given], cache_folder()?, force)?
+    let wrong = address_problem(given)
+    if !wrong.is_empty() {
+        fail Stop { why: "can't use the rules from --rules: $wrong" }
+    }
+    load_sources(".", [given], cache_folder()?, if force { 0 } else { DAY_NS })?
 }
 
 /// Never in the project, which could come with rules that look like downloaded ones.
@@ -336,14 +343,14 @@ priv fn test_rules(a: Args) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio
 
 priv fn update(a: Args) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Process } fails { Stop, std.sys.IoError, std.Malformed } {
     let (program, fetched) = a.library(a.locate(".")?, true)?
-    let commits: Vec<str> = []
+    let versions: Vec<str> = []
     for l in fetched {
         if !l.problem.is_empty() {
-            fail Stop { why: "still using commit ${short(l.commit)}: ${l.problem}" }
+            fail Stop { why: "still using ${l.version()}: ${l.problem}" }
         }
-        commits.push(short(l.commit))
+        versions.push(l.version())
     }
-    let version = if commits.is_empty() { "local folders" } else { "commit ${std.text.join(commits, " and ")}" }
+    let version = if versions.is_empty() { "local folders" } else { std.text.join(versions, " and ") }
     say("${program.authored().len()} definitions, from $version\n")?
     for l in fetched {
         let (address, pinned) = pin_of(l.url)
@@ -352,7 +359,7 @@ priv fn update(a: Args) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, st
         }
         let newest = newest_commit(address, cache_folder()?, true)?
         if newest != pinned {
-            say("There are newer rules than the pinned ${short(pinned)}. To use them, change the line in $CONFIG_FILE to:\n  rules $address at $newest\n")?
+            say("There are newer rules than the pinned ${short(pinned)}. To use them, change the line in $CONFIG_FILE to:\n  rules ${without_secrets(address)} at $newest\n")?
         }
     }
     0
