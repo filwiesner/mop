@@ -523,6 +523,7 @@ priv fn Order.copy_for(mut l: Order, matcher: str, has: Vec<u64>, far: Vec<u64>,
     let copy = l.all[k].clone()
     copy.name = name.clone()
     copy.is_copy = true
+    copy.far = far.clone()
     copy.examples = []
     for v in 0..copy.variants.len() {
         let conditions = l.written[k][v].clone()

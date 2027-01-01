@@ -132,7 +132,9 @@ pub struct Entity {
     pub name: str
     /// Its kind and everything else that `is` can say of it.
     pub marks: Marks
-    kind: u32
+    /// The term of its kind in the lowest byte, and then which of the file's sets of modifiers it has. A large project has
+    /// millions of these in memory, and together they take 8 bytes less.
+    kind_and_modifiers: u32
     at: u32
     parent: u32
     inside: u32
@@ -144,8 +146,6 @@ pub struct Entity {
     link: u32
     /// The call or operation this evaluates to, if there is one.
     value: u32
-    /// Which of the file's sets of modifiers it has.
-    modifiers: u32
 }
 
 pub const SMALL_NONE: u32 = 4294967295
@@ -155,13 +155,18 @@ pub fn small(n: u64) -> u32 {
     if n >= 4294967295 { SMALL_NONE } else { n.to_u32() }
 }
 
+/// There are fewer than 128 terms, and far fewer than 16 million ways to write modifiers.
+pub fn pack_kind(kind: u64, modifiers: u32) -> u32 {
+    kind.to_u32() | (modifiers << 8)
+}
+
 fn big(n: u32) -> u64 {
     if n == SMALL_NONE { NONE } else { n.to_u64() }
 }
 
 /// The term of its kind.
 pub fn Entity.kind(e: Entity) -> u64 {
-    e.kind.to_u64()
+    (e.kind_and_modifiers & 255).to_u64()
 }
 
 /// Whether that's what it is, or one of the words for it.
@@ -228,6 +233,17 @@ pub struct SourceFile {
     starts: Vec<u32>
 }
 
+/// Gives back memory in a file that stays around after the first look at it. `mentions` are only for that look, and a
+/// Swift file has a lot of them.
+pub fn SourceFile.keep_less(mut f: SourceFile) {
+    f.mentions = []
+    let links: Vec<Links> = Vec.with_capacity(f.links.len())
+    for one in move std.mem.take(mut f.links) {
+        links.push(move one)
+    }
+    f.links = links
+}
+
 /// Where the entities of a kind are, for `at_place`.
 pub fn SourceFile.places(f: SourceFile, kind: u64) -> (u64, u64) {
     (f.starts[kind].to_u64(), f.starts[kind + 1].to_u64())
@@ -239,7 +255,7 @@ pub fn SourceFile.at_place(f: SourceFile, place: u64) -> u64 {
 
 /// Whether this keyword is written before `e`, as in `private` or `var`.
 pub fn SourceFile.has_modifier(f: SourceFile, e: u64, word: str) -> bool {
-    let set = f.entities[e].modifiers
+    let set = f.entities[e].kind_and_modifiers >> 8
     set != 0 && f.modifiers[set.to_u64()].contains(word)
 }
 

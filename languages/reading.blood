@@ -502,7 +502,7 @@ pub fn Reading.finish(move r: Reading) -> SourceFile {
         entities.push(Entity {
             name: e.name.clone()
             marks
-            kind: small(kind)
+            kind_and_modifiers: pack_kind(kind, set_number(mut modifiers, e.modifiers))
             at: small(e.at)
             parent: small(e.parent)
             inside: small(e.inside)
@@ -512,7 +512,6 @@ pub fn Reading.finish(move r: Reading) -> SourceFile {
             end: small(e.end)
             link: small(link)
             value: small(value)
-            modifiers: set_number(mut modifiers, e.modifiers)
         })
     }
     let by_kind: Vec<u32> = Vec.with_capacity<u32>(r.entities.len())

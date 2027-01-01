@@ -35,7 +35,7 @@ priv fn one_kind(word: str) -> Marks {
 priv fn holders(kind: str) -> Marks {
     match kind {
         "argument" => kinds(" call ")
-        "parameter" => kinds(" function init class enum ")
+        "parameter" => kinds(" function init constructor class enum ")
         "context" => kinds(" function property ")
         "accessor" => kinds(" property ")
         "enum-entry" => kinds(" enum ")
