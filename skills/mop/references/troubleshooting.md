@@ -29,9 +29,9 @@ If the message points at `warning at Exit`, check whether `Exit` only occurs ins
 
 3. Inspect `mop facts FILE` where the result first differs. Check `named` against `written`, and whether the thing
    you want is a `reference` or a `call`. A `receiver` or `default` needs [special handling](writing-rules.md#easy-mistakes).
-4. If the rule follows calls, test with the caller and helper in separate files. In 0.2.3, a cross-file matcher
-   can miss findings or produce `far 0` even when its examples pass. Keep the two-file reproduction and report
-   the limitation. Replacing `calls` with `named` can match an unrelated function.
+4. If the rule follows calls, test with the caller and helper in separate files. In 0.2.3 and older, a cross-file
+   matcher can miss findings or produce `far 0` even when its examples pass. Update `mop`, or keep the two-file
+   reproduction and report the limitation. Replacing `calls` with `named` can match an unrelated function.
 
 ## The rule finds good code too
 
