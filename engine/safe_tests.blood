@@ -23,7 +23,7 @@ test "a folder's name can't run anything in the hook" {
 
 priv fn problem_with(text: str) -> str {
     try {
-        let _ = read_rules("team", [("team/a.mop", text.clone())], [])?
+        let _ = read_rules("team", [("team/a.mop", text.clone())], Program.empty())?
         "nothing"
     } catch {
         Stop { why, .. } => why
@@ -61,7 +61,7 @@ test "rules can't take forever" {
         text.push("private matcher p$i(Code, Other, Third) {\nreason \"r\"\nwhen kotlin {\nany {\np${i + 1}(Code, Other, Third)\np${i + 1}(Other, Code, Third)\n}\n}\n}\n")
     }
     text.push("rule team.slow {\nfiled 2026-12-28\nreason \"r\"\nwhen kotlin {\np0(First, Second, Last)\n}\ninfo at First \"m\"\nkotlin {\nbad \"fun x() { z() }\"\n}\n}\n")
-    let p = read_rules("team", [("team/a.mop", text)], [])?
+    let p = read_rules("team", [("team/a.mop", text)], Program.empty())?
     let f = read_kotlin("a.kt", "fun x() { z() }", true).finish()
     let rule = p.find("team.slow") ?? 0
     let answers = Answers.new()

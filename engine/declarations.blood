@@ -1,0 +1,399 @@
+namespace mop
+
+// What functions of libraries return, from Kotlin or Swift code that only declares them. Rules can come with files of
+// those. Nothing in them is part of the project: they only say which type a call gives.
+
+/// A file with declarations, as it came with some rules.
+pub struct DeclarationFile {
+    /// Its path among the rules. Swift's says which module it's about.
+    pub file: str
+    pub text: str
+}
+
+/// Everything that's known of libraries. Names start with a language, as in "kotlin example.currentUser".
+pub struct Declarations {
+    /// The files that came with rules, without mop's own.
+    pub files: Vec<DeclarationFile> = []
+    functions: Map<str, Vec<Returning>> = Map.new()
+    /// Types and type aliases.
+    types: Set<str> = Set.new()
+    /// What each type alias stands for.
+    aliases: Map<str, str> = Map.new()
+    /// The types that mop itself declares, which go by their names alone.
+    built_in: Map<str, str> = Map.new()
+    /// The names of functions, without what's around them.
+    names: Set<str> = Set.new()
+    /// The same without mop's own, and the outermost types that have some. What mop's own
+    /// give never depends on the rest of the project.
+    given: Set<str> = Set.new()
+    /// What the project declares with one of the names in `given`. See `declared_like`.
+    in_project: Set<str> = Set.new()
+}
+
+/// A function of a library.
+priv struct Returning {
+    takes: Vec<Taken>
+    /// The type's full name, a `type_label`, or nothing when it isn't clear.
+    result: str
+}
+
+/// The language of a file with declarations, if it's one.
+pub fn declaration_lang(path: str) -> Option<Lang> {
+    if path.ends_with(".mop.kt") {
+        .Some(.Kotlin)
+    } else if path.ends_with(".mop.swift") {
+        .Some(.Swift)
+    } else {
+        .None
+    }
+}
+
+/// `a.b`, or just one of them when the other is empty.
+priv fn joined(a: str, b: str) -> str {
+    if a.is_empty() { b.clone() } else if b.is_empty() { a.clone() } else { "$a.$b" }
+}
+
+priv fn head_of(name: str) -> str {
+    name[..name.find(".") ?? name.len()].clone()
+}
+
+/// The package of a Kotlin file, or the module that a Swift file is about: `Example` for `libraries/Example.mop.swift`.
+priv fn DeclarationFile.read(d: DeclarationFile, lang: Lang) -> SourceFile {
+    let f = read_code(lang, d.file, d.text.clone(), false)
+    if lang == .Swift {
+        let parts = std.text.split(d.file, "/")
+        f.package = (std.text.strip_suffix(parts[parts.len() - 1], ".mop.swift") ?? "").clone()
+    }
+    f
+}
+
+/// Fails when a file has something that the parser doesn't understand, because what's after it could be missing.
+pub fn DeclarationFile.check(d: DeclarationFile, place: str) fails { Stop } {
+    let .Some(lang) = declaration_lang(d.file) else { return }
+    let f = d.read(lang)
+    if f.error_at is .Some(at) {
+        fail Stop { why: "$place:${position(f.src, at).0}: mop can't read this declaration" }
+    }
+}
+
+/// What mop knows itself, together with what's in `files`.
+pub fn Declarations.new(files: Vec<DeclarationFile>) -> Declarations {
+    let out = Declarations { files: files.clone() }
+    let all: Vec<SourceFile> = [read_code(.Kotlin, "", text.clone(), false) for text in KOTLIN_DECLARATIONS]
+    let swift = read_code(.Swift, "", SWIFT_DECLARATIONS.clone(), false)
+    swift.package = "Swift"
+    all.push(move swift)
+    let own = all.len()
+    for one in files {
+        if declaration_lang(one.file) is .Some(lang) {
+            all.push(one.read(lang))
+        }
+    }
+    for i in 0..all.len() {
+        let f = all[i]
+        for e in 0..f.entities.len() {
+            if TYPE_MARKS.has(f.entities[e].kind()) && !f.is_unseen(e) {
+                let path = f.type_path(e)
+                let key = "${f.lang.name()} ${joined(f.package, path)}"
+                if i < own {
+                    out.built_in.insert(key.clone(), path)
+                }
+                let _ = out.types.insert(key)
+            }
+        }
+        for a in 0..f.type_aliases.len() {
+            if !f.alias_types[a].is_empty() {
+                let _ = out.types.insert("${f.lang.name()} ${joined(f.package, f.type_aliases[a])}")
+            }
+        }
+    }
+    // Now that all types are known, names can be looked up.
+    for i in 0..all.len() {
+        let f = all[i]
+        let lang = f.lang.name()
+        for a in 0..f.type_aliases.len() {
+            if f.alias_types[a].is_empty() {
+                continue
+            }
+            let key = "$lang ${joined(f.package, f.type_aliases[a])}"
+            let target = out.full_name(f, f.alias_types[a], "")
+            // Two that differ say nothing.
+            let is_clear = (out.aliases.lookup(key) ?? target) == target
+            out.aliases.insert(key, if is_clear { target } else { "" })
+        }
+        for e in 0..f.entities.len() {
+            if f.entities[e].kind() != FUNCTION || f.entities[e].is(LOCAL) || f.is_unseen(e) {
+                continue
+            }
+            let .Some(path) = f.path_without_object(e) else { continue }
+            let _ = out.names.insert("$lang ${last_segment(path)}")
+            if i >= own {
+                let _ = out.given.insert("$lang ${last_segment(path)}")
+                let _ = out.given.insert("$lang ${head_of(path)}")
+            }
+            out.functions.push_entry("$lang ${joined(f.package, path)}", out.returning(f, e))
+        }
+    }
+    out
+}
+
+/// The path of a function that can be called without an object: `currentUser`, or `Session.current` when it's static, in
+/// a Kotlin `object` or in a companion.
+priv fn SourceFile.path_without_object(f: SourceFile, e: u64) -> Option<str> {
+    let name = f.entities[e].name.clone()
+    let home = f.entities[e].parent()
+    if home == NONE {
+        return .Some(name)
+    }
+    if !HOME_MARKS.has(f.entities[home].kind()) || !(f.is_static(e) || f.entities[home].kind() == OBJECT) {
+        return .None
+    }
+    if f.has_modifier(home, "companion") {
+        home = f.home_of(home)
+    }
+    .Some(if home == NONE { name } else { "${f.type_path(home)}.$name" })
+}
+
+priv fn Declarations.returning(d: Declarations, f: SourceFile, e: u64) -> Returning {
+    let s = f.signature(e)
+    let written = f.type_of(e, 0, d)
+    let scope = f.scope_at(e)
+    // What an extension is called on isn't known, and `T` is up to the caller.
+    let result = if written.is_empty() || !s.receiver.is_empty() || f.is_type_parameter(written, e) {
+        ""
+    } else if written == "Self" {
+        d.short(f.lang, joined(f.package, scope))
+    } else {
+        d.full_name(f, written, scope)
+    }
+    Returning { takes: s.takes, result }
+}
+
+priv fn Declarations.short(d: Declarations, lang: Lang, path: str) -> str {
+    d.built_in.lookup("${lang.name()} $path") ?? path.clone()
+}
+
+/// The full name of a type that's written in a file with declarations, in the type with path `scope`. One that no file
+/// declares is from the same package or module, unless an import or its own name says something else.
+priv fn Declarations.full_name(d: Declarations, f: SourceFile, written: str, scope: str) -> str {
+    if written.starts_with("<") {
+        return written.clone()
+    }
+    let lang = f.lang.name()
+    let head = head_of(written)
+    for i in f.imports {
+        if !i.name.is_empty() && i.name == head {
+            return d.short(f.lang, "${i.path}${written[head.len()..]}")
+        }
+    }
+    let around = scope.clone()
+    loop {
+        let path = joined(joined(f.package, around), written)
+        if d.types.contains("$lang $path") {
+            return d.short(f.lang, path)
+        }
+        if around.is_empty() {
+            break
+        }
+        around = path_around(around).to_owned()
+    }
+    let found: Vec<str> = []
+    for i in f.imports {
+        let path = joined(i.path, written)
+        if i.name.is_empty() && d.types.contains("$lang $path") && !found.contains(path) {
+            found.push(path)
+        }
+    }
+    if !found.is_empty() {
+        return if found.len() == 1 { d.short(f.lang, found[0]) } else { "" }
+    }
+    for around in always_imported(f.lang) {
+        if d.built_in.lookup("$lang $around.$written") is .Some(name) {
+            return name
+        }
+    }
+    let is_full = written.contains(".") && (if f.lang == .Kotlin { !starts_large(written) } else { head == f.package || f.imports.any({ i => head_of(i.path) == head }) })
+    if is_full { d.short(f.lang, written) } else { joined(f.package, written) }
+}
+
+/// The packages or modules that every file can use without an import.
+priv fn always_imported(lang: Lang) -> Vec<str> {
+    if lang == .Kotlin { std.text.split_whitespace(IMPLICIT_IMPORTS) } else { ["Swift"] }
+}
+
+/// The type that an alias of a library stands for, or nothing when this isn't one.
+pub fn Declarations.behind(d: Declarations, lang: Lang, type: str) -> str {
+    if d.aliases.is_empty() { "" } else { d.aliases.lookup("${lang.name()} $type") ?? "" }
+}
+
+/// What call `c` to `name` gives, when it's to a function of a library. That's nothing when it isn't clear, and `.None`
+/// when no library has such a function.
+pub fn Declarations.result_of(d: Declarations, f: SourceFile, name: str, c: u64) -> Option<str> {
+    let lang = f.lang.name()
+    if !d.names.contains("$lang ${f.declared_name(name)}") {
+        return .None
+    }
+    let path = d.path_called(f, name)?? return .None
+    let .Some(all) = d.functions.get_view("$lang $path") else { return .Some("") }
+    if d.given.contains("$lang ${f.declared_name(name)}") && d.is_someone_elses(f, name, path, c) {
+        return .Some("")
+    }
+    let given = f.given_to(c, false, d)
+    let result = ""
+    for one in all {
+        if !(if f.lang == .Kotlin { given.fits_kotlin(one.takes) } else { given.fits_swift(one.takes) }) {
+            continue
+        }
+        if one.result.is_empty() || (!result.is_empty() && one.result != result) {
+            return .Some("")
+        }
+        result = one.result.clone()
+    }
+    .Some(result)
+}
+
+/// Whether a file calls something that rules came with a declaration of.
+pub fn Declarations.are_called_in(d: Declarations, f: SourceFile) -> bool {
+    let (from, to) = f.places(CALL)
+    for place in from..to {
+        let name = f.entities[f.at_place(place)].name.clone()
+        if d.given.contains("${f.lang.name()} ${f.declared_name(name)}") && d.path_called(f, name) is .Some(_) {
+            return true
+        }
+    }
+    false
+}
+
+/// The full name of the library function that `name` is in this file, going by its imports. Empty when several could be
+/// meant.
+priv fn Declarations.path_called(d: Declarations, f: SourceFile, name: str) -> Option<str> {
+    let lang = f.lang.name()
+    let head = head_of(name)
+    let rest: view str = name[head.len()..]
+    // What goes first, and then what only counts without that.
+    let turns: Vec<Vec<str>> = []
+    if f.lang == .Kotlin {
+        let imported = ["${i.path}$rest" for i in f.imports if i.name == head]
+        if !imported.is_empty() {
+            let known = [path.clone() for path in imported if d.functions.contains("$lang $path")]
+            return if known.is_empty() { .None } else if imported.len() == 1 { .Some(known[0].clone()) } else { .Some("") }
+        }
+        turns.push([joined(f.package, name)])
+    }
+    let opened = [joined(i.path, name) for i in f.imports if i.name.is_empty()]
+    if f.lang == .Swift {
+        // `import func Example.currentUser`
+        opened.append_move(["${i.path}$rest" for i in f.imports if i.path.ends_with(".$head")])
+    }
+    turns.push(move opened)
+    turns.push([joined(p, name) for p in always_imported(f.lang)])
+    if !rest.is_empty() && (f.lang == .Kotlin || f.imports.any({ i => head_of(i.path) == head })) {
+        turns.push([name.clone()])
+    }
+    if f.snippet {
+        // Examples rarely show imports.
+        turns.push([key[lang.len() + 1..].clone() for key in d.functions.keys_view() if key.starts_with(lang) && (key.ends_with(".$name") || key == "$lang $name")])
+    }
+    for paths in turns {
+        let found: Vec<str> = []
+        for path in paths {
+            if d.functions.contains("$lang $path") && !found.contains(path) {
+                found.push(path.clone())
+            }
+        }
+        if !found.is_empty() {
+            return .Some(if found.len() == 1 { found[0].clone() } else { "" })
+        }
+    }
+    .None
+}
+
+/// Whether the project has something that call `c` to `name` could be to instead of the library's `path`. What's in the
+/// file itself and has the whole name was already looked for.
+priv fn Declarations.is_someone_elses(d: Declarations, f: SourceFile, name: str, path: str, c: u64) -> bool {
+    let lang = f.lang.name()
+    let head = head_of(name)
+    let rest: view str = name[head.len()..]
+    // `currentUser` could be what a lambda takes, and `Session` in `Session.current()` a variable.
+    if f.is_bound_in_code(head, c, 0) || (!rest.is_empty() && f.has_nearer(head, c)) {
+        return true
+    }
+    if f.type_aliases.contains(head) || f.entities.any({ e => e.name == head && TYPE_MARKS.has(e.kind()) }) {
+        return true
+    }
+    if d.in_project.is_empty() {
+        return false
+    }
+    // The name itself, and the type it starts with.
+    let full = if path.ends_with(rest) { path[..path.len() - rest.len()].clone() } else { path.clone() }
+    for (called, whole) in [(name.clone(), path.clone()), (head.clone(), full)] {
+        if d.in_project.contains("$lang $whole") {
+            return true
+        }
+        let is_imported = f.lang == .Kotlin && f.imports.any({ i => i.name == head })
+        if !is_imported && (d.in_project.contains("$lang ${joined(f.package, called)}") || f.imports.any({ i => i.name.is_empty() && d.in_project.contains("$lang ${joined(i.path, called)}") })) {
+            return true
+        }
+    }
+    rest.is_empty() && d.is_member_here(f, name, c)
+}
+
+/// Whether call `c` is in something that could have a member of the project with this name. What a type extends can have
+/// any, and so can what an extension or a lambda in Kotlin is on.
+priv fn Declarations.is_member_here(d: Declarations, f: SourceFile, name: str, c: u64) -> bool {
+    let lang = f.lang.name()
+    if !d.in_project.contains("$lang .$name") {
+        return false
+    }
+    for o in f.owners(c) {
+        let one = f.entities[o]
+        if one.kind() == FUNCTION && f.has_part(o, RECEIVER) {
+            return true
+        }
+        if HOME_MARKS.has(one.kind()) && (one.kind() == EXTENSION || f.has_part(o, SUPERTYPE) || d.in_project.contains("$lang .${last_segment(one.name)}.$name")) {
+            return true
+        }
+    }
+    let (from, to) = f.places(LAMBDA)
+    for place in from..to {
+        let i = f.at_place(place)
+        if f.lang == .Kotlin && i < c && c < f.entities[i].next() {
+            return true
+        }
+    }
+    false
+}
+
+/// What a file of the project declares with the name of something in a library: `kotlin app.currentUser`, and for members
+/// and extensions also `kotlin .currentUser` and `kotlin .Store.currentUser`.
+pub fn Declarations.declared_like(d: Declarations, f: SourceFile) -> Vec<str> {
+    let out: Vec<str> = []
+    let lang = f.lang.name()
+    for a in f.type_aliases {
+        if d.given.contains("$lang $a") {
+            out.push("$lang ${joined(f.package, a)}")
+        }
+    }
+    for e in 0..f.entities.len() {
+        let one = f.entities[e]
+        let is_type = TYPE_MARKS.has(one.kind())
+        if !(is_type || one.kind() == FUNCTION || one.is(PROPERTY)) || one.is(LOCAL) || !d.given.contains("$lang ${one.name}") {
+            continue
+        }
+        let home = f.home_of(e)
+        let is_extension = one.kind() == FUNCTION && f.has_part(e, RECEIVER)
+        if home == NONE && !is_extension && f.is_unseen(e) {
+            continue
+        }
+        if !is_extension {
+            out.push("$lang ${joined(f.package, if home == NONE { one.name.clone() } else { "${f.type_path(home)}.${one.name}" })}")
+        }
+        if !is_type && (home != NONE || is_extension) {
+            out.push("$lang .${one.name}")
+            if home != NONE {
+                out.push("$lang .${last_segment(f.entities[home].name)}.${one.name}")
+            }
+        }
+    }
+    out
+}

@@ -1,0 +1,143 @@
+namespace mop
+
+// What mop knows of the languages' own libraries without any rules, written like the files that come with rules. Each text
+// is a file. To teach mop another function, declare it here with everything it can take.
+
+/// Kotlin's, which files can use without an import.
+const KOTLIN_DECLARATIONS: [str; 4] = [
+    """
+    package kotlin
+
+    class Any
+    class Nothing
+    class Unit
+    class String
+    class CharSequence
+    class Char
+    class Boolean
+    class Byte
+    class Short
+    class Int
+    class Long
+    class Float
+    class Double
+    class UByte
+    class UShort
+    class UInt
+    class ULong
+    class Number
+    class Throwable
+    class Exception
+    class Pair
+    class Triple
+    class Result
+    class Array
+    class ByteArray
+    class ShortArray
+    class IntArray
+    class LongArray
+    class FloatArray
+    class DoubleArray
+    class BooleanArray
+    class CharArray
+
+    fun <T> arrayOf(vararg elements: T): Array<T>
+    fun <T> arrayOfNulls(size: Int): Array<T?>
+    fun <T> emptyArray(): Array<T>
+    fun byteArrayOf(vararg elements: Byte): ByteArray
+    fun shortArrayOf(vararg elements: Short): ShortArray
+    fun intArrayOf(vararg elements: Int): IntArray
+    fun longArrayOf(vararg elements: Long): LongArray
+    fun floatArrayOf(vararg elements: Float): FloatArray
+    fun doubleArrayOf(vararg elements: Double): DoubleArray
+    fun booleanArrayOf(vararg elements: Boolean): BooleanArray
+    fun charArrayOf(vararg elements: Char): CharArray
+    """,
+    """
+    package kotlin.collections
+
+    class Iterable
+    class Collection
+    class List
+    class Set
+    class Map
+    class MutableCollection
+    class MutableList
+    class MutableSet
+    class MutableMap
+    class ArrayList
+    class HashSet
+    class LinkedHashSet
+    class HashMap
+    class LinkedHashMap
+
+    fun <T> listOf(vararg elements: T): List<T>
+    fun <T> listOfNotNull(vararg elements: T?): List<T>
+    fun <T> emptyList(): List<T>
+    fun <E> buildList(builderAction: MutableList<E>.() -> Unit): List<E>
+    fun <E> buildList(capacity: Int, builderAction: MutableList<E>.() -> Unit): List<E>
+    fun <T> mutableListOf(vararg elements: T): MutableList<T>
+    fun <T> arrayListOf(vararg elements: T): ArrayList<T>
+
+    fun <T> setOf(vararg elements: T): Set<T>
+    fun <T> setOfNotNull(vararg elements: T?): Set<T>
+    fun <T> emptySet(): Set<T>
+    fun <E> buildSet(builderAction: MutableSet<E>.() -> Unit): Set<E>
+    fun <E> buildSet(capacity: Int, builderAction: MutableSet<E>.() -> Unit): Set<E>
+    fun <T> mutableSetOf(vararg elements: T): MutableSet<T>
+    fun <T> hashSetOf(vararg elements: T): HashSet<T>
+    fun <T> linkedSetOf(vararg elements: T): LinkedHashSet<T>
+
+    fun <K, V> mapOf(vararg pairs: Pair<K, V>): Map<K, V>
+    fun <K, V> emptyMap(): Map<K, V>
+    fun <K, V> buildMap(builderAction: MutableMap<K, V>.() -> Unit): Map<K, V>
+    fun <K, V> buildMap(capacity: Int, builderAction: MutableMap<K, V>.() -> Unit): Map<K, V>
+    fun <K, V> mutableMapOf(vararg pairs: Pair<K, V>): MutableMap<K, V>
+    fun <K, V> hashMapOf(vararg pairs: Pair<K, V>): HashMap<K, V>
+    fun <K, V> linkedMapOf(vararg pairs: Pair<K, V>): LinkedHashMap<K, V>
+    """,
+    """
+    package kotlin.sequences
+
+    class Sequence
+
+    fun <T> sequenceOf(vararg elements: T): Sequence<T>
+    fun <T> emptySequence(): Sequence<T>
+    """,
+    """
+    package kotlin.text
+
+    fun buildString(builderAction: StringBuilder.() -> Unit): String
+    fun buildString(capacity: Int, builderAction: StringBuilder.() -> Unit): String
+    """
+]
+
+/// The types of Swift's own module, so that declarations can name them.
+const SWIFT_DECLARATIONS: str = """
+    struct Void {}
+    struct Never {}
+    struct String {}
+    struct Substring {}
+    struct Character {}
+    struct Bool {}
+    struct Int {}
+    struct Int8 {}
+    struct Int16 {}
+    struct Int32 {}
+    struct Int64 {}
+    struct UInt {}
+    struct UInt8 {}
+    struct UInt16 {}
+    struct UInt32 {}
+    struct UInt64 {}
+    struct Float {}
+    struct Double {}
+    struct Array {}
+    struct Dictionary {}
+    struct Set {}
+    struct Result {}
+    struct Duration {}
+    protocol Error {}
+    protocol Sequence {}
+    protocol Collection {}
+    """

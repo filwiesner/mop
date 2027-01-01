@@ -32,6 +32,13 @@ pub struct Program {
     /// The rules that can report something in another file.
     priv reports_away: Set<u64> = Set.new()
     calls: Calls = Calls {}
+    /// What functions of libraries return.
+    pub declarations: Declarations = Declarations {}
+    /// The definitions that ask for inferred types, when rules came with declarations. A function elsewhere in the project can
+    /// be what's called instead of a library's.
+    infer: Set<u64> = Set.new()
+    /// Whether something that runs depends on that.
+    asks_for_types: bool = false
     /// The files that rules need others for, and those that calls lead to.
     pub files: Vec<SourceFile> = []
     /// The places of those by the numbers of the files.
@@ -119,7 +126,7 @@ pub struct BadDefinition {
     pub problem: Problem
 }
 
-pub fn Program.link(move definitions: Vec<Definition>) -> Program fails { BadDefinition } {
+pub fn Program.link(move definitions: Vec<Definition>, declared: Vec<DeclarationFile> = []) -> Program fails { BadDefinition } {
     let originals = definitions.clone()
     definitions.append_move(own_words())
     fill_in(mut definitions)?
@@ -148,7 +155,11 @@ pub fn Program.link(move definitions: Vec<Definition>) -> Program fails { BadDef
     }
     let asks = definitions.any({ d => asks_for_uses(d) })
     let outlines = [by_name.lookup(outline_of(d.name)) ?? NONE for d in definitions]
-    let p = Program { definitions, originals, patterns, by_name, outlines, asks_for_uses: asks, called_in, reports_away }
+    let p = Program { definitions, originals, patterns, by_name, outlines, asks_for_uses: asks, called_in, reports_away, declarations: Declarations.new(declared) }
+    if !declared.is_empty() {
+        p.infer = p.inferring()
+        p.asks_for_types = !p.infer.is_empty() || p.asks_for_calls()
+    }
     p.follows = p.followed()
     for d in p.definitions {
         if !d.texts.is_empty() {
@@ -573,6 +584,18 @@ priv fn Condition.takes_others(c: Condition, dependent: Set<str>) -> bool {
     }
 }
 
+/// Whether this asks for an inferred type.
+priv fn Condition.infers(c: Condition) -> bool {
+    match c {
+        .Test(a) => a.verb == .Inferred
+        .Use { .. } => false
+        .Not(inner) => inner.any({ i => i.infers() })
+        .Any(inner) => inner.any({ i => i.infers() })
+        .All(inner) => inner.any({ i => i.infers() })
+        .AtLeast { inside, .. } => inside.any({ i => i.infers() })
+    }
+}
+
 pub fn Condition.variables(c: Condition) -> Vec<u64> {
     match c {
         .Test(a) => [v for v in [a.subject, a.object] if v != NONE]
@@ -636,6 +659,24 @@ pub fn Program.takes_others(p: Program, k: u64) -> bool {
     p.outlines[k] != NONE
 }
 
+/// The definitions that ask for an inferred type, or use one that does.
+priv fn Program.inferring(p: Program) -> Set<u64> {
+    let out: Set<u64> = Set.new()
+    for k in 0..p.definitions.len() {
+        if p.behind(p.definitions[k].name).any({ n => p.find(n) is .Some(i) && p.definitions[i].variants.any({ v => v.conditions.any({ c => c.infers() }) }) }) {
+            let _ = out.insert(k)
+        }
+    }
+    out
+}
+
+/// The ones among `all` for which the rest of the project matters in this file. Inferred types only depend on that where
+/// something is called that rules came with a declaration of.
+pub fn Program.taking_others(p: Program, f: SourceFile, all: Vec<u64>) -> Vec<u64> {
+    let is_unsure = p.asks_for_types && p.declarations.are_called_in(f)
+    [k for k in all if p.takes_others(k) || (is_unsure && p.infer.contains(k))]
+}
+
 /// What other files need to know about one, so that most don't have to be kept.
 pub struct Glance {
     path: str
@@ -645,6 +686,8 @@ pub struct Glance {
     uses: FileUses
     /// The same. It's a list of one, so that it takes no room for thousands of files when no rule asks.
     calls: Vec<FileCalls>
+    /// What it declares with the name of something in a library.
+    like_library: Vec<str>
     /// What the matchers named by `calls` find in it, unless that depends on other files.
     finds: Vec<Find>
     /// The matchers that had too many combinations to try.
@@ -658,9 +701,12 @@ pub fn Program.glance(p: Program, f: SourceFile, rules: Vec<u64>, mut answers: A
     let finds: Vec<Find> = []
     let unsure: Vec<str> = []
     let is_needed = false
+    let is_unsure = p.asks_for_types && p.declarations.are_called_in(f)
     for n in p.follows {
         let .Some(k) = p.find(n) else { continue }
-        if p.takes_others(k) {
+        if is_unsure && p.infer.contains(k) {
+            is_needed = true
+        } else if p.takes_others(k) {
             is_needed = is_needed || p.could_find(k, f, mut answers)
         } else {
             if p.finds_of(k, f, mut answers) is .Some(found) {
@@ -671,9 +717,9 @@ pub fn Program.glance(p: Program, f: SourceFile, rules: Vec<u64>, mut answers: A
         }
     }
     for r in rules {
-        is_needed = is_needed || (p.takes_others(r) && p.could_find(r, f, mut answers))
+        is_needed = is_needed || (is_unsure && p.infer.contains(r)) || (p.takes_others(r) && p.could_find(r, f, mut answers))
     }
-    Glance { path: f.path.clone(), lang: f.lang, package: f.package.clone(), uses: if p.asks_for_uses { uses_in(f) } else { FileUses {} }, calls: if p.called_in.contains(f.lang) { [calls_in(f)] } else { [] }, finds, unsure, is_needed }
+    Glance { path: f.path.clone(), lang: f.lang, package: f.package.clone(), uses: if p.asks_for_uses { uses_in(f) } else { FileUses {} }, calls: if p.called_in.contains(f.lang) { [calls_in(f)] } else { [] }, like_library: if p.asks_for_types { p.declarations.declared_like(f) } else { [] }, finds, unsure, is_needed }
 }
 
 priv fn Program.could_find(p: Program, k: u64, f: SourceFile, mut answers: Answers) -> bool {
@@ -687,7 +733,7 @@ priv fn Program.could_find(p: Program, k: u64, f: SourceFile, mut answers: Answe
 
 /// Whether checking one file takes facts from the others.
 pub fn Program.needs_project(p: Program) -> bool {
-    !p.follows.is_empty() || p.asks_for_calls()
+    !p.follows.is_empty() || p.asks_for_calls() || p.asks_for_types
 }
 
 /// Works out what `calls` refers to in a project.
@@ -739,7 +785,11 @@ pub fn Program.start_learning(mut p: Program, move glances: Vec<Glance>) -> Lear
     p.held = Map.new()
     p.asked = Set.new()
     p.resolved = Map.new()
+    p.declarations.in_project = Set.new()
     for i in 0..glances.len() {
+        for name in move std.mem.take(mut glances[i].like_library) {
+            let _ = p.declarations.in_project.insert(name)
+        }
         for n in glances[i].unsure {
             p.give_up(n, glances[i].path)
         }
@@ -750,7 +800,7 @@ pub fn Program.start_learning(mut p: Program, move glances: Vec<Glance>) -> Lear
         }
     }
     p.calls = if p.asks_for_calls() { calls_together(mut glances, p.packages) } else { Calls {} }
-    let left = [n.clone() for n in p.follows if p.find(n) is .Some(k) && p.takes_others(k)]
+    let left = [n.clone() for n in p.follows if p.find(n) is .Some(k) && (p.takes_others(k) || p.infer.contains(k))]
     Learning { left, now: [], is_circular: false, is_growing: false, seen: Set.new() }
 }
 
@@ -2022,6 +2072,9 @@ priv fn Program.uses_name(p: Program, a: Atom, f: SourceFile, from: u64, to: u64
     false
 }
 
+/// How many type aliases of libraries to go through. They could go in a circle.
+const MOST_ALIASES: u64 = 16
+
 /// Whether a condition about one entity is true.
 priv fn Program.holds(p: Program, a: Atom, f: SourceFile, s: u64, mut answers: Answers) -> bool {
     let e = f.entities[s]
@@ -2038,9 +2091,17 @@ priv fn Program.holds(p: Program, a: Atom, f: SourceFile, s: u64, mut answers: A
         .UsedOutside => p.is_used(a, f, s)
         .Uses => p.uses_name(a, f, s, e.next(), mut answers)
         .Inferred => {
-            let type = f.inferred_type(s)
+            let type = f.inferred_type(s, p.declarations)
+            let left = MOST_ALIASES
             // Mop's own words and names never match each other.
-            if type.starts_with("<") { a.term != NONE && type == "<${a.text}>" } else { a.term == NONE && p.is_named(a, f, type, mut answers) }
+            while !type.is_empty() && left > 0 {
+                if if type.starts_with("<") { a.term != NONE && type == "<${a.text}>" } else { a.term == NONE && p.is_named(a, f, type, mut answers) } {
+                    return true
+                }
+                type = p.declarations.behind(f.lang, type)
+                left -= 1
+            }
+            false
         }
         .Lines => a.allows(f.lines(s, a.enough()))
         .LineLength => a.allows(f.line_length(s, a.enough()))

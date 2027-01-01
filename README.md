@@ -106,6 +106,7 @@ And this is how long linters take for the same work: over a million lines, with 
   `mop` can't see
 - [Setting up agents](docs/agents.md): `AGENTS.md` and the Git hook
 - [Writing rules](docs/rules.md): the language, examples and trying a change
+- [Describing libraries](docs/libraries.md): telling `mop` what the functions of a library return
 - [Finding code](docs/finding.md): trying conditions on real code, without writing a rule
 - [Working on mop](docs/development.md): layout, building and releasing
 

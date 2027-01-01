@@ -46,7 +46,8 @@ const USAGE: str = """
       rules git@github.com:team/rules.git
       rules .mop/rules
 
-    A repository shares what's in its `mop-rules` folder.
+    A repository shares what's in its `mop-rules` folder. Files there and in the project's own rules that end in
+    `.mop.kt` or `.mop.swift` declare what functions of libraries return.
     New rules in a repository arrive within a day, or as often as a line such as `update-hours 6` says.
     With `update-hours 0`, only `mop update` looks for them. Projects on one computer share what was fetched.
     `rules ADDRESS at COMMIT` stays at one commit instead, and `mop update` says when there are newer ones.
@@ -289,6 +290,13 @@ priv fn is_absolute(path: str) -> bool {
 }
 
 
+/// How much is in the rules, such as `12 definitions and 1 file with declarations`.
+priv fn Program.size(p: Program) -> str {
+    let files = p.declarations.files.len()
+    let declared = if files == 0 { "" } else { " and $files file${if files == 1 { "" } else { "s" }} with declarations" }
+    "${p.authored().len()} definitions$declared"
+}
+
 /// Only a note: an example isn't a whole file, so another rule can be wrong about it.
 priv fn say_clashes(move p: Program, tested: Vec<Definition>) needs { std.sys.Stdio } fails { std.sys.IoError } {
     for line in p.repeats(tested) {
@@ -312,14 +320,14 @@ priv fn test_rules(a: Args) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio
             let own = p.authored().filter({ d => !config.sources.contains(d.place) })
             check_example_order(own)?
             say_clashes(p.clone(), own)?
-            say("${p.authored().len()} definitions work\n")?
+            say("${p.size()} work\n")?
             return 0
         }
     }
-    let p = compile(path, [])?
+    let p = compile(path, Program.empty())?
     check_example_order(p.authored())?
     say_clashes(p.clone(), p.authored())?
-    say("${p.authored().len()} definitions work\n")?
+    say("${p.size()} work\n")?
     0
 }
 
@@ -333,7 +341,7 @@ priv fn update(a: Args) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, st
         commits.push(short(l.commit))
     }
     let version = if commits.is_empty() { "local folders" } else { "commit ${std.text.join(commits, " and ")}" }
-    say("${program.authored().len()} definitions, from $version\n")?
+    say("${program.size()}, from $version\n")?
     for l in fetched {
         let (address, pinned) = pin_of(l.url)
         if pinned.is_empty() {
@@ -347,11 +355,12 @@ priv fn update(a: Args) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, st
     0
 }
 
-priv fn facts(a: Args) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { Stop, std.sys.IoError, std.Malformed } {
+priv fn facts(a: Args) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Process, std.tasks.Tasks } fails { Stop, std.sys.IoError, std.Malformed } {
     let place = locate(a.folder, a.word(1, "a path")?)?
     if a.has("--calls") {
         return called_functions(place)?
     }
+    let known = a.matchers(place)?.declarations
     for full in source_paths(place) {
         let rel = std.path.relative(place.root, full)
         let .Some(lang) = Lang.from_path(full) else { continue }
@@ -372,7 +381,7 @@ priv fn facts(a: Args) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks 
             let (line, column) = position(f.src, at)
             say("$rel\t$line:$column\tnot-fully-checked\n")?
         }
-        say(f.describe())?
+        say(f.describe(known))?
     }
     0
 }
@@ -501,18 +510,18 @@ priv fn find(a: Args) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.
     0
 }
 
-/// The matchers a search can use. It still works when the project's can't be read.
-priv fn Args.matchers(a: Args, place: Place) -> Vec<Definition> needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Process } fails { Stop, std.sys.IoError, std.Malformed } {
+/// The matchers and declarations that a search can use. It still works when the project's can't be read.
+priv fn Args.matchers(a: Args, place: Place) -> Program needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Process } fails { Stop, std.sys.IoError, std.Malformed } {
     if a.has("--rules") {
-        return a.rules(place)?.authored()
+        return a.rules(place)?
     }
     if !(std.sys.Fs.exists(std.path.join(place.root, CONFIG_FILE)) ?? false) {
-        return []
+        return only_own_words()?
     }
-    try { a.rules(place)?.authored() } catch {
+    try { a.rules(place)? } catch {
         Stop { why, .. } => {
-            warn("mop: searching without this project's matchers: $why")
-            []
+            warn("mop: going on without this project's matchers and declarations: $why")
+            only_own_words()?
         }
         e => fail e
     }
@@ -576,7 +585,7 @@ priv fn compare(a: Args) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, s
     let config = project_config(here.root)?
     // A project's own rules use the shared ones. A repository of rules only has its own.
     let (old, new) = if config.sources.is_empty() {
-        (rules_at(".", version, [])?, compile(".", [])?)
+        (rules_at(".", version, Program.empty())?, compile(".", Program.empty())?)
     } else {
         let (now, shared) = a.library(here, false)?
         (put_together(here.root, config.sources, shared, version)?, now)

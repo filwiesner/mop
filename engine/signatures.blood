@@ -187,7 +187,7 @@ priv fn SourceFile.beside(f: SourceFile, e: u64) -> u64 {
     std.num.max(f.entities[e].next(), e + 1)
 }
 
-priv fn SourceFile.signature(f: SourceFile, e: u64) -> Signature {
+pub fn SourceFile.signature(f: SourceFile, e: u64) -> Signature {
     let one = f.entities[e]
     let home = one.parent()
     let is_member = home != NONE && HOME_MARKS.has(f.entities[home].kind())

@@ -802,15 +802,16 @@ fn SwiftParser.type_alias(mut p: SwiftParser) {
     p.advance()
     let e = p.entity("", NONE)
     p.name(mut e)
-    p.file.type_aliases.push(e.name.clone())
+    let t = TypeForm {}
     p.type_parameters(mut e)
     if p.kind() == .Colon {
         p.supertypes(mut e)
     }
     if p.kind() == .Assign {
         p.advance()
-        let _ = p.type_form()
+        t = p.type_form()
     }
+    p.file.add_alias(e, t)
     p.constraints(mut e)
 }
 

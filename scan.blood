@@ -123,7 +123,8 @@ priv fn read_source(p: Program, root: str, full: str, rules: Vec<u64>, anchored:
     out.lang = .Some(f.lang)
     out.error_line = if f.error_at is .Some(at) { position(f.src, at).0 } else { 0 }
     out.error = "the parser lost track here"
-    out.hits = hits_in(p, [r for r in rules if !p.takes_others(r)], anchored, f, mut answers)
+    let later = p.taking_others(f, rules)
+    out.hits = hits_in(p, [r for r in rules if !later.contains(r)], anchored, f, mut answers)
     if answers.is_partial && out.error_line == 0 {
         out.error_line = 1
         out.error = TOO_MANY
@@ -368,7 +369,7 @@ pub fn scan(move p: Program, place: Place, use_too: Vec<str>, is_saved: bool) ->
         let round = std.tasks.for_n_bounded(others.left.len(), FILES_AT_ONCE, { i =>
             let k = others.left[i]
             let answers = Answers.new()
-            let hits = hits_in(p, [r for r in rules[places[k]] if p.takes_others(r) && p.can_tell(r)], anchored, p.files[k], mut answers)
+            let hits = hits_in(p, [r for r in p.taking_others(p.files[k], rules[places[k]]) if p.can_tell(r)], anchored, p.files[k], mut answers)
             tried((hits, answers.is_partial), answers)
         })
         others.take_in(move round, mut p, place.root)

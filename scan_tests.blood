@@ -32,7 +32,7 @@ test "a scan runs an optional rule only when it's asked to" {
         let root = portable(dir.path())
         write_optional(root)?
         let place = locate(root, ".")?
-        let p = compile(std.path.join(root, ".mop/rules"), [])?
+        let p = compile(std.path.join(root, ".mop/rules"), Program.empty())?
         assert scan(p.clone(), place, [], false)?.hits.is_empty()
         for name in ["team.no-log", "team"] {
             assert [h.line for h in scan(p.clone(), place, [name.clone()], false)?.hits] == [1, 2]
@@ -42,5 +42,47 @@ test "a scan runs an optional rule only when it's asked to" {
             e => fail e
         }
         assert why == "there's no rule called `nope` to turn on"
+    }
+}
+
+test "declarations help a scan, and aren't checked themselves" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.with_prefix("mop")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = portable(dir.path())
+        for folder in [".git", "rules", "app"] {
+            std.sys.Fs.make_dir_all(std.path.join(root, folder))?
+        }
+        for (path, text) in [
+            ("rules/a.mop", """
+                rule team.user {
+                  filed 2027-01-01
+                  reason "Test."
+                  when {
+                    User typed "example.User"
+                  }
+                  error at User "`{User}`"
+                  kotlin {
+                    bad "val a = currentUser()"
+                  }
+                }
+                """),
+            ("rules/example.mop.kt", "package example\nclass User\nfun currentUser(): User\nval user: User\nval other = currentUser()\n"),
+            ("app/a.kt", "package app\nimport example.*\nval a = currentUser()\n"),
+            ("app/b.kt", "package app\nval b = 1\n")
+        ] {
+            std.sys.write_text(std.path.join(root, path), text)?
+        }
+        let p = compile(std.path.join(root, "rules"), Program.empty())?
+        for path in [".", "app/a.kt"] {
+            let s = scan(p.clone(), locate(root, path)?, [], false)?
+            assert [h.path.clone() for h in s.hits] == ["app/a.kt"] && !s.files.contains("rules/example.mop.kt")
+        }
+        assert scan(p.clone(), locate(root, "rules/example.mop.kt")?, [], false)?.files.is_empty()
+        // A function in another file counts, also when only this one is checked.
+        std.sys.write_text(std.path.join(root, "app/b.kt"), "package app\nfun currentUser() = 1\n")?
+        for path in [".", "app/a.kt"] {
+            assert scan(p.clone(), locate(root, path)?, [], false)?.hits.is_empty()
+        }
     }
 }

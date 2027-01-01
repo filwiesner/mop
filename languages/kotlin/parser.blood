@@ -699,13 +699,16 @@ priv fn KotlinParser.is_named_function(p: KotlinParser) -> bool {
 
 priv fn KotlinParser.type_alias(mut p: KotlinParser) {
     p.advance()
-    if p.kind() == .Name {
-        p.file.type_aliases.push(p.text(p.at))
-    }
+    let is_named = p.kind() == .Name
+    let e = p.entity("", NONE)
+    e.name = p.text(p.at)
     p.expect(.Name)
-    p.skip_type_arguments_or_parameters()
+    p.type_parameters(mut e)
     p.expect(.Assign)
-    p.skip_type()
+    let t = p.type_form()
+    if is_named {
+        p.file.add_alias(e, t)
+    }
 }
 
 /// Type parameters can hold annotations with arguments, so this counts instead of checking.

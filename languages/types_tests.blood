@@ -3,9 +3,10 @@ namespace mop
 /// Everything in a file with an inferred type, as `name: type`.
 priv fn inferred(lang: Lang, code: str) -> str {
     let f = read_code(lang, "a", code.clone(), true)
+    let known = Declarations.new([])
     let out: Vec<str> = []
     for i in 0..f.entities.len() {
-        let type = f.inferred_type(i)
+        let type = f.inferred_type(i, known)
         if !type.is_empty() {
             out.push("${f.entities[i].name}: $type")
         }

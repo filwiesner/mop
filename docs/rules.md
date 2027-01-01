@@ -326,8 +326,9 @@ fun load() = listOf("a", "b")       // returns "List"
 - `mop` understands a constructor, a text, number or `true`, a cast, a comparison, a function or property from the
   same file, and Kotlin's own functions such as `listOf`. A call that starts with a capital letter counts as a
   constructor.
-- It doesn't look into other files or libraries, so `val stops = repository.stops()` has no type. Neither does anything
-  that isn't clear, such as an `if` or a chain of calls.
+- For functions of other libraries, [declare what they return](libraries.md).
+- It doesn't look into other files, so `val stops = repository.stops()` has no type. Neither does anything that isn't
+  clear, such as an `if` or a chain of calls.
 - That's why `not Property typed "Foo"` is also true when the type isn't known. To report something because of the type
   it has, say which types are wrong instead of which are right.
 - `has type` and `has result` only find types that are written down, and `inferred` only the others.

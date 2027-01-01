@@ -25,17 +25,18 @@ priv fn SourceFile.type_label(f: SourceFile, t: u64) -> str {
     if one.is(FUNCTION_TYPE) { "<function-type>" } else if one.is(TUPLE) { "<tuple>" } else { one.name.clone() }
 }
 
-/// The type of a property or function that doesn't say it, or nothing when that isn't clear. It's a `type_label`.
-pub fn SourceFile.inferred_type(f: SourceFile, e: u64) -> str {
+/// The type of a property or function that doesn't say it, or nothing when that isn't clear. It's a `type_label`. What's from
+/// a library in `known` has its whole name.
+pub fn SourceFile.inferred_type(f: SourceFile, e: u64, known: Declarations) -> str {
     let kind = f.entities[e].kind()
     if kind != PROPERTY && kind != FUNCTION {
         return ""
     }
-    if f.has_part(e, if kind == FUNCTION { RESULT } else { TYPE }) { "" } else { f.type_of_value(e, MOST_HOPS) }
+    if f.has_part(e, if kind == FUNCTION { RESULT } else { TYPE }) { "" } else { f.type_of_value(e, MOST_HOPS, known) }
 }
 
 /// The type something is declared with, or the one it's inferred to have.
-pub fn SourceFile.type_of(f: SourceFile, e: u64, hops: u64) -> str {
+pub fn SourceFile.type_of(f: SourceFile, e: u64, hops: u64, known: Declarations) -> str {
     let one = f.entities[e]
     // The type that's written is of one of them.
     if f.has_modifier(e, "vararg") || f.has_modifier(e, "...") {
@@ -43,7 +44,7 @@ pub fn SourceFile.type_of(f: SourceFile, e: u64, hops: u64) -> str {
     }
     let written = f.part_of(e, if one.kind() == FUNCTION { RESULT } else { TYPE })
     if written == NONE {
-        return if one.kind() == PARAMETER || hops == 0 { "" } else { f.type_of_value(e, hops - 1) }
+        return if one.kind() == PARAMETER || hops == 0 { "" } else { f.type_of_value(e, hops - 1, known) }
     }
     let name = f.type_label(written)
     // The `T` in `fun <T> load(): T` is up to the caller.
@@ -56,7 +57,7 @@ pub fn SourceFile.type_of(f: SourceFile, e: u64, hops: u64) -> str {
 }
 
 /// The type of what a property starts with, or of what `fun a() = …` returns.
-priv fn SourceFile.type_of_value(f: SourceFile, e: u64, hops: u64) -> str {
+priv fn SourceFile.type_of_value(f: SourceFile, e: u64, hops: u64, known: Declarations) -> str {
     let one = f.entities[e]
     if one.kind() == PROPERTY {
         // Without a starting value, it's a getter or `by lazy { }`. Swift's `(a, b)` takes something apart.
@@ -85,9 +86,9 @@ priv fn SourceFile.type_of_value(f: SourceFile, e: u64, hops: u64) -> str {
         f.type_of_operation(c)
     } else if kind == REFERENCE {
         let d = f.declaration_of(c)
-        if d == NONE { "" } else { f.type_of(d, hops) }
+        if d == NONE { "" } else { f.type_of(d, hops, known) }
     } else {
-        f.type_of_call(c, e, hops)
+        f.type_of_call(c, e, hops, known)
     }
 }
 
@@ -131,7 +132,7 @@ pub fn SourceFile.type_of_operation(f: SourceFile, o: u64) -> str {
 }
 
 /// `user` is the declaration that starts with call `c` or returns it.
-pub fn SourceFile.type_of_call(f: SourceFile, c: u64, user: u64, hops: u64) -> str {
+pub fn SourceFile.type_of_call(f: SourceFile, c: u64, user: u64, hops: u64, known: Declarations) -> str {
     let name = f.entities[c].name.clone()
     let has_receiver = f.has_part(c, RECEIVER)
     let is_init = f.lang == .Swift && name.ends_with(".init")
@@ -156,18 +157,22 @@ pub fn SourceFile.type_of_call(f: SourceFile, c: u64, user: u64, hops: u64) -> s
         if name.starts_with("self.") {
             name = name[5..].clone()
         } else if f.entities[f.part_of(c, RECEIVER)].name != "this" {
-            return ""
+            // Or something that's called on a library's type, as in `Session.current()`.
+            return if name.contains(".") && name == "${f.entities[f.part_of(c, RECEIVER)].name}.${last_segment(name)}" { known.result_of(f, name, c) ?? "" } else { "" }
         }
     }
     if name.is_empty() || name.contains(".") {
         return ""
     }
-    let (is_declared, found) = f.result_of(name, c, hops)
+    let (is_declared, found) = f.result_of(name, c, hops, known)
     if is_declared || has_receiver {
         return found
     }
+    if known.result_of(f, name, c) is .Some(type) {
+        return type
+    }
     if !is_type {
-        return if f.lang == .Kotlin { library_type(name) } else { "" }
+        return ""
     }
     // `@Composable fun Title() = Text("a")` doesn't give anyone a `Text`.
     if f.entities[user].kind() == FUNCTION && f.is_composable(user) { "" } else { name }
@@ -187,7 +192,7 @@ priv fn SourceFile.is_composable(f: SourceFile, e: u64) -> bool {
 }
 
 /// Whether this file declares something that call `c` to `name` could be to, and what that returns if it's clear.
-priv fn SourceFile.result_of(f: SourceFile, name: str, c: u64, hops: u64) -> (bool, str) {
+priv fn SourceFile.result_of(f: SourceFile, name: str, c: u64, hops: u64, known: Declarations) -> (bool, str) {
     // A parameter or variable can hold a function.
     for kind in [PROPERTY, PARAMETER] {
         let (from, to) = f.places(kind)
@@ -207,7 +212,7 @@ priv fn SourceFile.result_of(f: SourceFile, name: str, c: u64, hops: u64) -> (bo
             continue
         }
         // What an extension is called on isn't known.
-        let one = if f.has_part(d, RECEIVER) || !f.takes_arguments(d, c) || hops == 0 { "" } else { f.type_of(d, hops) }
+        let one = if f.has_part(d, RECEIVER) || !f.takes_arguments(d, c) || hops == 0 { "" } else { f.type_of(d, hops, known) }
         if one.is_empty() || (is_declared && one != result) {
             return (true, "")
         }
@@ -293,33 +298,4 @@ pub fn SourceFile.part_of(f: SourceFile, e: u64, kind: u64) -> u64 {
         }
     }
     NONE
-}
-
-/// What functions of Kotlin's own library return, for those that don't start with a capital letter.
-priv fn library_type(name: str) -> str {
-    match name {
-        "listOf" | "listOfNotNull" | "emptyList" | "buildList" => "List"
-        "setOf" | "setOfNotNull" | "emptySet" | "buildSet" => "Set"
-        "mapOf" | "emptyMap" | "buildMap" => "Map"
-        "mutableListOf" => "MutableList"
-        "mutableSetOf" => "MutableSet"
-        "mutableMapOf" => "MutableMap"
-        "arrayListOf" => "ArrayList"
-        "hashSetOf" => "HashSet"
-        "linkedSetOf" => "LinkedHashSet"
-        "hashMapOf" => "HashMap"
-        "linkedMapOf" => "LinkedHashMap"
-        "arrayOf" | "arrayOfNulls" | "emptyArray" => "Array"
-        "byteArrayOf" => "ByteArray"
-        "shortArrayOf" => "ShortArray"
-        "intArrayOf" => "IntArray"
-        "longArrayOf" => "LongArray"
-        "floatArrayOf" => "FloatArray"
-        "doubleArrayOf" => "DoubleArray"
-        "booleanArrayOf" => "BooleanArray"
-        "charArrayOf" => "CharArray"
-        "sequenceOf" | "emptySequence" => "Sequence"
-        "buildString" => "String"
-        _ => ""
-    }
 }

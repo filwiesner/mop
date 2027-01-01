@@ -116,7 +116,9 @@ is nearly all of them. A name that's first used inside `not` or `at-least` can't
 
 **Many types aren't known.** `mop` knows those that are written down or clear from the same file, such as
 `val state = Foo()`. `val names = repository.load()` has none, and `not Names typed "List"` is true for it. So say which
-types are wrong, not which are right. `mop facts FILE | grep inferred` shows what it worked out.
+types are wrong, not which are right. `mop facts FILE | grep inferred` shows what it worked out. When a rule needs what a
+library's function returns, [declare it](https://github.com/filwiesner/mop/blob/main/docs/libraries.md) in a `.mop.kt` or
+`.mop.swift` file next to the rule.
 
 **`has` or `contains`.** Parts and members use `has`. Code inside a body uses `contains`.
 

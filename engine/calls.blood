@@ -35,7 +35,7 @@ pub fn Program.resolve(p: Program, f: SourceFile, me: u64, c: u64, mut answers: 
     if p.calls.unread.contains(key) || p.calls.by_name.contains(key) || p.calls.aliases.contains(key) || (!is_alone && receiver == NONE) {
         return .Unknown
     }
-    let given = f.given_to(c, same.any({ x => x.takes.any({ t => t.value != .Other }) }))
+    let given = f.given_to(c, same.any({ x => x.takes.any({ t => t.value != .Other }) }), p.declarations)
     let imports = [i.path.clone() for i in f.imports if f.lang == .Kotlin && i.name == name]
     answers.look_around(f)
     let s = Search { p, f, c, me, key, same, first_renamed, imports, given, has_unnamed: answers.has_unnamed, casts: answers.casts, nesting: answers.nesting }
@@ -381,7 +381,7 @@ priv fn Search.on_value(s: Search, value: u64, hops: u64) -> Option<Resolution> 
         return s.on_written(f.type_of_operation(value), value, scope, false)
     }
     if kind == CALL {
-        return s.on_written(f.type_of_call(value, value, 3), value, scope, true)
+        return s.on_written(f.type_of_call(value, value, 3, s.p.declarations), value, scope, true)
     }
     if kind != REFERENCE {
         return .None
@@ -409,7 +409,7 @@ priv fn Search.on_value(s: Search, value: u64, hops: u64) -> Option<Resolution> 
         if (around == NONE || HOME_MARKS.has(f.entities[around].kind())) && s.has_other_this() {
             return .None
         }
-        return s.on_written(f.type_of(d, 3), d, f.scope_at(d), f.part_of(d, TYPE) == NONE)
+        return s.on_written(f.type_of(d, 3, s.p.declarations), d, f.scope_at(d), f.part_of(d, TYPE) == NONE)
     }
     if is_member || !names_of(short).all({ n => starts_large(n) }) || f.is_type_parameter(short, s.c) {
         // Declared somewhere else, or a package.
@@ -457,7 +457,7 @@ priv fn Search.on_this(s: Search, is_type: bool) -> Option<Resolution> {
 }
 
 /// The path of the closest type around `e`, or nothing.
-priv fn SourceFile.scope_at(f: SourceFile, e: u64) -> str {
+pub fn SourceFile.scope_at(f: SourceFile, e: u64) -> str {
     let home = if HOME_MARKS.has(f.entities[e].kind()) { e } else { f.home_of(e) }
     if home == NONE { "" } else { f.type_path(home) }
 }

@@ -127,12 +127,13 @@ about your code:
 | Google Maps, MapLibre | Markers and layers are treated like ordinary UI | Annotate your composables that show them with `@GoogleMapComposable` or `@MaplibreComposable`, which also lets the compiler check them |
 | Compose Destinations, Circuit | Screens that only generated code calls are reported as never shown | Ignore `compose.unused-element` in those files, or with `--project` |
 
-A rule about one library fits better in the [project's or team's own rules](rules.md).
+A rule about one library fits better in the [project's or team's own rules](rules.md). Those can also
+[say what the library's functions return](libraries.md).
 
 ## Limits
 
 - Types are only known when they're written down or [clear from the same file](rules.md#types), and libraries' code isn't
-  read. A library's composable, for example, is assumed to draw something unless its name ends in `Effect`, `Provider`
+  read. Rules can come with [declarations](libraries.md) that say what a library's functions return. A library's composable, for example, is assumed to draw something unless its name ends in `Effect`, `Provider`
   or the like.
 - Whether something can be null is only known when it's written down. A rule about that misses
   `fun state() = saved` and `fun state(): Saved` with `typealias Saved = String?`, and nothing says so.

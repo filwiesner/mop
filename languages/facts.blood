@@ -211,6 +211,8 @@ pub struct SourceFile {
     aliases: Vec<Import>
     /// Names of type aliases, and of Swift's associated types.
     pub type_aliases: Vec<str>
+    /// What each of those stands for, as `Reading.add_alias` has it.
+    alias_types: Vec<str>
     /// Only for Swift. A name is listed once for each declaration that mentions it.
     pub mentions: Vec<Mention>
     pub arms: Vec<Arm>

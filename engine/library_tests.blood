@@ -68,7 +68,7 @@ test "rules are only remembered for later where that's allowed" {
     provide { std.sys.Host } {
         let dir = std.r#test.TempDir.with_prefix("mop")?
         defer std.r#test.TempDir.close_quiet(move dir)
-        let l = Library { program: combine(parse_definitions(definition("one", "is"))?, [])?, url: "git@example.com:a/b.git", commit: "1" }
+        let l = Library { program: Program.link(parse_definitions(definition("one", "is"))?)?, url: "git@example.com:a/b.git", commit: "1" }
         let cache = std.path.join(dir.path(), "cache")
         assert l.keep_for("/p", cache)
         assert read_copy(kept_file(l.url, "/p", cache), l.url) is .Some(k) && k.commit == "1"
@@ -299,12 +299,12 @@ test "a project's own rules can use shared ones" {
     provide { std.sys.Host } {
         let dir = std.r#test.TempDir.with_prefix("mop")?
         defer std.r#test.TempDir.close_quiet(move dir)
-        let shared = parse_definitions("matcher team.fn(Fun) {\nreason \"r\"\nwhen {\nFun is function\n}\n}\n")?
+        let shared = Program.link(parse_definitions("matcher team.fn(Fun) {\nreason \"r\"\nwhen {\nFun is function\n}\n}\n")?)?
         let own = definition("own", "is").replace("Fun is function", "team.fn(Fun)")
         std.sys.write_text(std.path.join(dir.path(), "own.mop"), own)?
         assert compile(dir.path(), shared)?.authored().len() == 2
-        assert (try compile(dir.path(), [])).is_err()
-        assert (try compile(dir.path(), parse_definitions(definition("other", "is"))?)).is_err()
+        assert (try compile(dir.path(), Program.empty())).is_err()
+        assert (try compile(dir.path(), Program.link(parse_definitions(definition("other", "is"))?)?)).is_err()
     }
 }
 
