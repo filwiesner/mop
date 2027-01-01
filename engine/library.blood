@@ -37,6 +37,23 @@ pub fn portable(path: str) -> str {
     if std.os.windows() { path.replace("\\", "/") } else { path.clone() }
 }
 
+/// The path that someone in `folder` means by `given`. On Windows it has `/` between its parts and a capital for the
+/// drive, so that one folder has one path. There, `C:src` is in the current folder of that drive, `\lib` is at the top of
+/// the same one, and `\\server\share` is on another computer.
+pub fn path_from(system: std.path.PathFlavor, folder: str, given: str) -> str {
+    let path = std.path.anchor_in(system, folder, given)
+    if !(system is .Windows) {
+        return path
+    }
+    let slashed = path.replace("\\", "/")
+    if slashed.len() > 1 && slashed.byte(1) == ':' {
+        let out = std.text.ascii_upper_str(slashed[..1].clone())
+        out.push(slashed[1..])
+        return out
+    }
+    slashed
+}
+
 /// A project's `.mop/config`.
 pub struct Config {
     /// The Git addresses and folders its rules come from.
@@ -353,8 +370,11 @@ pub fn load_sources(root: str, sources: Vec<str>, cache: str, max_age: i64) -> (
     for s in sources {
         if is_address(s) {
             newest.push(fetch_rules(s, cache, max_age)?)
-        } else if !(std.sys.Fs.exists(std.path.join(root, s)) ?? false) {
-            fail Stop { why: "there's no folder with rules at ${std.path.join(root, s)}", is_in_project: true }
+        } else {
+            let folder = path_from(std.path.host_flavor(), root, s)
+            if !(std.sys.Fs.exists(folder) ?? false) {
+                fail Stop { why: "there's no folder with rules at $folder", is_in_project: true }
+            }
         }
     }
     let why = ""
@@ -405,7 +425,7 @@ pub fn put_together(root: str, sources: Vec<str>, fetched: Vec<Library>, at: str
             }
         }
         if !is_fetched {
-            let folder = std.path.join(root, s)
+            let folder = path_from(std.path.host_flavor(), root, s)
             program = if at.is_empty() { compile(folder, program.authored())? } else { rules_at(folder, at, program.authored())? }
         }
     }

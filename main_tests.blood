@@ -64,8 +64,8 @@ priv fn write_project(root: str) needs { std.sys.Fs } fails { std.sys.IoError } 
 /// What checking a path in a project finds, as `path:line rule`, with what's ignored in brackets.
 priv fn checked(root: str, path: str) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Process, std.tasks.Tasks } fails { Stop, std.sys.IoError, std.Malformed } {
     let a = parse_args(["check", std.path.join(root, path)])?
-    let place = a.locate_all(a.words[1..])?
-    let s = scan(a.rules(place)?, place, false)?
+    let place = locate_all(a.folder, a.words[1..])?
+    let s = scan(a.rules(place)?, place, a.use_too, false)?
     std.text.join([if h.ignored { "(${h.path}:${h.line} ${h.rule})" } else { "${h.path}:${h.line} ${h.rule}" } for h in s.hits], ", ")
 }
 
@@ -87,7 +87,7 @@ test "a check follows calls to other files, and reports what's in the files it w
         assert run_command(parse_args(["check", std.path.join(root, "lib/c.swift"), "--json"])?)? == 1
 
         // An ignore is about where the function is.
-        let place = parse_args(["check", root.clone()])?.locate(root)?
+        let place = locate("", root)?
         save_ignores(place.root, [Ignore { rule: "team.no-log", path: "lib/c.swift", anchor: "help", reason: "why - me, 2026-12-31" }])?
         assert checked(root, ".")? == "app/b.swift:1 team.no-deep, (lib/c.swift:2 team.no-log)"
         assert checked(root, "lib")? == "(lib/c.swift:2 team.no-log)"
@@ -107,29 +107,38 @@ test "a second function that fits makes a call unclear, also in a check" {
     }
 }
 
-test "the source files of a project come in one order, without those that Git ignores" {
+/// Why a command can't do what it's asked, or nothing when it can.
+priv fn why_refused(words: Vec<str>) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Process, std.tasks.Tasks } fails { std.sys.IoError, std.Malformed } {
+    try { let _ = run_command(parse_args(words)?)?; "" } catch {
+        Stop { why, .. } => why
+        e => fail e
+    }
+}
+
+test "--use turns on a rule in every command that looks for findings" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
         let dir = std.r#test.TempDir.with_prefix("mop")?
         defer std.r#test.TempDir.close_quiet(move dir)
         let root = portable(dir.path())
-        for folder in [".git", "a/b/c/d", "a/b/out/e", "a/c.kt/d", "a/e.swift", "a/b/f.kt"] {
-            std.sys.Fs.make_dir_all(std.path.join(root, folder))?
-        }
-        let files = ["a/b/a.kt", "a/b/c/d/a.kt", "a/b/c/z.swift", "a/b/f.kt/a.kt", "a/bb.kt", "a/c.kt/d/a.kt", "a/z.kt", "b.kt"]
-        for f in files {
-            std.sys.write_text(std.path.join(root, f), "")?
-        }
-        // These are ignored by files above the folders they're in.
-        for f in ["a/b/out/e/a.kt", "a/skipped.swift", "a/b/c/d/skipped.kt", "a/b/c/d/own.kt", "a/b/a.txt"] {
-            std.sys.write_text(std.path.join(root, f), "")?
-        }
-        std.sys.write_text(std.path.join(root, ".gitignore"), "out/\n/a/b/c/d/skipped.kt\n/a/skipped.swift\n")?
-        std.sys.write_text(std.path.join(root, "a/b/c/.gitignore"), "own.kt\n")?
-        let place = parse_args(["check", root.clone()])?.locate(root)?
-        assert [std.path.relative(root, f) for f in source_paths(place)] == files
-        // Only folders are walked again. They can have names like source files.
-        let first = listed(root, .Some(LEVELS_FIRST))
-        assert [std.path.relative(root, f) for f in first.paths] == ["a/b", "a/bb.kt", "a/c.kt", "a/e.swift", "a/z.kt", "b.kt"]
-        assert first.folders == [0, 2, 3]
+        write_optional(root)?
+        let file = std.path.join(root, "a.swift")
+        assert run_command(parse_args(["check", root.clone()])?)? == 0
+        assert run_command(parse_args(["check", root.clone(), "--use", "team.no-log"])?)? == 1
+        // A search has no other rules to turn on.
+        assert why_refused(["find", root.clone(), "Call named \"log\"", "--use", "team.no-log"])? == "there's no rule called `team.no-log` to turn on"
+        let ignoring: Vec<str> = ["ignore", "team.no-log", "$file:1", "--by", "me", "--reason", "why"]
+        assert why_refused(ignoring)? == "team.no-log reports nothing at $file:1"
+        ignoring.append_move(["--use", "team"])
+        assert why_refused(ignoring)? == ""
+        assert run_command(parse_args(["check", file.clone(), "--use", "team"])?)? == 1
+        assert why_refused(["baseline", root.clone(), "--by", "me", "--use", "team"])? == ""
+        assert run_command(parse_args(["check", root.clone(), "--use", "team"])?)? == 0
+    }
+}
+
+test "commands that need a path say so" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        assert why_refused(["check"])? == "this needs a path to check"
+        assert why_refused(["baseline", "--by", "me"])? == "this needs a path to check"
     }
 }

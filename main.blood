@@ -183,7 +183,7 @@ priv fn run_command(a: Args) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdi
     } else if command == "show" {
         show(a)?
     } else if command == "list" {
-        let place = a.locate(".")?
+        let place = locate(a.folder, ".")?
         let config = project_config(place.root)?
         for d in a.rules(place)?.authored() {
             if d.is_private {
@@ -203,7 +203,7 @@ priv fn run_command(a: Args) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdi
     } else if command == "test" {
         test_rules(a)?
     } else if command == "install-hook" {
-        let place = a.locate(".")?
+        let place = locate(a.folder, ".")?
         let _ = configuration(place.root)?
         say("commits are checked now, by ${install_hook(place.root)?}\n")?
         0
@@ -288,18 +288,6 @@ priv fn is_absolute(path: str) -> bool {
     path.starts_with("/") || (std.os.windows() && path.contains(":"))
 }
 
-priv fn configuration(root: str) -> Config needs { std.sys.Fs } fails { Stop, std.sys.IoError, std.Malformed } {
-    let path = std.path.join(root, CONFIG_FILE)
-    if !std.sys.Fs.exists(path)? {
-        fail Stop { why: "$path doesn't exist; it should have a line like `rules git@github.com:team/rules.git`" }
-    }
-    try {
-        parse_config(read_file(path)?)?
-    } catch {
-        Problem { line, why } => fail Stop { why: "$path:$line: $why", is_in_project: true }
-        e => fail e
-    }
-}
 
 /// Only a note: an example isn't a whole file, so another rule can be wrong about it.
 priv fn say_clashes(move p: Program, tested: Vec<Definition>) needs { std.sys.Stdio } fails { std.sys.IoError } {
@@ -314,13 +302,10 @@ priv fn say_clashes(move p: Program, tested: Vec<Definition>) needs { std.sys.St
 /// Tests a project's own rules together with the shared ones they build on, or a folder on its own.
 priv fn test_rules(a: Args) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Process } fails { Stop, std.sys.IoError, std.Malformed } {
     let path = if a.words.len() > 1 { a.words[1].clone() } else { "." }
-    let place = a.locate(path)?
+    let place = locate(a.folder, path)?
     if std.sys.Fs.exists(std.path.join(place.root, CONFIG_FILE))? {
         let config = configuration(place.root)?
-        let is_own = a.words.len() == 1 || config.sources.any({ s =>
-            let folder = std.path.normalize(std.path.join(place.root, s))
-            place.path == folder || place.path.starts_with("$folder/")
-        })
+        let is_own = a.words.len() == 1 || config.sources.any({ s => is_in_source(std.path.host_flavor(), place.root, s, place.path) })
         if is_own {
             let p = a.rules(place)?
             config.check_authors(place.root, p.authored())?
@@ -339,7 +324,7 @@ priv fn test_rules(a: Args) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio
 }
 
 priv fn update(a: Args) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Process } fails { Stop, std.sys.IoError, std.Malformed } {
-    let (program, fetched) = a.library(a.locate(".")?, true)?
+    let (program, fetched) = a.library(locate(a.folder, ".")?, true)?
     let commits: Vec<str> = []
     for l in fetched {
         if !l.problem.is_empty() {
@@ -363,7 +348,7 @@ priv fn update(a: Args) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, st
 }
 
 priv fn facts(a: Args) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { Stop, std.sys.IoError, std.Malformed } {
-    let place = a.locate(a.word(1, "a path")?)?
+    let place = locate(a.folder, a.word(1, "a path")?)?
     if a.has("--calls") {
         return called_functions(place)?
     }
@@ -434,7 +419,7 @@ priv fn show(a: Args) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.
             return 0
         }
     }
-    let place = a.locate(".")?
+    let place = locate(a.folder, ".")?
     let has_rules = a.has("--rules") || std.sys.Fs.exists(std.path.join(place.root, CONFIG_FILE))?
     let p = if has_rules { a.rules(place)? } else { only_own_words()? }
     let .Some(k) = p.find(name) else {
@@ -459,548 +444,6 @@ priv fn show(a: Args) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.
     0
 }
 
-/// Where a path sits: its project's root, which has a `.mop` or `.git`, and the absolute path.
-priv struct Place {
-    root: str
-    path: str
-    /// Others in the same project, when several are given.
-    more: Vec<str> = []
-    /// Rules to turn on for this run, or the first parts of the names of several.
-    use_too: Vec<str> = []
-}
-
-fn Args.locate(a: Args, path: str) -> Place needs { std.sys.Fs } fails { Stop } {
-    let given = portable(path)
-    let full = std.path.normalize(if is_absolute(given) { given } else { std.path.join(a.folder, given) })
-    if !(std.sys.Fs.exists(full) ?? false) {
-        fail Stop { why: "$path doesn't exist" }
-    }
-    let root = full.clone()
-    loop {
-        if (std.sys.Fs.exists(std.path.join(root, ".mop")) ?? false) || (std.sys.Fs.exists(std.path.join(root, ".git")) ?? false) {
-            return Place { root, path: full, use_too: a.use_too.clone() }
-        }
-        let up = std.path.parent(root) ?? ""
-        if up.is_empty() || up == root {
-            break
-        }
-        root = up
-    }
-    let folder = if Lang.from_path(full) is .Some(_) && !is_folder(full) { std.path.parent(full) ?? "/" } else { full.clone() }
-    Place { root: folder, path: full, use_too: a.use_too.clone() }
-}
-
-/// The place of several paths, which all have to be in one project.
-fn Args.locate_all(a: Args, paths: [str]) -> Place needs { std.sys.Fs } fails { Stop } {
-    let place = a.locate(a.word(1, "a path to check")?)?
-    for i in 1..paths.len() {
-        let other = a.locate(paths[i])?
-        if other.root != place.root {
-            fail Stop { why: "${paths[i]} isn't in the same project as ${paths[0]}; check them one after the other" }
-        }
-        place.more.push(other.path.clone())
-    }
-    place
-}
-
-/// A finding with its place in the project worked out.
-priv struct Hit {
-    rule: str
-    /// Where the rule is among the others.
-    order: u64
-    severity: Severity
-    message: str
-    reason: str
-    /// Of what was reported.
-    name: str
-    path: str
-    line: u64
-    column: u64
-    /// The line of code it starts on.
-    code: str
-    /// The line of the last thing in what was reported.
-    last_line: u64
-    /// What it's called in an ignore. Empty when nothing asks, because it takes longer to work out than all the rest.
-    anchor: str
-    /// Its number in its file.
-    entity: u64
-    ignored: bool
-    /// It's about who uses this, so a change somewhere else can be what caused it.
-    is_about_uses: bool
-}
-
-priv struct Scan {
-    place: Place
-    files: Vec<str>
-    hits: Vec<Hit>
-    /// Files the parser could not fully read, as `path:line`.
-    partial: Vec<Partial>
-    /// Entries in `.mop/ignore` that no longer match anything, as `path:line`.
-    stale: Vec<str>
-    /// What the config turns on or changes though there's no such rule.
-    useless: Vec<str>
-    /// Versions that rules need to know and the project doesn't state, such as `kotlin`.
-    unstated: Vec<str>
-}
-
-priv fn is_folder(path: str) -> bool needs { std.sys.Fs } {
-    try { std.sys.Fs.stat(path)?.kind == .Dir } catch { std.sys.IoError { .. } => false }
-}
-
-priv fn source_paths(place: Place) -> Vec<str> needs { std.sys.Fs, std.tasks.Tasks } {
-    let out: Vec<str> = []
-    let seen: Set<str> = Set.new()
-    let given: Vec<str> = [place.path.clone()]
-    given.append_move(place.more.clone())
-    for path in given {
-        // A folder can be called `GRDB.swift`.
-        let is_file = Lang.from_path(path) is .Some(_) && !is_folder(path)
-        let files: Vec<str> = if is_file { [path.clone()] } else { sources_in(path) }
-        for file in move files {
-            if seen.insert(file.clone()) {
-                out.push(move file)
-            }
-        }
-    }
-    out
-}
-
-/// How many levels of folders are listed one after the other. What's below them is listed at the same time.
-const LEVELS_FIRST: u64 = 2
-
-/// The source files in a folder, apart from those that Git ignores, in the order that one walk through all of it has.
-priv fn sources_in(folder: str) -> Vec<str> needs { std.sys.Fs, std.tasks.Tasks } {
-    let Listed { paths, folders } = listed(folder, .Some(LEVELS_FIRST))
-    // A walk that starts further down still follows the `.gitignore` files above it.
-    let below = std.tasks.for_n_bounded(folders.len(), FILES_AT_ONCE, { i => listed(paths[folders[i]], .None).paths })
-    let out: Vec<str> = []
-    let (at, next): (u64, u64) = (0, 0)
-    for path in move paths {
-        if next < folders.len() && folders[next] == at {
-            out.append_move(std.mem.take(mut below[next]))
-            next += 1
-        } else {
-            out.push(move path)
-        }
-        at += 1
-    }
-    out
-}
-
-/// What one walk found, in its order.
-priv struct Listed {
-    paths: Vec<str> = []
-    /// Which of the paths are folders that weren't gone into.
-    folders: Vec<u64> = []
-}
-
-/// The source files at `path`, and the folders that are `levels` down, which aren't gone into.
-priv fn listed(path: str, levels: Option<u64>) -> Listed needs { std.sys.Fs } {
-    let out = Listed {}
-    let options = walk.Options.new([std.path.OsPath.from_str(path)])
-    options.max_depth = levels
-    let w = walk.Walk.new(options)
-    while w.next() is .Some(e) {
-        let found = portable(e.path.to_str_lossy())
-        if e.kind == .Dir && levels == .Some(e.depth) {
-            out.folders.push(out.paths.len())
-            out.paths.push(found)
-        } else if e.kind == .File && Lang.from_path(found) is .Some(_) {
-            out.paths.push(found)
-        }
-    }
-    out
-}
-
-priv fn read_ignores(root: str) -> Vec<Ignore> needs { std.sys.Fs } fails { Stop, std.sys.IoError, std.Malformed } {
-    let path = std.path.join(root, IGNORE_FILE)
-    if !std.sys.Fs.exists(path)? {
-        return []
-    }
-    try {
-        parse_ignores(read_file(path)?)?
-    } catch {
-        Problem { line, why } => fail Stop { why: "$path:$line: $why", is_in_project: true }
-        e => fail e
-    }
-}
-
-/// How many files are read or checked at the same time. Each takes a little more memory. On an M5 Pro, 10 are a fifth faster
-/// than 6 for 7,000 files.
-const FILES_AT_ONCE: u64 = 10
-
-/// The rules for one language that fit the versions the project uses.
-priv struct Fitting {
-    rules: Vec<u64> = []
-    skipped: Vec<str> = []
-    /// Versions that rules need to know and the project doesn't state.
-    unstated: Vec<str> = []
-}
-
-priv fn fitting(p: Program, lang: Lang, config: Config) -> Fitting {
-    let out = Fitting {}
-    for i in 0..p.definitions.len() {
-        let d = p.definitions[i]
-        if d.report is .None {
-            continue
-        }
-        if !config.runs(d) {
-            out.skipped.push(d.name.clone())
-            continue
-        }
-        let fits = true
-        for n in d.needs {
-            if n.lang() != lang {
-                continue
-            }
-            let has = config.versions.lookup(n.target) ?? ""
-            if has.is_empty() {
-                out.unstated.push(n.target.clone())
-            }
-            fits = fits && !has.is_empty() && is_at_least(has, n.version)
-        }
-        if fits {
-            out.rules.push(i)
-        } else {
-            out.skipped.push(d.name.clone())
-        }
-    }
-    out
-}
-
-const TOO_MANY: str = "a rule has too much to try here"
-
-/// A file that wasn't checked completely.
-priv struct Partial {
-    place: str
-    why: str
-}
-
-/// What came of reading a file.
-priv struct Read {
-    path: str
-    lang: Option<Lang> = .None
-    /// Where it couldn't be read or checked completely, and why. The line is 0 when it could.
-    error_line: u64 = 1
-    error: str = "it can't be read"
-    glance: Option<Glance> = .None
-    /// What the rules found that don't depend on other files.
-    hits: Vec<Hit> = []
-    /// Only when other rules or files need it.
-    file: Option<SourceFile> = .None
-}
-
-/// Reads a file and runs the rules on it that need no others. Few files have to be kept after that.
-priv fn read_source(p: Program, root: str, full: str, rules: Vec<u64>, anchored: Set<u64>) -> Read needs { std.sys.Fs } {
-    let out = Read { path: std.path.relative(root, full) }
-    let .Some(f) = read_project_file(full, out.path) else { return out }
-    let answers = Answers.new()
-    let glance = p.glance(f, rules, mut answers)
-    out.lang = .Some(f.lang)
-    out.error_line = if f.error_at is .Some(at) { position(f.src, at).0 } else { 0 }
-    out.error = "the parser lost track here"
-    out.hits = hits_in(p, [r for r in rules if !p.takes_others(r)], anchored, f, mut answers)
-    if answers.is_partial && out.error_line == 0 {
-        out.error_line = 1
-        out.error = TOO_MANY
-    }
-    if glance.is_needed {
-        out.file = .Some(f)
-    }
-    out.glance = .Some(glance)
-    out
-}
-
-/// What these rules find in one file. Those in `anchored` need anchors for it.
-priv fn hits_in(p: Program, rules: Vec<u64>, anchored: Set<u64>, f: SourceFile, mut answers: Answers) -> Vec<Hit> {
-    let out: Vec<Hit> = []
-    // Findings mostly come in the order of the file. By `Finding.other`.
-    let cursors: Map<u64, Cursor> = Map.new()
-    for i in rules {
-        let d = p.definitions[i]
-        if d.report is .None {
-            continue
-        }
-        let all = p.run_sharing(i, f, mut answers)
-        if all.is_empty() {
-            continue
-        }
-        let (has_anchor, is_about_uses) = (anchored.contains(i), p.is_about_uses(i))
-        for found in all {
-            let home: view SourceFile = if found.other == NONE { f } else { p.files[found.other] }
-            let cursor = cursors.lookup(found.other) ?? Cursor {}
-            out.push(hit_at(p, i, home, found, has_anchor, is_about_uses, mut cursor))
-            cursors.insert(found.other, cursor)
-        }
-    }
-    out
-}
-
-/// Something that rule `i` found, in the file it's in.
-priv fn hit_at(p: Program, i: u64, f: SourceFile, found: Finding, has_anchor: bool, is_about_uses: bool, mut cursor: Cursor) -> Hit {
-    let d = p.definitions[i]
-    let (line, column) = cursor.go_to(f.src, f.entities[found.entity].at())
-    let last = f.entities[found.entity].next() - 1
-    while last > found.entity && PART_MARKS.has(f.entities[last].kind()) {
-        last -= 1
-    }
-    let end = if FLOW_MARKS.has(f.entities[found.entity].kind()) { f.entities[found.entity].to() } else { 0 }
-    let ahead = cursor
-    let (last_line, _) = ahead.go_to(f.src, std.num.max(end, f.entities[last].at()))
-    Hit {
-        rule: d.name.clone()
-        order: i
-        severity: if d.report is .Some(r) { r.severity } else { .Info }
-        message: found.message.clone()
-        reason: d.origin.reason.clone()
-        name: f.entities[found.entity].name.clone()
-        path: f.path.clone()
-        line
-        column
-        code: line_of(f.src, f.entities[found.entity].at())
-        last_line
-        anchor: if has_anchor { f.anchor(found.entity) } else { "" }
-        entity: found.entity
-        ignored: false
-        is_about_uses
-    }
-}
-
-/// What came of working something out for one file: the result, the files it asked for, and what calls in it are to.
-priv struct Tried<T> {
-    result: T
-    wanted: Vec<u64>
-    targets: Map<u64, Resolution>
-}
-
-priv fn tried<T>(move result: T, move answers: Answers) -> Tried<T> {
-    // What the calls are to is only for another try, and it's a lot for every file of a project.
-    let targets = if answers.wanted.is_empty() { Map.new() } else { answers.targets }
-    Tried { result, wanted: answers.wanted, targets }
-}
-
-/// Something that's worked out for several files, and the places of the ones it isn't known for yet.
-priv struct Results<T> {
-    all: Vec<Option<T>>
-    left: Vec<u64>
-}
-
-priv fn Results.new<T>(count: u64) -> Results<T> {
-    Results { all: [.None for _ in 0..count], left: [i for i in 0..count] }
-}
-
-/// Takes what came of each file in `left`. Calls can lead to files that `p` doesn't hold, because most of a project isn't
-/// needed. Those are read once something asks about them, and what asked stays in `left`.
-priv fn Results.take_in<T>(mut r: Results<T>, move round: Vec<Tried<T>>, mut p: Program, root: str) needs { std.sys.Fs, std.tasks.Tasks } {
-    let wanted: Vec<u64> = []
-    let again: Vec<u64> = []
-    let at: u64 = 0
-    for one in move round {
-        if one.wanted.is_empty() {
-            r.all[r.left[at]] = .Some(one.result)
-        } else {
-            wanted.append_move(one.wanted)
-            again.push(r.left[at])
-            p.remember(one.targets)
-        }
-        at += 1
-    }
-    r.left = again
-    let paths = p.missing(wanted)
-    for read in move std.tasks.for_n_bounded(paths.len(), FILES_AT_ONCE, { i => read_project_file(std.path.join(root, paths[i]), paths[i]) }) {
-        if read is .Some(f) {
-            p.hold(f)
-        }
-    }
-}
-
-/// Nothing when it can't be read.
-priv fn read_project_file(full: str, path: str) -> Option<SourceFile> needs { std.sys.Fs } {
-    let .Some(lang) = Lang.from_path(full) else { return .None }
-    try { .Some(read_code(lang, path, read_file(full)?, false)) } catch {
-        Stop { .. } => .None
-        std.Malformed { .. } => .None
-        std.sys.IoError { .. } => .None
-    }
-}
-
-/// The files to read for a place, and which of them were asked about. Calls can lead to others, which aren't reported on.
-priv fn paths_to_read(p: Program, place: Place) -> (Vec<str>, Set<str>) needs { std.sys.Fs, std.tasks.Tasks } {
-    let wanted = source_paths(place)
-    let asked: Set<str> = Set.new()
-    for w in wanted {
-        let _ = asked.insert(w.clone())
-    }
-    if !p.needs_project() || place.path == place.root {
-        return (wanted, asked)
-    }
-    // Someone can ask about a file that Git ignores, for example.
-    let paths = source_paths(Place { root: place.root.clone(), path: place.root.clone(), more: wanted })
-    (paths, asked)
-}
-
-/// Everything that the rules find. With `is_saved`, it's for `.mop/ignore`, which needs anchors.
-priv fn scan(move p: Program, place: Place, is_saved: bool) -> Scan needs { std.sys.Fs, std.tasks.Tasks } fails { Stop, std.sys.IoError, std.Malformed } {
-    let ignores = read_ignores(place.root)?
-    let config = project_config(place.root)?
-    let useless = config.useless(p)
-    config.turn_on(p, place.use_too)?
-    for i in 0..p.definitions.len() {
-        if p.definitions[i].report is .Some(r) {
-            let changed = r.clone()
-            changed.severity = config.severity(p.definitions[i], r.severity)
-            p.definitions[i].report = .Some(move changed)
-        }
-    }
-    let out = Scan { place: place.clone(), files: [], hits: [], partial: [], stale: [], useless, unstated: [] }
-    let kotlin = fitting(p, .Kotlin, config)
-    let swift = fitting(p, .Swift, config)
-    let running = kotlin.rules.clone()
-    running.append_move(swift.rules.clone())
-    p.run_only(running)
-    let anchored: Set<u64> = Set.new()
-    for r in running {
-        if is_saved || ignores.any({ i => i.rule == p.definitions[r].name }) {
-            let _ = anchored.insert(r)
-        }
-    }
-    let (paths, asked) = paths_to_read(p, place)
-    // Those that can find something in the files that were asked about while they check another one.
-    let from_afar = [r for r in running if p.reports_elsewhere(r)]
-    // Which rules run on each file that's read.
-    let rules = [if !asked.contains(f) { from_afar.clone() } else if Lang.from_path(f) == .Some(.Kotlin) { kotlin.rules.clone() } else { swift.rules.clone() } for f in paths]
-    let all = std.tasks.for_n_bounded(paths.len(), FILES_AT_ONCE, { i => read_source(p, place.root, paths[i], rules[i], anchored) })
-    let read: Set<str> = Set.new()
-    // By the places of the files in `paths`.
-    let found: Vec<Vec<Hit>> = []
-    let glances: Vec<Glance> = Vec.with_capacity(paths.len())
-    // The files that need others, and which ones they are.
-    let files: Vec<SourceFile> = []
-    let places: Vec<u64> = []
-    // The places of the files that something can be found in from others.
-    let reported: Map<str, u64> = Map.new()
-    let skipped: Set<str> = Set.new()
-    for r in move all {
-        let at = found.len()
-        if asked.contains(paths[at]) {
-            out.files.push(r.path.clone())
-            if !from_afar.is_empty() {
-                reported.insert(r.path.clone(), at)
-            }
-            if r.error_line > 0 {
-                out.partial.push(Partial { place: "${r.path}:${r.error_line}", why: r.error.clone() })
-            } else {
-                let _ = read.insert(r.path.clone())
-            }
-            if r.lang is .Some(lang) {
-                let fits: view Fitting = if lang == .Kotlin { kotlin } else { swift }
-                for s in fits.skipped {
-                    let _ = skipped.insert(s.clone())
-                }
-                for u in fits.unstated {
-                    if !out.unstated.contains(u) {
-                        out.unstated.push(u.clone())
-                    }
-                }
-            }
-        }
-        if r.file is .Some(f) {
-            files.push(f)
-            places.push(at)
-        }
-        if r.glance is .Some(one) {
-            glances.push(one)
-        }
-        found.push(r.hits)
-    }
-    let learning = p.start_learning(move glances)
-    for f in move files {
-        p.hold(f)
-    }
-    while p.next_to_find(mut learning) is .Some(matchers) {
-        let finds = Results.new<Vec<Option<Vec<Find>>>>(places.len())
-        while !finds.left.is_empty() {
-            let round = std.tasks.for_n_bounded(finds.left.len(), FILES_AT_ONCE, { i =>
-                let answers = Answers.new()
-                tried(p.finds_in(matchers, p.files[finds.left[i]], mut answers), answers)
-            })
-            finds.take_in(move round, mut p, place.root)
-        }
-        p.take_in(mut learning, [f for one in move finds.all if one is .Some(f)])
-    }
-    for f in out.files {
-        if p.gave_up_in.contains(f) && read.remove(f) {
-            out.partial.push(Partial { place: "$f:1", why: "a matcher has too much to try here, so rules that follow it were left out" })
-        }
-    }
-    for i in 0..p.definitions.len() {
-        if !p.can_tell(i) {
-            let _ = skipped.insert(p.definitions[i].name.clone())
-        }
-    }
-    let others = Results.new<(Vec<Hit>, bool)>(places.len())
-    while !others.left.is_empty() {
-        let round = std.tasks.for_n_bounded(others.left.len(), FILES_AT_ONCE, { i =>
-            let k = others.left[i]
-            let answers = Answers.new()
-            let hits = hits_in(p, [r for r in rules[places[k]] if p.takes_others(r) && p.can_tell(r)], anchored, p.files[k], mut answers)
-            tried((hits, answers.is_partial), answers)
-        })
-        others.take_in(move round, mut p, place.root)
-    }
-    // Calls from several files can lead to the same function.
-    let seen: Set<(u64, u64, u64)> = Set.new()
-    let at: u64 = 0
-    for one in move others.all {
-        let (hits, is_partial) = one ?? ([], false)
-        let path: view str = p.files[at].path
-        if is_partial && read.remove(path) {
-            out.partial.push(Partial { place: "$path:1", why: TOO_MANY })
-        }
-        if from_afar.is_empty() {
-            found[places[at]].append_move(hits)
-        } else {
-            for h in move hits {
-                if !from_afar.contains(h.order) {
-                    found[places[at]].push(move h)
-                } else if reported.lookup(h.path) is .Some(home) && seen.insert((h.order, home, h.entity)) {
-                    found[home].push(move h)
-                }
-            }
-        }
-        at += 1
-    }
-    for hits in move found {
-        hits.sort_by({ a, b => a.order.cmp(b.order) })
-        out.hits.append_move(hits)
-    }
-    let used = mark_ignored(mut out.hits, ignores)
-    for k in 0..ignores.len() {
-        // Only what was fully read can show that an entry isn't needed.
-        let file = ignores[k].path.clone()
-        let is_missing = !file.is_empty() && !(std.sys.Fs.exists(std.path.join(place.root, file)) ?? true)
-        let is_read = if file.is_empty() { place.path == place.root && out.partial.is_empty() } else { read.contains(file) }
-        if !used[k] && !skipped.contains(ignores[k].rule) && (is_read || is_missing) {
-            out.stale.push("$IGNORE_FILE:${ignores[k].line}")
-        }
-    }
-    out
-}
-
-/// Marks what the ignores cover, and says which of them cover something.
-priv fn mark_ignored(mut hits: Vec<Hit>, ignores: Vec<Ignore>) -> Vec<bool> {
-    let used = [false for _ in ignores]
-    for h in mut hits {
-        for k in 0..ignores.len() {
-            if ignores[k].covers(h.rule, h.path, h.anchor) {
-                h.ignored = true
-                used[k] = true
-            }
-        }
-    }
-    used
-}
-
 /// Leaves out what `--changed` or `--since` does, and says how many files are left.
 priv fn Args.only_changed(a: Args, mut s: Scan) -> str needs { std.sys.Env, std.sys.Process } fails { Stop } {
     let since = a.options.lookup("--since") ?? if a.has("--changed") { "HEAD" } else { "" }
@@ -1016,7 +459,7 @@ priv fn Args.only_changed(a: Args, mut s: Scan) -> str needs { std.sys.Env, std.
 
 /// Shows code that fits some conditions.
 priv fn find(a: Args) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Process, std.tasks.Tasks } fails { Stop, std.sys.IoError, std.Malformed } {
-    let place = a.locate(a.word(1, "a path to search")?)?
+    let place = locate(a.folder, a.word(1, "a path to search")?)?
     let text = std.text.join([w.clone() for w in a.words[2..]], "\n")
     if text.is_empty() && !std.sys.Stdio.is_tty(0) {
         let given = std.bytes.Bytes.new()
@@ -1027,7 +470,7 @@ priv fn find(a: Args) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.
     if text.trim().is_empty() {
         fail Stop { why: "this needs conditions after the path or as input, such as 'Call calls \"runBlocking\"'; `mop verbs` lists them" }
     }
-    let s = scan(search_program(a.matchers(place)?, text, a.options.lookup("--show") ?? "")?, place, false)?
+    let s = scan(search_program(a.matchers(place)?, text, a.options.lookup("--show") ?? "")?, place, a.use_too, false)?
     let searched = a.only_changed(mut s)?
     if a.has("--json") {
         let out = std.bytes.Bytes.new()
@@ -1076,8 +519,8 @@ priv fn Args.matchers(a: Args, place: Place) -> Vec<Definition> needs { std.sys.
 }
 
 priv fn check(a: Args) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Process, std.tasks.Tasks } fails { Stop, std.sys.IoError, std.Malformed } {
-    let place = a.locate_all(a.words[1..])?
-    let s = scan(a.rules(place)?, place, false)?
+    let place = locate_all(a.folder, a.words[1..])?
+    let s = scan(a.rules(place)?, place, a.use_too, false)?
     let checked = a.only_changed(mut s)?
     if a.has("--rules") {
         // What's for the project's other rules looks unneeded then.
@@ -1126,15 +569,10 @@ priv fn check(a: Args) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std
     if failed { 1 } else { 0 }
 }
 
-/// The project's config, which it might not have when `--rules` is used.
-priv fn project_config(root: str) -> Config needs { std.sys.Fs } fails { Stop, std.sys.IoError, std.Malformed } {
-    if std.sys.Fs.exists(std.path.join(root, CONFIG_FILE))? { configuration(root)? } else { Config { versions: Map.new() } }
-}
-
 priv fn compare(a: Args) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Process, std.tasks.Tasks } fails { Stop, std.sys.IoError, std.Malformed } {
     let version = a.word(1, "a Git version of these rules, such as main")?
-    let place = a.locate(a.word(2, "a project to check")?)?
-    let here = a.locate(".")?
+    let place = locate(a.folder, a.word(2, "a project to check")?)?
+    let here = locate(a.folder, ".")?
     let config = project_config(here.root)?
     // A project's own rules use the shared ones. A repository of rules only has its own.
     let (old, new) = if config.sources.is_empty() {
@@ -1143,8 +581,8 @@ priv fn compare(a: Args) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, s
         let (now, shared) = a.library(here, false)?
         (put_together(here.root, config.sources, shared, version)?, now)
     }
-    let before = scan(old, place, false)?.hits
-    let after = scan(new, place, false)?.hits
+    let before = scan(old, place, a.use_too, false)?.hits
+    let after = scan(new, place, a.use_too, false)?.hits
     let gone = missing_from(after, before)
     let added = missing_from(before, after)
     for h in gone {
@@ -1244,8 +682,8 @@ priv fn sign(reason: str, by: str) -> str needs { std.sys.Clock } {
 
 priv fn baseline(a: Args) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Process, std.tasks.Tasks } fails { Stop, std.sys.IoError, std.Malformed } {
     let reason = sign("Already there", a.need("--by")?)
-    let place = a.locate_all(a.words[1..])?
-    let s = scan(a.rules(place)?, place, true)?
+    let place = locate_all(a.folder, a.words[1..])?
+    let s = scan(a.rules(place)?, place, a.use_too, true)?
     s.hits.retain({ h => !h.ignored })
     save_hits(s, reason)?
     0
@@ -1266,14 +704,14 @@ priv fn ignore(a: Args) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, st
     let given = if a.has("--project") && a.words.len() < 3 { "." } else { a.word(2, "a file, as FILE:LINE, or --project")? }
     let (path, line, column) = split_position(given)
     let reason = sign(a.need("--reason")?, a.need("--by")?)
-    let place = a.locate(path)?
+    let place = locate(a.folder, path)?
     let p = a.rules(place)?
     let .Some(k) = p.find(rule) else { fail Stop { why: "there is no rule called `$rule`" } }
     if p.definitions[k].report is .None {
         fail Stop { why: "`$rule` is a matcher; only rules report anything to ignore" }
     }
     if line > 0 && !a.has("--project") {
-        let s = scan(p, place, true)?
+        let s = scan(p, place, a.use_too, true)?
         s.hits.retain({ h => h.rule == rule && h.line == line && (column == 0 || h.column == column) && !h.ignored })
         if s.hits.is_empty() {
             fail Stop { why: "$rule reports nothing at $path:$line" }

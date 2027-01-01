@@ -5,6 +5,8 @@
 | Folder | What's in it |
 |---|---|
 | `main.blood` | The command line |
+| `project.blood` | Finding a project, its config and its source files |
+| `scan.blood` | Running rules on a project, and which findings it ignores |
 | `docs/` | These pages |
 | `mop-rules/` | The general guidelines, and [how to change them](../mop-rules/README.md) |
 | `engine/` | The rule language, matching, running examples, fetching them and ignoring findings |
