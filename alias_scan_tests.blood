@@ -273,6 +273,33 @@ test "a scan of some files finds what full resolution does for names in backtick
     }
 }
 
+test "a class right after a byte order mark still hides an alias" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let mark = "\u{FEFF}"
+        for (ext, hides) in [("kt", "${mark}class Key"), ("swift", "${mark}class Key { }")] {
+            let (start, use) = if ext == "kt" { ("package api\n", "import api.*\nval x: Key = Key()") } else { ("", "\nlet x: Key = Key()") }
+            let files: Vec<(str, str)> = [("Alias.$ext", "${start}typealias Key = String"), ("Use.$ext", use.clone())]
+            let conditions: Vec<str> = ["Found is property\nFound typed \"String\""]
+            assert same_either_way(files, conditions)? == ["Use.$ext:2"]
+            // `Key.kt` has no package, so the class is in the one that `Use.kt` is in.
+            files.push(("Key.$ext", hides.clone()))
+            assert same_either_way(files, conditions)? == [""]
+        }
+    }
+}
+
+test "only what could be a name makes a file worth parsing" {
+    let names: Set<str> = Set.new()
+    let _ = names.insert("Key")
+    for (code, could) in [
+        ("\u{FEFF}class Key", true), ("\u{A0}class Key", true), ("•class Key", true), ("class\u{A0}Key", true), ("class Key\u{A0}{ }", true)
+        ("class Key…", true), ("class\n#if DEBUG\nKey", true), ("éclass Key", true), ("class Größe", true), ("class Key$", true), ("class $$Key", true)
+        ("// größer\nclass Other { val a: Key }", false), ("val a = Key::class.java", false), ("class Other { val ä: Key }", false)
+    ] {
+        assert could_declare(code, names) == could
+    }
+}
+
 test "a scan finds what full resolution does in Swift" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
         let files = one_each("", "swift", [
