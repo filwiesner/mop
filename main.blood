@@ -318,7 +318,7 @@ priv fn test_rules(a: Args) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio
     if std.sys.Fs.exists(std.path.join(place.root, CONFIG_FILE))? {
         let config = configuration(place.root)?
         let is_own = a.words.len() == 1 || config.sources.any({ s =>
-            let folder = std.path.normalize(std.path.join(place.root, s))
+            let folder = full_path(std.path.host_flavor(), place.root, s)
             place.path == folder || place.path.starts_with("$folder/")
         })
         if is_own {
@@ -469,9 +469,16 @@ priv struct Place {
     use_too: Vec<str> = []
 }
 
+/// The whole path that someone in `folder` means by `given`, with `/` between its parts. On Windows, `C:src` is in the
+/// current folder of that drive, and `\\server\share` is on another computer.
+priv fn full_path(system: std.path.PathFlavor, folder: str, given: str) -> str {
+    let full = std.path.normalize_in(system, std.path.anchor_in(system, folder, given))
+    if system is .Windows { full.replace("\\", "/") } else { full }
+}
+
 fn Args.locate(a: Args, path: str) -> Place needs { std.sys.Fs } fails { Stop } {
-    let given = portable(path)
-    let full = std.path.normalize(if is_absolute(given) { given } else { std.path.join(a.folder, given) })
+    let system = std.path.host_flavor()
+    let full = full_path(system, a.folder, path)
     if !(std.sys.Fs.exists(full) ?? false) {
         fail Stop { why: "$path doesn't exist" }
     }
@@ -480,7 +487,7 @@ fn Args.locate(a: Args, path: str) -> Place needs { std.sys.Fs } fails { Stop } 
         if (std.sys.Fs.exists(std.path.join(root, ".mop")) ?? false) || (std.sys.Fs.exists(std.path.join(root, ".git")) ?? false) {
             return Place { root, path: full, use_too: a.use_too.clone() }
         }
-        let up = std.path.parent(root) ?? ""
+        let up = std.path.parent_in(system, root) ?? ""
         if up.is_empty() || up == root {
             break
         }
@@ -568,21 +575,26 @@ priv fn source_paths(place: Place) -> Vec<str> needs { std.sys.Fs, std.tasks.Tas
 /// How many levels of folders are listed one after the other. What's below them is listed at the same time.
 const LEVELS_FIRST: u64 = 2
 
+/// How many walks list the folders below those. Each walk reads the `.gitignore` files above its folders once, so one for
+/// every folder is slow when there are many. With only as many as run at the same time, one could get all the large ones.
+const MOST_WALKS: u64 = 40
+
 /// The source files in a folder, apart from those that Git ignores, in the order that one walk through all of it has.
 priv fn sources_in(folder: str) -> Vec<str> needs { std.sys.Fs, std.tasks.Tasks } {
-    let first = listed(folder, .Some(LEVELS_FIRST))
+    let first = listed([folder.clone()], .Some(LEVELS_FIRST))
+    let walks = std.num.min(first.len(), MOST_WALKS)
     let out: Vec<str> = []
     // A walk that starts further down still follows the `.gitignore` files above it.
-    for files in move std.tasks.for_n_bounded(first.len(), FILES_AT_ONCE, { i => listed(first[i], .None) }) {
+    for files in move std.tasks.for_n_bounded(walks, FILES_AT_ONCE, { i => listed(first.slice(i * first.len() / walks, (i + 1) * first.len() / walks), .None) }) {
         out.append_move(files)
     }
     out
 }
 
-/// The source files at `path`, and the folders that are `levels` down, which aren't gone into.
-priv fn listed(path: str, levels: Option<u64>) -> Vec<str> needs { std.sys.Fs } {
+/// The source files at `paths`, and the folders that are `levels` down, which aren't gone into.
+priv fn listed(paths: Vec<str>, levels: Option<u64>) -> Vec<str> needs { std.sys.Fs } {
     let out: Vec<str> = []
-    let options = walk.Options.new([std.path.OsPath.from_str(path)])
+    let options = walk.Options.new([std.path.OsPath.from_str(p) for p in paths])
     options.max_depth = levels
     let w = walk.Walk.new(options)
     while w.next() is .Some(e) {

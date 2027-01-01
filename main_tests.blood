@@ -129,3 +129,54 @@ test "the source files of a project come in one order, without those that Git ig
         assert [std.path.relative(root, f) for f in source_paths(place)] == files
     }
 }
+
+test "folders are listed in the same order however many there are" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.with_prefix("mop")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = portable(dir.path())
+        std.sys.Fs.make_dir_all(std.path.join(root, ".git"))?
+        std.sys.write_text(std.path.join(root, ".gitignore"), "skipped.kt\n")?
+        let files: Vec<str> = []
+        for i in 0..MOST_WALKS * 2 + 7 {
+            let folder = "a/${100 + i}"
+            std.sys.Fs.make_dir_all(std.path.join(root, folder))?
+            for name in ["a.kt", "b.swift", "skipped.kt"] {
+                std.sys.write_text(std.path.join(root, "$folder/$name"), "")?
+            }
+            files.append_move(["$folder/a.kt", "$folder/b.swift"])
+        }
+        assert [std.path.relative(root, f) for f in sources_in(root)] == files
+        // Without anything to list, there's nothing to divide.
+        std.sys.Fs.make_dir_all(std.path.join(root, "empty"))?
+        assert sources_in(std.path.join(root, "empty")).is_empty()
+    }
+}
+
+test "a path means the same as in other programs" {
+    for (given, full) in [
+        ("src", "C:/work/app/src")
+        (".", "C:/work/app")
+        ("..\\lib/a.kt", "C:/work/lib/a.kt")
+        ("D:\\lib", "D:/lib")
+        ("C:\\", "C:/")
+        // These start from the current folder of the drive, or from its top.
+        ("C:src", "C:/work/app/src")
+        ("c:..\\lib", "C:/work/lib")
+        ("C:", "C:/work/app")
+        ("\\lib", "C:/lib")
+        ("\\\\server\\share\\app\\src", "//server/share/app/src")
+    ] {
+        assert full_path(.Windows, "C:/work/app", given) == full
+    }
+    assert full_path(.Windows, "//server/share/app", "src") == "//server/share/app/src"
+    assert full_path(.Windows, "//server/share/app", ".") == "//server/share/app"
+    // Looking for the project goes up to the top of the drive or share, and stops there.
+    assert (std.path.parent_in(.Windows, "//server/share/app") ?? "").starts_with("//server/share")
+    for top in ["C:/", "//server/share", "//server/share/"] {
+        assert (std.path.parent_in(.Windows, top) ?? "") == ""
+    }
+    for (given, full) in [("src", "/work/app/src"), ("../lib/", "/work/lib"), ("/lib", "/lib"), ("C:src", "/work/app/C:src"), ("a\\b", "/work/app/a\\b")] {
+        assert full_path(.Posix, "/work/app", given) == full
+    }
+}
