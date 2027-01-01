@@ -68,6 +68,9 @@ pub const FORCED: u64 = term("forced")
 pub const OPERAND: u64 = term("operand")
 pub const VALUE: u64 = term("value")
 pub const RETURN: u64 = term("return")
+pub const PACKAGE: u64 = term("package")
+pub const IMPORT: u64 = term("import")
+pub const LOCAL_NAME: u64 = term("local-name")
 const TEXT_MARKS: Marks = marks(" comment doc tag ")
 
 /// A set of terms.
@@ -757,7 +760,7 @@ pub fn SourceFile.has_import(f: SourceFile, prefix: str) -> bool {
 pub fn SourceFile.anchor(f: SourceFile, e: u64) -> str {
     let path = f.name_path(e)
     let nth: u64 = 1
-    // Parts and references share names with what they're in, so they're only counted among themselves.
+    // Parts, references and packages share names with other things, so they're only counted among themselves.
     let is_apart = f.entities[e].is_counted_apart()
     for i in 0..e {
         if (is_apart || f.entities[i].is_counted_apart()) && f.entities[i].kind() != f.entities[e].kind() {
@@ -771,7 +774,7 @@ pub fn SourceFile.anchor(f: SourceFile, e: u64) -> str {
 }
 
 fn Entity.is_counted_apart(e: Entity) -> bool {
-    e.kind() == REFERENCE || PART_MARKS.has(e.kind())
+    e.kind() == REFERENCE || e.kind() == PACKAGE || PART_MARKS.has(e.kind())
 }
 
 /// What an entity is called in an ignore, on one line. What has no name goes by its kind, such as `comment`.

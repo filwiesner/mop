@@ -1431,6 +1431,8 @@ pub struct Answers {
     elsewhere: Map<u64, Answers> = Map.new()
     /// The numbers of files that calls lead to and that weren't kept. As long as there are any, nothing else here is final.
     pub wanted: Vec<u64> = []
+    /// What the file mentions, once something asks whether it uses an import.
+    mentions: Option<Mentions> = .None
     /// Whether what's being worked out has too many combinations, so that nothing can be said about it.
     gave_up: bool = false
     /// Conditions tried for the current question.
@@ -1656,6 +1658,14 @@ pub fn Answers.nesting_of(mut a: Answers, f: SourceFile) -> view Vec<u64> {
     a.nesting
 }
 
+/// Whether the file uses what this import is for. What it mentions is only worked out once.
+priv fn Answers.uses_import(mut a: Answers, f: SourceFile, e: u64) -> bool {
+    if a.mentions is .None {
+        a.mentions = .Some(f.mentioned())
+    }
+    if a.mentions is .Some(m) { m.has_import(f, e) } else { true }
+}
+
 /// Everything that `e` is nested in, from the outside in.
 priv fn Answers.around(mut a: Answers, f: SourceFile, e: u64) -> Vec<u64> {
     let _ = a.nesting_of(f)
@@ -1701,6 +1711,10 @@ pub fn Program.is_true(p: Program, a: Atom, f: SourceFile, m: Vec<u64>, mut answ
 priv fn Program.is_true_of(p: Program, a: Atom, f: SourceFile, s: u64, o: u64, mut answers: Answers) -> bool {
     if s == NONE && o == NONE {
         p.file_holds(a, f, mut answers)
+    } else if s == NONE && a.verb == .FilePath {
+        f.entities[o].kind() == PACKAGE && fits_folders(f.path, f.entities[o].name)
+    } else if s == NONE && a.verb == .Uses && f.entities[o].kind() == IMPORT {
+        answers.uses_import(f, o)
     } else if s == NONE && a.verb == .Uses {
         !f.entities[o].name.is_empty() && f.uses(0, f.entities.len(), o)
     } else if s == NONE {

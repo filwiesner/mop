@@ -74,11 +74,12 @@ test "Kotlin declarations become entities" {
         """, false)
     assert f.package == "app.ui"
     assert f.imports.len() == 2 && f.imports[1].name == "Q"
-    assert f.names_in(2, "receiver") == ["ColumnScope"]
+    assert f.names_in(4, "receiver") == ["ColumnScope"]
     assert rules_see(f).names("Composable", "androidx.compose.runtime.Composable")
     assert !rules_see(f).names("Q", "a.b.Q")
     assert passes(f, "Text") == ["modifier"]
     assert outline(f) == """
+        package app.ui
         import androidx.compose.runtime.*
         import x.y.Z
         function Foo: Unit @Composable internal top-level

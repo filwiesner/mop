@@ -61,13 +61,13 @@ pub struct VerbSpec {
 }
 
 /// What a variable can be. `type` is any of class, interface, object, enum, struct, protocol and actor.
-pub const KINDS: str = " function init deinit constructor parameter property accessor context class interface object enum enum-entry struct protocol actor extension type-declaration import comment call reference macro if guard when switch loop do defer try catch await return throw break continue assignment operation ternary branch condition subject body finally target value operand doc tag type type-argument type-parameter annotation supertype receiver input result argument lambda default "
+pub const KINDS: str = " function init deinit constructor parameter property accessor context class interface object enum enum-entry struct protocol actor extension type-declaration package import local-name comment call reference macro if guard when switch loop do defer try catch await return throw break continue assignment operation ternary branch condition subject body finally target value operand doc tag type type-argument type-parameter annotation supertype receiver input result argument lambda default "
 
 /// What `is` can ask about besides kinds. The languages' own modifiers are in quotes: `Fun is "suspend"`.
 pub const WORDS: str = " top-level local last nullable delegated safe-call callable repeated passed rethrows null string number boolean empty else alone leaving unused left right forced optional labelled function-type tuple "
 
 /// Modifiers that mop knows of. Others work too, so these are only for finding mistakes.
-pub const KOTLIN_MODIFIERS: str = " public private protected internal open final abstract sealed enum annotation data inner value companion fun override suspend inline noinline crossinline infix operator tailrec external const lateinit vararg reified expect actual val var in out // /* /** "
+pub const KOTLIN_MODIFIERS: str = " public private protected internal open final abstract sealed enum annotation data inner value companion fun override suspend inline noinline crossinline infix operator tailrec external const lateinit vararg reified expect actual val var in out as // /* /** "
 pub const SWIFT_MODIFIERS: str = " public private fileprivate internal package open final override let var static class lazy weak unowned mutating nonmutating nonisolated isolated convenience required optional dynamic indirect prefix postfix infix async throws rethrows some any inout borrowing consuming sending // /// /* /** "
 
 /// Why this quoted word can't be right, or nothing.
@@ -118,7 +118,7 @@ priv fn not_in(word: str, lang: Lang) -> str {
 }
 
 /// Kinds and words that mop only finds in one of the languages.
-const ONLY_KOTLIN: str = " context constructor interface object when finally delegated safe-call callable "
+const ONLY_KOTLIN: str = " package local-name context constructor interface object when finally delegated safe-call callable "
 const ONLY_SWIFT: str = " struct protocol actor extension deinit macro guard switch do defer await ternary passed tuple "
 
 /// The only language with this kind or word, if it isn't in both.
@@ -182,14 +182,14 @@ pub fn verbs() -> Vec<VerbSpec> {
         VerbSpec { word: "evaluates-to", verb: .EvaluatesTo, operand: .Variable, help: "all of its value is this call or operation: Right evaluates-to Call" }
         VerbSpec { word: "inferred", verb: .Inferred, operand: .Pattern, help: "its type isn't written, but the rest of the file makes it clear: State inferred \"MutableStateFlow\" finds `val state = MutableStateFlow(0)`. Types without a name are function-type and tuple: State inferred function-type. `typed` and `returns` include all this" }
         VerbSpec { word: "modifies", verb: .Modifies, operand: .Variable, help: "a call chained onto this one: in `Text(a).padding()`, padding modifies Text (Swift)" }
-        VerbSpec { word: "uses", verb: .Uses, operand: .VariableOrPattern, help: "some code in it uses this parameter, variable, \"name\" or /regex/: Fun uses Param" }
+        VerbSpec { word: "uses", verb: .Uses, operand: .VariableOrPattern, help: "some code in it uses this parameter, variable, \"name\" or /regex/: Fun uses Param. `file uses Ref` also knows Kotlin imports" }
         VerbSpec { word: "before", verb: .Before, operand: .Variable, help: "comes earlier in the same declaration" }
         VerbSpec { word: "runs-before", verb: .RunsBefore, operand: .Variable, help: "comes earlier, and both can run" }
         VerbSpec { word: "instead-of", verb: .InsteadOf, operand: .Variable, help: "comes earlier, but only one of them runs: they're in different branches" }
         VerbSpec { word: "lines", verb: .Lines, operand: .Amount, help: "how many lines it's on, from its name or first word to its end: Block lines 1, Fun lines at-least 60 or Block lines at-most 3" }
         VerbSpec { word: "line-length", verb: .LineLength, operand: .Amount, help: "how many characters are on the line where it starts, without the spaces in front: Block line-length at-least 90" }
         VerbSpec { word: "imports", verb: .FileImports, operand: .Name, help: "file only: imports this package or something in it" }
-        VerbSpec { word: "path", verb: .FilePath, operand: .Pattern, help: "file only: its path matches" }
+        VerbSpec { word: "path", verb: .FilePath, operand: .Pattern, help: "file only: its path matches, or its folders fit the Kotlin package: file path Home" }
     ]
 }
 
@@ -942,7 +942,7 @@ priv fn Parser.one_condition(mut p: Parser, mut d: Definition) -> Condition fail
             }
         }
         .Pattern => {
-            if a.verb is .Named | .Written && p.kind() == .Word && !p.at_text_name() {
+            if a.verb is .Named | .Written | .FilePath && p.kind() == .Word && !p.at_text_name() {
                 a.object = p.variable(mut d)?
             } else if a.verb == .Calls && p.kind() == .Word && text_hole(d, p.tokens[p.at].text) == NONE {
                 if std.text.is_ascii_upper(p.tokens[p.at].text.byte(0)) {
@@ -990,7 +990,7 @@ priv fn Parser.one_condition(mut p: Parser, mut d: Definition) -> Condition fail
             a.object = p.variable(mut d)?
         }
     }
-    let is_part_of_path = a.verb == .FilePath && a.hole == NONE && !a.is_regex && !a.text.ends_with(".kt") && !a.text.ends_with(".kts") && !a.text.ends_with(".swift")
+    let is_part_of_path = a.verb == .FilePath && a.object == NONE && a.hole == NONE && !a.is_regex && !a.text.ends_with(".kt") && !a.text.ends_with(".kts") && !a.text.ends_with(".swift")
     if is_part_of_path {
         fail Problem { line, why: "a path in quotes is the whole path of one file; for a part of it, use a regex: `file path /${a.text.replace("/", "\\/")}/`" }
     }
@@ -1000,7 +1000,9 @@ priv fn Parser.one_condition(mut p: Parser, mut d: Definition) -> Condition fail
 /// Why this kind doesn't go with `has` or `encloses`, or nothing when it does. What's directly in some code
 /// can change when mop learns to see more of it, so `has` is only for parts and members.
 pub fn wrong_relation(a: Atom) -> str {
-    if a.verb == .Encloses && is_part(a.text) {
+    if a.text == "package" {
+        "a `package` isn't in anything: `Home is package` finds the one of the file"
+    } else if a.verb == .Encloses && is_part(a.text) {
         "`${a.text}` is a part of something, so use `has`"
     } else if a.verb == .Has && a.text is "comment" | "call" | "reference" | "macro" | "defer" | "try" | "import" | "if" | "guard" | "when" | "switch" | "loop" | "do" | "await" | "return" | "throw" | "break" | "continue" | "assignment" | "operation" | "ternary" {
         "`${a.text}` is code inside something, so use `contains`, or `encloses` for the closest one around it"

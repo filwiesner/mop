@@ -175,6 +175,16 @@ public class Facts {
   static void visit(PsiElement e, String parent) {
     if (e instanceof KtImportDirective i && i.getImportedFqName() != null) {
       line(at(i.getImportedReference().getTextRange().getStartOffset()), "import", i.getImportedFqName().asString() + (i.isAllUnder() ? ".*" : ""));
+      if (i.isAllUnder()) return;
+      var from = at(i.getImportedReference().getTextRange().getStartOffset());
+      var alias = i.getAlias() == null ? null : i.getAlias().getNameIdentifier();
+      var last = i.getImportedReference() instanceof KtDotQualifiedExpression q ? q.getSelectorExpression() : i.getImportedReference();
+      line(at((alias == null ? last : alias).getTextRange().getStartOffset()), "local-name", i.getImportedName().asString(),
+          detail("in", "import " + i.getImportedFqName().asString() + "@" + from), alias == null ? null : detail("modifiers", "as"));
+      return;
+    }
+    if (e instanceof KtPackageDirective d && d.getPackageNameExpression() != null) {
+      line(at(d.getPackageNameExpression().getTextRange().getStartOffset()), "package", d.getFqName().asString());
       return;
     }
     if (e instanceof KtAnnotationEntry || e instanceof KtTypeReference || e instanceof KtPackageDirective

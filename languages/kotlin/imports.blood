@@ -1,0 +1,148 @@
+namespace mop
+
+// Which imports a Kotlin file uses. This goes by every name in the code, because rules don't see all of it, such as what's
+// given to an annotation. It's better to miss an unused import than to report one that's used.
+
+/// The names that a file mentions after its imports, in code or in KDoc.
+pub struct Mentions {
+    names: Set<str> = Set.new()
+    /// A bracket or text is never closed, so some names could be missing.
+    is_unsure: bool = false
+}
+
+/// Names that Kotlin calls without them being in the code, for operators, `by`, `for` and `val (a, b)`.
+const IMPLICIT_NAMES: str = " getValue setValue provideDelegate iterator hasNext next invoke get set contains rangeTo rangeUntil compareTo equals not unaryPlus unaryMinus inc dec plus minus times div rem mod plusAssign minusAssign timesAssign divAssign remAssign modAssign "
+
+priv fn is_implicit(name: str) -> bool {
+    if name.starts_with("component") && name.len() > 9 {
+        for i in 9..name.len() {
+            if !std.text.is_ascii_digit(name.byte(i)) {
+                return false
+            }
+        }
+        return true
+    }
+    IMPLICIT_NAMES.contains(" $name ")
+}
+
+/// Whether the file uses what import `e` is for, as far as mop can tell. What it can't tell counts as used.
+pub fn Mentions.has_import(m: Mentions, f: SourceFile, e: u64) -> bool {
+    if f.lang != .Kotlin || m.is_unsure {
+        return true
+    }
+    for i in e + 1..f.entities[e].next() {
+        if f.entities[i].kind() == LOCAL_NAME {
+            return m.names.contains(f.entities[i].name) || is_implicit(f.entities[i].name)
+        }
+    }
+    // `import a.*`
+    true
+}
+
+/// Every name that the file mentions, other than in its package and imports.
+pub fn SourceFile.mentioned(f: SourceFile) -> Mentions {
+    let m = Mentions {}
+    if f.lang != .Kotlin {
+        return m
+    }
+    let t = kotlin_tokens(f.src)
+    m.is_unsure = t.broken_at is .Some(_)
+    let header = [(e.at(), e.end.to_u64()) for e in f.entities if e.kind() == PACKAGE || e.kind() == IMPORT]
+    let h: u64 = 0
+    for i in 0..t.all.len() {
+        let one = t.all[i]
+        while h < header.len() && header[h].1 <= one.start {
+            h += 1
+        }
+        let is_header = h < header.len() && one.start >= header[h].0
+        if one.kind != .Name || is_header || is_new_name(t.all, i) {
+            continue
+        }
+        let _ = m.names.insert(without_backticks(f.src[one.start..one.end].clone()))
+    }
+    for (from, to) in t.comments {
+        if f.src[from..to].starts_with("/**") {
+            m.add_kdoc(f.src[from..to])
+        }
+    }
+    m
+}
+
+/// A name without the backticks around it.
+priv fn without_backticks(name: str) -> str {
+    if name.len() > 2 && name.starts_with("`") && name.ends_with("`") { name[1..name.len() - 1].clone() } else { name.clone() }
+}
+
+/// Whether token `i` names something here instead of using it: a declaration, a parameter or the label of an argument.
+priv fn is_new_name(t: Vec<KotlinToken>, i: u64) -> bool {
+    if i == 0 {
+        return false
+    }
+    // The last token is always the end of the file.
+    let after = t[i + 1].kind
+    match t[i - 1].kind {
+        .OpenParen => after is .Assign | .Colon
+        .Comma => after is .Assign | .Colon
+        // In `fun Shape.draw()`, `Shape` is used. `<` can come after either.
+        .Fun => !(after is .Dot | .SafeDot | .Question | .Less)
+        .Val => !(after is .Dot | .SafeDot | .Question | .Less)
+        .Var => !(after is .Dot | .SafeDot | .Question | .Less)
+        // Not in `Shape::class to Circle`.
+        .Class => i < 2 || t[i - 2].kind != .ColonColon
+        .Interface => true
+        .Object => true
+        .TypeAlias => true
+        _ => false
+    }
+}
+
+/// Adds what KDoc links to, as in `[Shape.draw]` or `@see Shape`.
+priv fn Mentions.add_kdoc(mut m: Mentions, code: str) {
+    let end = comment_end(code)
+    let at: u64 = 0
+    while at < end {
+        let line = next_comment_line(code[..end], mut at)
+        let words = std.text.split_whitespace(line)
+        if words.len() > 1 && words[0] is "@see" | "@throws" | "@exception" | "@sample" {
+            m.add_path(words[1])
+        }
+        let from: u64 = 0
+        loop {
+            let open = line.find_from("[", from) ?? break
+            let close = line.find_from("]", open) ?? break
+            m.add_path(line[open + 1..close])
+            // `[[Shape]]`
+            from = open + 1
+        }
+    }
+}
+
+priv fn Mentions.add_path(mut m: Mentions, path: str) {
+    for name in std.text.split(path, ".") {
+        let _ = m.names.insert(without_backticks(name.trim()))
+    }
+}
+
+/// Whether a file is in the folders of its package. Kotlin's conventions allow leaving out the first folders, which the
+/// whole project shares, but that can only be seen below a source folder such as `src/main/kotlin`.
+pub fn fits_folders(path: str, package: str) -> bool {
+    let folders = std.text.split(path, "/")
+    folders.truncate(folders.len() - 1)
+    let from = NONE
+    for i in 2..folders.len() {
+        if from == NONE && folders[i - 2] == "src" && folders[i] is "kotlin" | "java" {
+            from = i + 1
+        }
+    }
+    let wanted = [without_backticks(n) for n in std.text.split(package, ".")]
+    let given = if from == NONE { wanted.len() } else { folders.len() - from }
+    if given > wanted.len() || given > folders.len() {
+        return false
+    }
+    for i in 0..given {
+        if folders[folders.len() - 1 - i] != wanted[wanted.len() - 1 - i] {
+            return false
+        }
+    }
+    true
+}
