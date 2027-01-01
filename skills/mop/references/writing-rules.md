@@ -244,11 +244,15 @@ not {
 `val state = Foo()`. `val names = repository.load()` has none, and `not Names typed "List"` is true for it. So say which
 types are wrong, not which are right. `mop facts FILE | grep inferred` shows what it worked out.
 
+**Only types that aren't written.** Use `Prop typed "Flow"` with `not Prop has type Type`, or `Fun returns "Flow"` with
+`not Fun has result Result`. A function without `=` always has a `result`, also an unwritten `"Unit"` or `"Void"`. Up to 0.2.3
+there was `inferred` for this.
+
 **`has` or `contains`.** Parts and members use `has`. Code inside a body uses `contains`.
 
 **`named` or `written`.** `scope.launch { }` is `named "launch"`. It's `written "scope.launch"`.
 
-**What's written or what it means.** After 0.2.3, `typed`, `returns`, `inferred` and `resolves-to` follow type aliases, also
+**What's written or what it means.** After 0.2.3, `typed`, `returns` and `resolves-to` follow type aliases, also
 from other files. `is`, `has`, `named`, `written`, `extends` and `returns-value` only look at the code. With
 `typealias Saved = String?`:
 

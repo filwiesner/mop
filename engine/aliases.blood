@@ -5,13 +5,13 @@ namespace mop
 priv const TYPE_FORMS: Marks = marks(" type type-argument result input receiver supertype ")
 
 priv const CODE_WITH_RECEIVER: Marks = marks(" call reference ")
-/// What `returns` can be about, apart from types themselves: functions, and what can have a `type`.
-priv const RETURNING: Marks = marks(" function property parameter context catch operation type-parameter ")
+/// What can have a `type`. `typed` is about these, and `returns` also about functions and types themselves.
+priv const TYPED: Marks = marks(" property parameter context catch operation type-parameter ")
 
 /// Whether a condition compares a type with a name or a word such as `nullable`, and follows aliases for that. Conditions
 /// with `is` are only about the code as it's written.
 pub fn Atom.compares_type(a: Atom) -> bool {
-    a.verb is .Inferred | .ResolvesTo | .Returns
+    a.verb is .Typed | .ResolvesTo | .Returns
 }
 
 pub fn Definition.compares_types(d: Definition) -> bool {
@@ -374,27 +374,27 @@ priv fn Program.fits(p: Program, a: Atom, types: Types, move first: Type, wants_
     }
 }
 
-/// Whether a comparison is true of `s`. `resolves-to` is about a type that's written and `inferred` about one that isn't.
-/// `returns` is about what a function or a function type gives, and about that of whatever has such a type.
+/// Whether a comparison is true of `s`. `resolves-to` is about a type that's written, and `typed` about what has one or a
+/// property whose type is clear from the file. `returns` is about what a function or a function type gives, and about that
+/// of whatever has such a type.
 pub fn Program.matches_type(p: Program, a: Atom, f: SourceFile, s: u64, mut answers: Answers) -> bool {
     if f.is_type_form(s) {
-        return a.verb != .Inferred && p.type_fits(a, f, Inferred { name: f.entities[s].name.clone(), origin: s }, a.verb == .Returns, mut answers)
+        return a.verb != .Typed && p.type_fits(a, f, Inferred { name: f.entities[s].name.clone(), origin: s }, a.verb == .Returns, mut answers)
     }
     let kind = f.entities[s].kind()
+    if a.verb == .ResolvesTo || !(TYPED.has(kind) || (a.verb == .Returns && kind == FUNCTION)) {
+        return false
+    }
     // A function's own result is the one that's meant, and not what calling that would give.
     let wants_result = a.verb == .Returns && kind != FUNCTION
-    if a.verb == .Returns && RETURNING.has(kind) {
-        let written = f.parts_in(s, if kind == FUNCTION { RESULT } else { TYPE })
-        for t in written {
-            if p.type_fits(a, f, Inferred { name: f.entities[t].name.clone(), origin: t }, wants_result, mut answers) {
-                return true
-            }
-        }
-        if !written.is_empty() {
-            return false
+    // A type parameter can have several, and any of them can be it.
+    let written = f.parts_in(s, if kind == FUNCTION { RESULT } else { TYPE })
+    for t in written {
+        if p.type_fits(a, f, Inferred { name: f.entities[t].name.clone(), origin: t }, wants_result, mut answers) {
+            return true
         }
     }
-    if a.verb == .ResolvesTo || (kind != PROPERTY && kind != FUNCTION) {
+    if !written.is_empty() || (kind != PROPERTY && kind != FUNCTION) {
         return false
     }
     let found = answers.inferred_at(f, s)

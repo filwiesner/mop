@@ -84,15 +84,22 @@ priv fn same_either_way(files: Vec<(str, str)>, conditions: Vec<str>) -> Vec<str
     out
 }
 
-/// Every way to compare the type of a property or function with each of these and with `nullable`, and the opposite.
+/// How many conditions `comparisons` gives for each operand.
+const WAYS: u64 = 10
+
+/// Every way to compare the type of a property or function with `nullable` and then with each of these, and the opposite. The
+/// last two are only about types that aren't written.
 priv fn comparisons(operands: Vec<str>) -> Vec<str> {
     let out: Vec<str> = []
     let all: Vec<str> = ["nullable"]
     all.append_move(operands.clone())
     for o in all {
-        for (kind, verb) in [("property", "typed"), ("property", "returns"), ("property", "inferred"), ("function", "returns")] {
-            out.push("Found is $kind\nFound $verb $o")
-            out.push("Found is $kind\nnot Found $verb $o")
+        for (kind, verb, unless) in [
+            ("property", "typed", ""), ("property", "returns", ""), ("function", "returns", "")
+            ("property", "typed", "\nnot Found has type Type"), ("function", "returns", "\nnot Found has result Result")
+        ] {
+            out.push("Found is $kind\nFound $verb $o$unless")
+            out.push("Found is $kind\nnot Found $verb $o$unless")
         }
     }
     out
@@ -125,7 +132,7 @@ test "a safe cast and its copy are nullable even when the target isn't" {
             let found = same_either_way(files, [
                 "Found is property\nFound typed nullable", "Found is property\nFound typed \"String\""
                 "Found is type\nFound is nullable", "Found is property\nFound is nullable"
-                "Found is property\nFound inferred nullable", "Found is property\nnot Found typed nullable"
+                "Found is property\nFound typed nullable\nnot Found has type Type", "Found is property\nnot Found typed nullable"
             ])?
             assert found == ["$path:2 $path:3", "$path:2 $path:3 $path:4", "", "", "$path:2 $path:3", "$path:1 $path:4"]
         }
@@ -159,9 +166,9 @@ test "the first look never leaves out what the whole project says" {
         let found = same_either_way(files, comparisons(operands))?
         assert found[0] == "use5.kt:3"
         // `Int`, through an alias that only its package has.
-        assert found[16] == "use0.kt:3 use2.kt:3"
+        assert found[2 * WAYS] == "use0.kt:3 use2.kt:3"
         files.push(("hides.kt", "package api\nclass Pair<A, B>\n"))
-        assert same_either_way(files, comparisons(operands))?[16] == "use0.kt:3"
+        assert same_either_way(files, comparisons(operands))?[2 * WAYS] == "use0.kt:3"
     }
 }
 
@@ -228,7 +235,7 @@ test "a scan finds what full resolution does in Kotlin" {
             "val a: Login", "val a: api.User", "val a: Secret", "val a: Both", "val a: Plain", "val a: Loop"
             "val a: Maker<User>", "val a: Same<User>", "val a: Same<Same<Text>>", "val a: Make", "val a: Deep"
             "val a = Login()\nval b = a", "fun a(): User = x\nfun b() = a()", "fun a(): Make = x"
-            "class C<User> { val a: User }", "class C { typealias User = Int\nval a: User }", "private typealias Text = Int\nval a: Text"
+            "class C<User> { val a: User }", "class C { typealias User = Int\nval a: User }", "private typealias Text = Int\nval a: Text", "fun a(): Make = x\nfun b() = a()"
         ])
         files.push(("api.kt", "package api\nimport data.Saved as Kept\ntypealias User = Kept\nprivate typealias Secret = String\ntypealias Both = String\ntypealias Loop = Back\ntypealias Back = Loop\ntypealias Text = String\ntypealias Same<T> = T\ntypealias Maker<T> = (Int) -> T\ntypealias Make = Maker<User>\ntypealias Deep = () -> Make\n"))
         files.push(("data.kt", "package data\ntypealias Saved = String?\n"))
@@ -236,8 +243,12 @@ test "a scan finds what full resolution does in Kotlin" {
         let found = same_either_way(files, comparisons(["\"String\"", "\"User\"", "\"data.Saved\"", "\"Int\"", "/^(Str|Back)/", "function-type"]))?
         // Both could be wrong in the same way, so some of it is written out.
         assert found[0] == "use0.kt:4 use1.kt:4 use11.kt:4 use11.kt:5 use7.kt:4"
-        assert found[8] == "use0.kt:4 use1.kt:4 use11.kt:4 use11.kt:5 use7.kt:4 use8.kt:4"
-        assert found[10] == "use6.kt:4 use9.kt:4"
+        assert found[WAYS] == "use0.kt:4 use1.kt:4 use11.kt:4 use11.kt:5 use7.kt:4 use8.kt:4"
+        assert found[WAYS + 2] == "use6.kt:4 use9.kt:4"
+        // Types that aren't written: `String` and `nullable` for a property and a function, and a function type.
+        assert found[6] == "use11.kt:4 use11.kt:5" && found[8] == "use12.kt:5"
+        assert found[WAYS + 6] == found[6] && found[WAYS + 8] == found[8]
+        assert found[6 * WAYS + 8] == "use17.kt:5"
     }
 }
 
@@ -254,10 +265,10 @@ test "a scan of some files finds what full resolution does for names in backtick
             ("val a: Name = x", "typealias Name = `My Type`\ntypealias `My Type` = String", "package api\nclass `My Type`")
         ] {
             let files: Vec<(str, str)> = [("app/Use.kt", "package client\nimport api.*\n$use\n"), ("lib/Api.kt", "package api\n$aliases\n")]
-            // The ninth condition is that a property is typed `String`.
-            assert same_either_way(files, conditions)?[8] == "app/Use.kt:3"
+            // The first condition after those with `nullable` is that a property is typed `String`.
+            assert same_either_way(files, conditions)?[WAYS] == "app/Use.kt:3"
             files.push(("more/Hides.kt", "$hides\n"))
-            assert same_either_way(files, conditions)?[8] == ""
+            assert same_either_way(files, conditions)?[WAYS] == ""
         }
     }
 }
@@ -275,8 +286,13 @@ test "a scan finds what full resolution does in Swift" {
         files.push(("b.swift", "typealias Both = Int\ntypealias Same<T> = T\ntypealias Maker<T> = (Int) -> T\ntypealias Make = Maker<Pair>\ntypealias Deep = () -> Make\n"))
         let found = same_either_way(files, comparisons(["tuple", "function-type", "\"View\"", "\"Pair\"", "\"Int\"", "/^(Vi|Back)/"]))?
         assert found[0] == "use0.swift:1 use15.swift:2 use16.swift:3 use3.swift:1 use7.swift:1"
-        assert found[8] == found[0]
-        assert found[10] == "use6.swift:1 use8.swift:1"
+        assert found[WAYS] == found[0]
+        assert found[WAYS + 2] == "use6.swift:1 use8.swift:1"
+        // `View` isn't written. A function in Swift always has a result.
+        assert found[3 * WAYS + 6] == "use10.swift:1 use10.swift:2"
+        for i in 0..found.len() {
+            assert i % WAYS < 8 || found[i].is_empty()
+        }
     }
 }
 

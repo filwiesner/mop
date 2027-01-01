@@ -148,7 +148,7 @@ priv fn sides(a: Atom) -> (Marks, Marks) {
         .Lines => (all.without(kinds(" annotation ")), all)
         .LineLength => (all.without(kinds(" annotation ")), all)
         .Calls => (kinds(" call "), all)
-        .Inferred => (kinds(" function property "), all)
+        .Typed => (holders("type"), all)
         .ResolvesTo => (kinds(FORMS), all)
         .Returns => (holders("type").either(kinds(" function$FORMS")), all)
         .CallsMatching => (kinds(" call "), all)

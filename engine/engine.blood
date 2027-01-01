@@ -2199,7 +2199,7 @@ priv fn Program.holds(p: Program, a: Atom, f: SourceFile, s: u64, mut answers: A
     let e = f.entities[s]
     match a.verb {
         .Is => if a.term == PASSED { p.is_passed(f, s) } else { is_a(f, s, a.term) }
-        .Inferred | .ResolvesTo | .Returns => p.matches_type(a, f, s, mut answers)
+        .Typed | .ResolvesTo | .Returns => p.matches_type(a, f, s, mut answers)
         .HasModifier => f.has_modifier(s, a.text)
         // Names of types are looked up through the imports.
         .Named => if TYPE_NAME_MARKS.has(e.kind()) { p.is_named(a, f, e.name, mut answers) } else { p.text_matches(a, f.short_name(s), mut answers) }

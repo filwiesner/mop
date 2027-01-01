@@ -19,22 +19,6 @@ const WORDS_TEXT: str = """
       }
     }
 
-    matcher typed(Thing, name) {
-      reason "Has this type: it says so, or it's clear from the rest of the file, as in `val state = Foo()`. Follows type aliases. Also takes the words `function-type`, `tuple` and `nullable`."
-      when {
-        any {
-          all {
-            Thing has type Type
-            Type resolves-to name
-          }
-          all {
-            Thing is property
-            Thing inferred name
-          }
-        }
-      }
-    }
-
     matcher mentions(Call, Thing) {
       reason "Passes this, or something made from it, to the call. What's in lambdas doesn't count."
       when {
