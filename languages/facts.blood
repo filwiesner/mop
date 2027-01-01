@@ -260,8 +260,8 @@ pub struct HiddenName {
 }
 
 /// Only these entities and what's said before them, for looking at types. They're in order, and what's around one is there
-/// too.
-pub fn SourceFile.only(f: SourceFile, numbers: Vec<u64>) -> SourceFile {
+/// too. `scopes` are those of `f`.
+pub fn SourceFile.only(f: SourceFile, numbers: Vec<u64>, scopes: TypeScopes) -> SourceFile {
     let places: Map<u64, u32> = Map.new()
     for i in 0..numbers.len() {
         places.insert(numbers[i], i.to_u32())
@@ -284,7 +284,7 @@ pub fn SourceFile.only(f: SourceFile, numbers: Vec<u64>) -> SourceFile {
     }
     // What an extension or a type gets from a protocol can't be told from these entities alone.
     let hidden_names: Vec<HiddenName> = []
-    for one in f.all_hidden_names(numbers) {
+    for one in f.all_hidden_names(numbers, scopes) {
         if places.lookup(one.around) is .Some(around) {
             hidden_names.push(HiddenName { around: around.to_u64(), name: one.name.clone() })
         }

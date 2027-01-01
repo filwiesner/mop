@@ -5,6 +5,7 @@ priv fn hidden(lang: Lang, code: str) -> str {
     let read = read_code(lang, "a", code.clone(), false)
     let f: view SourceFile = read.with_aliases()
     assert f.error_at is .None
+    let scopes = TypeScopes.of(f)
     let out: Vec<str> = []
     for i in 0..f.entities.len() {
         if f.entities[i].kind() != PROPERTY {
@@ -13,7 +14,7 @@ priv fn hidden(lang: Lang, code: str) -> str {
         let t = f.part_of(i, TYPE)
         let name = f.entities[t].name
         let head = name[..name.find(".") ?? name.len()].clone()
-        let is_hidden = f.shadows_alias(t, head)
+        let is_hidden = f.shadows_alias(t, head, scopes)
         // What's around it is all that's left of the other types.
         let kept = [e for e in 0..f.entities.len() if e <= t && t < f.entities[e].next()]
         for around in kept.clone() {
@@ -24,8 +25,8 @@ priv fn hidden(lang: Lang, code: str) -> str {
             }
         }
         kept.sort()
-        let part = f.only(kept)
-        assert part.shadows_alias(kept.binary_search(t) ?? NONE, head) == is_hidden
+        let part = f.only(kept, scopes)
+        assert part.shadows_alias(kept.binary_search(t) ?? NONE, head, TypeScopes.of(part)) == is_hidden
         if is_hidden {
             out.push(f.entities[i].name.clone())
         }
@@ -38,16 +39,17 @@ priv fn parameters(code: str, count: u64) -> str {
     let read = read_code(.Swift, "a.swift", code.clone(), false)
     let f: view SourceFile = read.with_aliases()
     assert f.error_at is .None
+    let scopes = TypeScopes.of(f)
     let (from, to) = f.places(TYPE_ALIAS)
     for place in from..to {
         let i = f.at_place(place)
         if f.entities[i].name == "Value" {
-            let found = std.text.join([f.entities[p].name.clone() for p in f.alias_parameters(i, count)], " ")
+            let found = std.text.join([f.entities[p].name.clone() for p in f.alias_parameters(i, count, scopes)], " ")
             // The same from the file's aliases and what they extend.
-            let extended = f.extended_by_aliases()
+            let extended = f.extended_by_aliases(scopes)
             let kept = [e for e in 0..f.entities.len() if e <= i && i < f.entities[e].next() || extended.contains(e) || f.entities[e].kind() == TYPE_PARAMETER]
-            let part = f.only(kept)
-            assert std.text.join([part.entities[p].name.clone() for p in part.alias_parameters(kept.binary_search(i) ?? NONE, count)], " ") == found
+            let part = f.only(kept, scopes)
+            assert std.text.join([part.entities[p].name.clone() for p in part.alias_parameters(kept.binary_search(i) ?? NONE, count, TypeScopes.of(part))], " ") == found
             return found
         }
     }
@@ -95,6 +97,10 @@ test "an alias in an extension has the type's parameters" {
     assert parameters("extension Box { typealias Value = T }\nstruct Box<T> { }", 1) == "T"
     assert parameters("struct Outer<A> { struct Inner<B> { } }\nextension Outer.Inner { typealias Value<C> = A }", 3) == "A B C"
     assert parameters("extension Box { typealias Value = T }", 1) == ""
+    // Every extension of a type is about the same declaration, wherever it is.
+    let twice = "extension Box { typealias Value<U> = T }\nextension Box { typealias Other = T }\nstruct Box<T> { }\nenum Outer { struct Box<A, B> { } }"
+    assert parameters(twice, 2) == "T U" && parameters(twice, 3) == "U"
+    assert parameters("$twice\nextension Outer.Box { }", NONE) == "T U"
 }
 
 /// The properties of the first file that fit, when every file is read once and only looked at again if an alias asks for it.
@@ -154,7 +160,8 @@ test "a long or circular line of protocols is followed to its end" {
     code.push("struct Last: P1499 { let a: Item }\nprotocol A: B { }\nprotocol B: A { }\nstruct C: A { let b: Item }")
     let f = read_code(.Swift, "a.swift", move code, false)
     let (from, to) = f.places(PROPERTY)
-    assert [f.shadows_alias(f.part_of(f.at_place(place), TYPE), "Item") for place in from..to] == [true, false]
+    let scopes = TypeScopes.of(f)
+    assert [f.shadows_alias(f.part_of(f.at_place(place), TYPE), "Item", scopes) for place in from..to] == [true, false]
 }
 
 /// What `all_hidden_names` says for a whole file, as each type's path and the names, in order.
@@ -162,7 +169,7 @@ priv fn names_by_type(code: str) -> str {
     let read = read_code(.Swift, "a.swift", code.clone(), false)
     let f: view SourceFile = read.with_aliases()
     assert f.error_at is .None
-    let out = ["${f.type_path(one.around)}:${one.name}" for one in f.all_hidden_names([e for e in 0..f.entities.len()])]
+    let out = ["${f.type_path(one.around)}:${one.name}" for one in f.all_hidden_names([e for e in 0..f.entities.len()], TypeScopes.of(f))]
     out.sort()
     std.text.join(out, " ")
 }
@@ -190,9 +197,10 @@ test "a type parameter somewhere else doesn't change what a type gets" {
     let code = "class Box<T> { }\nextension Box { var a: T { b } }\nclass Part: Box<Int> { let c: T }"
     assert names_by_type(code) == "Box:T" && hidden(.Swift, code) == "a"
     let f = read_code(.Swift, "a.swift", move code, false)
-    let part = f.only([e for e in 0..f.entities.len()])
+    let part = f.only([e for e in 0..f.entities.len()], TypeScopes.of(f))
+    let scopes = TypeScopes.of(part)
     let (from, to) = part.places(PROPERTY)
-    assert [part.shadows_alias(part.part_of(part.at_place(place), TYPE), "T") for place in from..to] == [true, false]
+    assert [part.shadows_alias(part.part_of(part.at_place(place), TYPE), "T", scopes) for place in from..to] == [true, false]
 }
 
 test "many types with their own names don't take long" {
@@ -202,7 +210,7 @@ test "many types with their own names don't take long" {
     }
     let read = read_code(.Swift, "a.swift", move code, false)
     let f: view SourceFile = read.with_aliases()
-    let found = f.all_hidden_names([e for e in 0..f.entities.len()])
+    let found = f.all_hidden_names([e for e in 0..f.entities.len()], TypeScopes.of(f))
     // One for each extension, protocol and type that follows it.
     assert found.len() == 9000
     for one in found {
@@ -210,4 +218,30 @@ test "many types with their own names don't take long" {
         let number = path[(if path.starts_with("Box") { 3 } else { 1 })..].clone()
         assert one.name == (if path.starts_with("Box") { "T$number" } else { "Item$number" })
     }
+}
+
+test "extensions of types with the same name keep their own parameters" {
+    let types = "struct Left { struct Box<A> { } }\nstruct Right { struct Box<A, B> { } }\nextension Left.Box { typealias Value = A }\nextension Right.Box { typealias Value = B }"
+    let uses = "let a: Left.Box<Int>.Value\nlet b: Right.Box<String, Int>.Value\nlet c: Right.Box<Int, String>.Value\nlet d: Left.Box<String, Int>.Value"
+    assert swift_fits("typed \"Int\"", [uses.clone(), types.clone()])? == "a b"
+    assert swift_fits("typed \"Int\"", ["$uses\n$types"])? == "a b"
+    // The type parameter of an extension hides an alias, and not the one with its name in another type.
+    let hiding = "typealias T = Int\nstruct Box<T> { }\nstruct Other<U> { }\nextension Box { typealias Value = T }\nextension Other { typealias Value = T }"
+    let both = "let a: Box<String>.Value\nlet b: Other<String>.Value"
+    let separate: Vec<Vec<str>> = [[both.clone(), hiding.clone()], ["$both\n$hiding"]]
+    for codes in separate {
+        assert swift_fits("typed \"Int\"", codes)? == "b" && swift_fits("typed \"String\"", codes)? == "a"
+    }
+}
+
+test "many aliases in extensions of generic types don't take long" {
+    let types = ""
+    let uses = ""
+    for i in 0..3000 {
+        types.push("struct Box$i<T> { }\nextension Box$i { typealias Value$i = T }\n")
+        uses.push("let a$i: Box$i<${if i % 2 == 0 { "Int" } else { "String" }}>.Value$i\n")
+    }
+    let even = std.text.join(["a${i * 2}" for i in 0..1500], " ")
+    assert swift_fits("typed \"Int\"", ["$uses$types"])? == even
+    assert swift_fits("typed \"Int\"", [uses, types])? == even
 }

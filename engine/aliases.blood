@@ -25,6 +25,7 @@ pub struct AliasSource {
     file: SourceFile
     /// The numbers that its entities have in the whole file, in order.
     numbers: Vec<u64>
+    scopes: TypeScopes
 }
 
 /// Nothing when the file has no aliases.
@@ -36,7 +37,8 @@ pub fn alias_source(seen: SourceFile) -> Option<AliasSource> {
     }
     let numbers: Vec<u64> = []
     // An alias in an extension also takes arguments for the type it's on.
-    let extended = f.extended_by_aliases()
+    let all = TypeScopes.of(f)
+    let extended = f.extended_by_aliases(all)
     let place = from
     // One past the last alias so far.
     let end: u64 = 0
@@ -55,7 +57,9 @@ pub fn alias_source(seen: SourceFile) -> Option<AliasSource> {
             numbers.push(i)
         }
     }
-    .Some(AliasSource { file: f.only(numbers), numbers })
+    let file = f.only(numbers, all)
+    let scopes = TypeScopes.of(file)
+    .Some(AliasSource { file, numbers, scopes })
 }
 
 pub struct AliasIndex {
@@ -271,7 +275,7 @@ priv fn Program.could_stand_for(p: Program, a: Atom, i: u64, wants_result: bool,
     if (!is_result && a.term == NONE && p.is_named(a, home, t.name, mut answers)) || answers.gave_up {
         return true
     }
-    if home.alias_parameters(entity, NONE).any({ k => home.entities[k].name == t.name }) {
+    if home.alias_parameters(entity, NONE, source.scopes).any({ k => home.entities[k].name == t.name }) {
         return true
     }
     let last = last_segment(t.name)
@@ -331,13 +335,14 @@ pub fn AliasIndex.add(mut index: AliasIndex, file: u64, package: str, move names
     index.names.add(file, package, names)
 }
 
+/// Whether some alias has this name. Nearly no name is an alias's, so this is asked before looking one up.
+priv fn AliasIndex.could_be(index: AliasIndex, f: SourceFile, written: str) -> bool {
+    index.aliases.contains(last_segment(written)) || index.aliases.contains(f.declared_name(written))
+}
+
 /// The alias that `written` is to, or `NONE`. See `TypeIndex.lookup`.
-priv fn AliasIndex.resolve(index: AliasIndex, f: SourceFile, me: u64, at: u64, number: u64, written: str) -> u64 {
-    // Nearly no name is an alias's, so this is asked first.
-    if !index.aliases.contains(last_segment(written)) && !index.aliases.contains(f.declared_name(written)) {
-        return NONE
-    }
-    let found = index.names.lookup(f, me, at, number, written)
+priv fn AliasIndex.resolve(index: AliasIndex, f: SourceFile, me: u64, at: u64, number: u64, written: str, scopes: TypeScopes) -> u64 {
+    let found = index.names.lookup(f, me, at, number, written, scopes)
     if found != NONE && index.names.at(found).alias { found } else { NONE }
 }
 
@@ -364,8 +369,8 @@ priv struct Expansion {
 
 /// Adds what the types around alias `entity` already stand for where it's used. In `struct Box<T>`, an alias can name another
 /// one without repeating `T`. `outer` has what's known there, and is about the same file.
-priv fn Expansion.inherit(mut frame: Expansion, home: SourceFile, entity: u64, outer: Vec<Binding>) {
-    let all = home.alias_parameters(entity, NONE)
+priv fn Expansion.inherit(mut frame: Expansion, home: SourceFile, entity: u64, outer: Vec<Binding>, scopes: TypeScopes) {
+    let all = home.alias_parameters(entity, NONE, scopes)
     let names: Set<str> = Set.new()
     for b in frame.bindings {
         let _ = names.insert(b.name.clone())
@@ -393,6 +398,14 @@ priv fn AliasIndex.file_at(index: AliasIndex, file: u64, me: u64, f: SourceFile)
     f
 }
 
+/// The scopes of what `file_at` gives. Those of the file being checked are in `answers`, once it has looked up an alias.
+priv fn AliasIndex.scopes_at(index: AliasIndex, file: u64, me: u64, answers: Answers) -> view TypeScopes {
+    if file != me && index.sources.get_view(file) is .Some(source) {
+        return source.scopes
+    }
+    answers.type_scopes[0]
+}
+
 priv fn AliasIndex.number_at(index: AliasIndex, file: u64, at: u64) -> u64 {
     if index.sources.get_view(file) is .Some(source) { source.numbers[at] } else { NONE }
 }
@@ -404,18 +417,6 @@ priv fn AliasIndex.entity_in(index: AliasIndex, n: TypeName, me: u64) -> u64 {
     }
     let .Some(source) = index.sources.get_view(n.file) else { return NONE }
     source.numbers.binary_search(n.entity) ?? NONE
-}
-
-priv fn direct_parts(f: SourceFile, at: u64, kind: u64) -> Vec<u64> {
-    let out: Vec<u64> = []
-    let i = at + 1
-    while i < f.entities[at].next() {
-        if f.entities[i].kind() == kind && f.entities[i].inside() == at {
-            out.push(i)
-        }
-        i = f.entities[i].next()
-    }
-    out
 }
 
 priv fn Answers.inferred_at(mut answers: Answers, f: SourceFile, s: u64) -> (str, u64) {
@@ -444,7 +445,7 @@ pub fn Program.matches_type(p: Program, a: Atom, f: SourceFile, s: u64, mut answ
     // A function's own result is the one that's meant, and not what calling that would give.
     let wants_result = a.verb == .Returns && kind != FUNCTION
     if a.verb == .Returns && RETURNING.has(kind) {
-        let written = direct_parts(f, s, if kind == FUNCTION { RESULT } else { TYPE })
+        let written = f.parts_in(s, if kind == FUNCTION { RESULT } else { TYPE })
         for t in written {
             if p.type_fits(a, f, t, f.entities[t].name, wants_result, mut answers) {
                 return true
@@ -509,7 +510,7 @@ priv fn Program.type_fits(p: Program, a: Atom, f: SourceFile, start: u64, writte
         if site.env != NONE {
             let bound = for b in stack[site.env].bindings {
                 // An alias that's closer than the type parameter hides it.
-                if b.name == name && here.shadows_alias(site.at, name) {
+                if b.name == name && here.shadows_alias(site.at, name, p.aliases.scopes_at(site.file, me, answers)) {
                     if b.site.at == NONE {
                         return false
                     }
@@ -541,9 +542,15 @@ priv fn Program.type_fits(p: Program, a: Atom, f: SourceFile, start: u64, writte
             local.add(NONE, f.package, type_names(f))
             answers.local_types.push(local)
         }
+        if !(if me == NONE { answers.local_types[0].could_be(here, name) } else { p.aliases.could_be(here, name) }) {
+            return false
+        }
+        if answers.type_scopes.is_empty() {
+            answers.type_scopes.push(TypeScopes.of(whole))
+        }
         let index: view AliasIndex = if me == NONE { answers.local_types[0] } else { p.aliases }
         let number = if site.file == me { site.at } else { index.number_at(site.file, site.at) }
-        let id = index.resolve(here, site.file, site.at, number, name)
+        let id = index.resolve(here, site.file, site.at, number, name, index.scopes_at(site.file, me, answers))
         if id == NONE || stack.len() >= MAX_EXPANSIONS {
             return false
         }
@@ -559,8 +566,9 @@ priv fn Program.type_fits(p: Program, a: Atom, f: SourceFile, start: u64, writte
         }
         let frame = Expansion { alias: id, parent: site.env }
         let declared = home.entities[entity].name.clone()
-        let args = direct_parts(here, site.at, TYPE_ARGUMENT)
-        let params = home.alias_parameters(entity, args.len())
+        let args = here.parts_in(site.at, TYPE_ARGUMENT)
+        let scopes: view TypeScopes = index.scopes_at(n.file, me, answers)
+        let params = home.alias_parameters(entity, args.len(), scopes)
         if params.len() != args.len() && !(t.kind() == CALL && args.is_empty()) {
             return false
         }
@@ -572,7 +580,7 @@ priv fn Program.type_fits(p: Program, a: Atom, f: SourceFile, start: u64, writte
             })
         }
         if site.env != NONE && site.file == n.file {
-            frame.inherit(home, entity, stack[site.env].bindings)
+            frame.inherit(home, entity, stack[site.env].bindings, scopes)
         }
         let env = site.env
         while env != NONE {

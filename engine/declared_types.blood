@@ -139,8 +139,8 @@ priv fn TypeName.rank(n: TypeName, f: SourceFile, me: u64, at: u64, scope: str, 
 /// declarations that are equally close or nothing in the index.
 ///
 /// `at` is where it's written in `f`, and `number` is what that is in the whole file, if `f` is only a part of it. `me` is
-/// the number of that file.
-pub fn TypeIndex.lookup(index: TypeIndex, f: SourceFile, me: u64, at: u64, number: u64, written: str) -> u64 {
+/// the number of that file, and `scopes` are those of `f`.
+pub fn TypeIndex.lookup(index: TypeIndex, f: SourceFile, me: u64, at: u64, number: u64, written: str, scopes: TypeScopes) -> u64 {
     let head: view str = written[..written.find(".") ?? written.len()]
     let imported = ""
     for i in f.imports {
@@ -163,7 +163,7 @@ pub fn TypeIndex.lookup(index: TypeIndex, f: SourceFile, me: u64, at: u64, numbe
         }
         paths
     } else if last == other { [last] } else { [last, other] }
-    if !keys.any({ k => index.by_name.contains(k) }) || f.shadows_alias(at, head) {
+    if !keys.any({ k => index.by_name.contains(k) }) || f.shadows_alias(at, head, scopes) {
         return NONE
     }
     let best: u64 = 0

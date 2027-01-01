@@ -1579,6 +1579,8 @@ pub struct Answers {
     asked: Map<u64, u64> = Map.new()
     /// Single-file checks without a project build this once, on the first alias lookup.
     local_types: Vec<AliasIndex> = []
+    /// The file's own scopes, from the first time that one of its names could be an alias.
+    type_scopes: Vec<TypeScopes> = []
     /// Name and source of an inferred type, shared by every type comparison in the file.
     inferred: Map<u64, (str, u64)> = Map.new()
     known: Map<(u64, u64, u64), Vec<Vec<u64>>> = Map.new()

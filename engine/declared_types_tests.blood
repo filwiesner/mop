@@ -8,12 +8,13 @@ priv fn declarations(files: Vec<SourceFile>) -> str {
         index.add(i, files[i].package, type_names(files[i]))
     }
     let f: view SourceFile = files[0].with_aliases()
+    let scopes = TypeScopes.of(f)
     let out: Vec<str> = []
     let (from, to) = f.places(PROPERTY)
     for place in from..to {
         let i = f.at_place(place)
         let t = f.part_of(i, TYPE)
-        let found = index.lookup(f, 0, t, t, f.entities[t].name)
+        let found = index.lookup(f, 0, t, t, f.entities[t].name, scopes)
         if found != NONE {
             let n = index.at(found)
             let home = if n.package.is_empty() { "" } else { "${n.package}." }
