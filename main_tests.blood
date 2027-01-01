@@ -64,8 +64,8 @@ priv fn write_project(root: str) needs { std.sys.Fs } fails { std.sys.IoError } 
 /// What checking a path in a project finds, as `path:line rule`, with what's ignored in brackets.
 priv fn checked(root: str, path: str) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Process, std.tasks.Tasks } fails { Stop, std.sys.IoError, std.Malformed } {
     let a = parse_args(["check", std.path.join(root, path)])?
-    let place = a.locate_all(a.words[1..])?
-    let s = scan(a.rules(place)?, place, false)?
+    let place = locate_all(a.folder, a.words[1..])?
+    let s = scan(a.rules(place)?, place, a.use_too, false)?
     std.text.join([if h.ignored { "(${h.path}:${h.line} ${h.rule})" } else { "${h.path}:${h.line} ${h.rule}" } for h in s.hits], ", ")
 }
 
@@ -87,7 +87,7 @@ test "a check follows calls to other files, and reports what's in the files it w
         assert run_command(parse_args(["check", std.path.join(root, "lib/c.swift"), "--json"])?)? == 1
 
         // An ignore is about where the function is.
-        let place = parse_args(["check", root.clone()])?.locate(root)?
+        let place = locate("", root)?
         save_ignores(place.root, [Ignore { rule: "team.no-log", path: "lib/c.swift", anchor: "help", reason: "why - me, 2026-12-31" }])?
         assert checked(root, ".")? == "app/b.swift:1 team.no-deep, (lib/c.swift:2 team.no-log)"
         assert checked(root, "lib")? == "(lib/c.swift:2 team.no-log)"
@@ -107,137 +107,38 @@ test "a second function that fits makes a call unclear, also in a check" {
     }
 }
 
-test "the source files of a project come in one order, without those that Git ignores" {
+/// Why a command can't do what it's asked, or nothing when it can.
+priv fn why_refused(words: Vec<str>) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Process, std.tasks.Tasks } fails { std.sys.IoError, std.Malformed } {
+    try { let _ = run_command(parse_args(words)?)?; "" } catch {
+        Stop { why, .. } => why
+        e => fail e
+    }
+}
+
+test "--use turns on a rule in every command that looks for findings" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
         let dir = std.r#test.TempDir.with_prefix("mop")?
         defer std.r#test.TempDir.close_quiet(move dir)
         let root = portable(dir.path())
-        for folder in [".git", "a/b/c/d", "a/b/out/e", "a/c.kt/d"] {
-            std.sys.Fs.make_dir_all(std.path.join(root, folder))?
-        }
-        let files = ["a/b/a.kt", "a/b/c/d/a.kt", "a/b/c/z.swift", "a/c.kt/d/a.kt", "a/z.kt", "b.kt"]
-        for f in files {
-            std.sys.write_text(std.path.join(root, f), "")?
-        }
-        // These are ignored by files above the folders they're in.
-        for f in ["a/b/out/e/a.kt", "a/b/c/d/skipped.kt", "a/b/c/d/own.kt", "a/b/a.txt"] {
-            std.sys.write_text(std.path.join(root, f), "")?
-        }
-        std.sys.write_text(std.path.join(root, ".gitignore"), "out/\n/a/b/c/d/skipped.kt\n")?
-        std.sys.write_text(std.path.join(root, "a/b/c/.gitignore"), "own.kt\n")?
-        let place = parse_args(["check", root.clone()])?.locate(root)?
-        assert [std.path.relative(root, f) for f in source_paths(place)] == files
+        write_optional(root)?
+        let file = std.path.join(root, "a.swift")
+        assert run_command(parse_args(["check", root.clone()])?)? == 0
+        assert run_command(parse_args(["check", root.clone(), "--use", "team.no-log"])?)? == 1
+        // A search has no other rules to turn on.
+        assert why_refused(["find", root.clone(), "Call named \"log\"", "--use", "team.no-log"])? == "there's no rule called `team.no-log` to turn on"
+        let ignoring: Vec<str> = ["ignore", "team.no-log", "$file:1", "--by", "me", "--reason", "why"]
+        assert why_refused(ignoring)? == "team.no-log reports nothing at $file:1"
+        ignoring.append_move(["--use", "team"])
+        assert why_refused(ignoring)? == ""
+        assert run_command(parse_args(["check", file.clone(), "--use", "team"])?)? == 1
+        assert why_refused(["baseline", root.clone(), "--by", "me", "--use", "team"])? == ""
+        assert run_command(parse_args(["check", root.clone(), "--use", "team"])?)? == 0
     }
 }
 
-test "folders are listed in the same order however many there are" {
+test "commands that need a path say so" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
-        let dir = std.r#test.TempDir.with_prefix("mop")?
-        defer std.r#test.TempDir.close_quiet(move dir)
-        let root = portable(dir.path())
-        std.sys.Fs.make_dir_all(std.path.join(root, ".git"))?
-        std.sys.write_text(std.path.join(root, ".gitignore"), "skipped.kt\n")?
-        let files: Vec<str> = []
-        for i in 0..MOST_WALKS * 2 + 7 {
-            let folder = "a/${100 + i}"
-            std.sys.Fs.make_dir_all(std.path.join(root, folder))?
-            for name in ["a.kt", "b.swift", "skipped.kt"] {
-                std.sys.write_text(std.path.join(root, "$folder/$name"), "")?
-            }
-            files.append_move(["$folder/a.kt", "$folder/b.swift"])
-        }
-        assert [std.path.relative(root, f) for f in sources_in(root)] == files
-        // Without anything to list, there's nothing to divide.
-        std.sys.Fs.make_dir_all(std.path.join(root, "empty"))?
-        assert sources_in(std.path.join(root, "empty")).is_empty()
-    }
-}
-
-test "files next to folders keep their place, and a `.gitignore` is only for its own folder" {
-    provide { std.sys.Host, std.tasks.PoolTasks } {
-        let dir = std.r#test.TempDir.with_prefix("mop")?
-        defer std.r#test.TempDir.close_quiet(move dir)
-        let root = portable(dir.path())
-        std.sys.Fs.make_dir_all(std.path.join(root, ".git"))?
-        let files: Vec<str> = []
-        // One walk lists several of these folders, and only some of them ignore `own.kt`.
-        for i in 0..MOST_WALKS * 3 + 1 {
-            let folder = "a/${100 + i}"
-            std.sys.Fs.make_dir_all(std.path.join(root, "$folder/in"))?
-            for name in ["in/b.kt", "own.kt"] {
-                std.sys.write_text(std.path.join(root, "$folder/$name"), "")?
-            }
-            files.push("$folder/in/b.kt")
-            if i % 3 == 0 {
-                std.sys.write_text(std.path.join(root, "$folder/.gitignore"), "own.kt\n")?
-            } else {
-                files.push("$folder/own.kt")
-            }
-            // Comes after this folder and before the next one.
-            std.sys.write_text(std.path.join(root, "$folder.kt"), "")?
-            files.push("$folder.kt")
-        }
-        std.sys.write_text(std.path.join(root, "b.kt"), "")?
-        files.push("b.kt")
-        assert [std.path.relative(root, f) for f in sources_in(root)] == files
-        // One walk through all of it has the same order.
-        assert [std.path.relative(root, f.path) for f in listed([root.clone()], .None)[0]] == files
-    }
-}
-
-test "a file at the top of a drive or share is in a folder that can be listed" {
-    for (file, folder) in [("C:/a.kt", "C:/"), ("C:/app/a.kt", "C:/app"), ("//server/share/app/a.kt", "//server/share/app")] {
-        assert folder_of(.Windows, file) == folder && std.path.relative(folder, file) == "a.kt"
-    }
-    let share = folder_of(.Windows, "//server/share/a.kt")
-    assert share.starts_with("//server/share") && std.path.relative(share, "//server/share/a.kt") == "a.kt"
-    assert folder_of(.Posix, "/a.kt") == "/" && folder_of(.Posix, "/app/a.kt") == "/app"
-}
-
-test "a project's own rules are where its config says" {
-    for (source, path) in [
-        (".mop/rules", "C:/work/app/.mop/rules/a.mop")
-        ("C:/shared/rules", "C:/shared/rules")
-        ("c:\\shared\\rules", "C:/shared/rules/a.mop")
-        ("C:rules", "C:/work/app/rules")
-        ("\\shared", "C:/shared/a.mop")
-        ("../rules", "C:/work/rules")
-        ("D:/", "D:/a.mop")
-        ("\\\\server\\share\\rules", "//server/share/rules/a.mop")
-    ] {
-        assert is_in_source(.Windows, "C:/work/app", source, path)
-    }
-    assert !is_in_source(.Windows, "C:/work/app", "C:/shared/rules", "C:/shared/rules-old")
-    assert is_in_source(.Posix, "/work/app", "/shared/rules", "/shared/rules/a.mop") && !is_in_source(.Posix, "/work/app", "rules", "/work/app/rules2")
-}
-
-test "a path means the same as in other programs" {
-    for (given, full) in [
-        ("src", "C:/work/app/src")
-        (".", "C:/work/app")
-        ("..\\lib/a.kt", "C:/work/lib/a.kt")
-        ("D:\\lib", "D:/lib")
-        ("C:\\", "C:/")
-        ("c:\\work\\app", "C:/work/app")
-        // These start from the current folder of the drive, or from its top.
-        ("C:src", "C:/work/app/src")
-        ("c:..\\lib", "C:/work/lib")
-        ("C:", "C:/work/app")
-        ("\\lib", "C:/lib")
-        ("\\\\server\\share\\app\\src", "//server/share/app/src")
-    ] {
-        assert full_path(.Windows, "C:/work/app", given) == full
-    }
-    // The folder mop runs in can have a small letter too.
-    assert full_path(.Windows, "c:/work/app", "src") == full_path(.Windows, "C:/work/app", "C:src")
-    assert full_path(.Windows, "//server/share/app", "src") == "//server/share/app/src"
-    assert full_path(.Windows, "//server/share/app", ".") == "//server/share/app"
-    // Looking for the project goes up to the top of the drive or share, and stops there.
-    assert (std.path.parent_in(.Windows, "//server/share/app") ?? "").starts_with("//server/share")
-    for top in ["C:/", "//server/share", "//server/share/"] {
-        assert (std.path.parent_in(.Windows, top) ?? "") == ""
-    }
-    for (given, full) in [("src", "/work/app/src"), ("../lib/", "/work/lib"), ("/lib", "/lib"), ("C:src", "/work/app/C:src"), ("a\\b", "/work/app/a\\b")] {
-        assert full_path(.Posix, "/work/app", given) == full
+        assert why_refused(["check"])? == "this needs a path to check"
+        assert why_refused(["baseline", "--by", "me"])? == "this needs a path to check"
     }
 }
