@@ -714,7 +714,9 @@ pub fn SourceFile.names(f: SourceFile, written: str, wanted: str) -> bool {
         return true
     }
     let is_last = wanted.len() > written.len() && wanted.ends_with(written) && wanted.byte(wanted.len() - written.len() - 1) == '.'
-    if f.lang == .Kotlin && is_last && IMPLICIT_IMPORTS.contains(" ${wanted[..std.text.rfind(wanted, ".") ?? 0]} ") {
+    // `Thread.sleep` can be in `java.lang`, but `text.trim` is on a value and not in the package `kotlin.text`.
+    let is_from_type = dot == written.len() || starts_large(head)
+    if f.lang == .Kotlin && is_last && is_from_type && IMPLICIT_IMPORTS.contains(" ${wanted[..wanted.len() - written.len() - 1]} ") {
         return true
     }
     f.snippet && wanted.ends_with(".$written")
