@@ -129,7 +129,7 @@ test "the source files of a project come in one order, without those that Git ig
         assert [std.path.relative(root, f) for f in source_paths(place)] == files
         // Only folders are walked again. They can have names like source files.
         let first = listed(root, .Some(LEVELS_FIRST))
-        assert [std.path.relative(root, f.path) for f in first if f.is_folder] == ["a/b", "a/c.kt", "a/e.swift"]
-        assert [std.path.relative(root, f.path) for f in first if !f.is_folder] == ["a/bb.kt", "a/z.kt", "b.kt"]
+        assert [std.path.relative(root, f) for f in first.paths] == ["a/b", "a/bb.kt", "a/c.kt", "a/e.swift", "a/z.kt", "b.kt"]
+        assert first.folders == [0, 2, 3]
     }
 }
