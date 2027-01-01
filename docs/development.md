@@ -25,15 +25,15 @@ difference between the two:
 
 After changing how `Call calls Helper` finds a function, compare that with the compilers too:
 
-- `languages/kotlin/compare/calls.sh` and `languages/swift/compare/calls.sh` need the same as the scripts above. They compile
-  the small projects in `calls/` next to them, and look at every call. They fail when `mop` says that a call is to another
-  function than the compiler does. Leaving a call unresolved is fine. `calls/unresolved.txt` lists those, and the scripts show
-  what changed since. When that's fine too, copy the new list over it and commit it, so that a review shows the difference.
-- To add a case, change one of those folders or add another one. Each is compiled on its own, so it has to compile.
-- `mop facts PATH --calls` prints which function each call is to, for a closer look.
+- `languages/kotlin/compare/calls.sh` and `languages/swift/compare/calls.sh` need the same as the scripts above. They
+  compile the small projects in `calls/` next to them, and fail when `mop` picks another function than the compiler.
+- Leaving a call unresolved is fine. `calls/unresolved.txt` lists those, and the scripts show what changed since. When
+  that's fine too, commit the new list.
+- To add a case, change one of those folders or add another one. Each has to compile on its own.
+- `mop facts PATH --calls` prints which function each call is to.
 
-Some differences between the parsers are fine, because the compilers' side also has to choose what to call things. When mop's
-reading is the right one, fix the script.
+Some differences between the parsers are fine, because the compilers' side also has to choose what to call things. When
+mop's reading is the right one, fix the script.
 
 ## Building
 

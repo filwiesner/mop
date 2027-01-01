@@ -10,7 +10,8 @@ const USAGE: str = """
                                       report findings; exits 1 on errors (--strict: and warnings),
                                       or when the project's own .mop files can't be used
                                       --changed: only in code with uncommitted changes
-                                      --since main: only in code changed since leaving main
+                                      --since main: only in code changed since leaving main.
+                                      Both leave out what a change breaks in other code
       mop find PATH [CONDITION ...] [--show NAME] [--json] [--changed] [--since VERSION]
                                       find code that fits some conditions, without writing a rule.
                                       Reads them from standard input when there are none here
@@ -20,7 +21,7 @@ const USAGE: str = """
                                       accept what a rule reports on that line. FILE alone
                                       covers the file, and --project the whole project
       mop baseline PATH --by WHO      accept everything that is reported now
-      mop update                      get the newest rules now, instead of within a day
+      mop update                      get the newest rules now
       mop install-hook                check changed code before each commit, in every worktree
 
     For writing rules:
@@ -47,7 +48,7 @@ const USAGE: str = """
 
     A repository shares what's in its `mop-rules` folder.
     New rules in a repository arrive within a day, or as often as a line such as `update-hours 6` says.
-    With `update-hours 0`, they only arrive with `mop update`.
+    With `update-hours 0`, only `mop update` looks for them. Projects on one computer share what was fetched.
     `rules ADDRESS at COMMIT` stays at one commit instead, and `mop update` says when there are newer ones.
 
     It can say which versions the project uses, for rules that need them: `kotlin 2.3`, `ios 16`, `swift 6`.

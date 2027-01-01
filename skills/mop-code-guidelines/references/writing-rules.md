@@ -60,11 +60,11 @@ rule shop.no-run-blocking {
   guidance, and `author "NAME"` can say who to ask. Some teams require that.
 - **`Fun`** and **`Blocking`** are names you pick, with a capital letter and more than one letter. The same name is the
   same piece of code on every line. Names from the code itself go in quotes or a `/regex/`.
-- **The message** goes to whoever wrote the code. Say what to do. `{Fun}` puts in the name.
+- **The message** goes to whoever wrote the code. Say what to do. `{Fun}` puts in the name, or the code of what has none,
+  and `{Fun written}` always the code. Never show what could be a password or a key.
 - **How serious:** `error` fails every check, `warning` stops commits, `info` stops nothing.
 - **Examples** show the idea and nothing else, because agents copy them. Add another `good` one for code that's allowed on
-  purpose. All `bad` ones come before the `good` ones. If
-  the code doesn't show why it's good, say so in a comment in it.
+  purpose. All `bad` ones come first. If the code doesn't show why it's good, say so in a comment in it.
 - `when swift { }` is for Swift, and `when { }` for both. A rule can have one block for each language.
 - `#` starts a comment.
 - `optional`, on a line of its own, keeps a rule off until a project has a `use` line for it.
@@ -83,7 +83,7 @@ rule shop.no-run-blocking {
 | a part of it | `Fun has parameter Param`, `Call has argument Arg`, `Arg has lambda Block` |
 | that a function has code, unlike an `abstract` one | `Fun has body Body` |
 | that a property is computed, or what it does when it changes | `Prop has accessor Getter`, `Getter named "get"`. In Kotlin also `not Getter uses "field"`, because with that it stores a value |
-| its type | `Param typed "Modifier"`, `Fun returns "Flow"` |
+| its type | `Param typed "Modifier"`, `Fun returns "Flow"`. Without quotes for types that have no name: `Param typed function-type`, `Fun returns tuple` |
 | a supertype, as written on the class itself | `Type extends "ViewModel"` |
 | an annotation | `Fun annotated "Composable"` |
 | anywhere inside it | `Fun contains call Inner` |
@@ -122,13 +122,12 @@ types are wrong, not which are right. `mop facts FILE | grep inferred` shows wha
 
 **`named` or `written`.** `scope.launch { }` is `named "launch"`. It's `written "scope.launch"`.
 
-**`calls` or `named`.** `Call calls Helper` finds the function that's really called, by its type, arguments and imports.
-`Call named Helper` only compares names, so `model.edit()` fits every `edit()`. Use that for overloads and other questions
-about names.
+**`calls` or `named`.** `Call calls Helper` finds the function that's really called, in any file. `Call named Helper` only
+compares names in one file, so `model.edit()` fits every `edit()`.
 
 **`not` with calls that aren't clear.** When more than one function fits, or the type before the dot isn't known,
-`Call calls Helper` is true for none. So `not { Call calls Helper … }` is true then. To report what a function doesn't do, put
-`Call calls Helper` outside of the `not`.
+`Call calls Helper` is true for none, and `not { Call calls Helper … }` is true. To report what a function doesn't do,
+put `Call calls Helper` outside of the `not`.
 
 **Only `call`s are calls.** A name without `()` is a `reference`.
 
@@ -158,9 +157,9 @@ matcher shop.view-model(Type) {
 
 - Use it in a rule as `shop.view-model(Model)`. A matcher can also take more than one name.
 - A `private` one has no dot and only works in its file. Others work in every file, without importing them.
-- `Call calls shop.some-matcher` is true when it calls something in the project that the matcher finds, in any file. It
-  goes by name and imports, and follows calls however many functions down. `Call calls Helper` is exact, and goes one down. With
-  `shop.some-matcher(Helper)` after it, it asks the same exactly.
+- `Call calls shop.some-matcher` is true when it calls something that the matcher finds, in any file. It goes by name and
+  imports, so it can be wrong about `value.edit()`. `Call calls Helper` and then `shop.some-matcher(Helper)` is exact.
+- A matcher can use itself after `calls`, to follow calls however many functions down.
 
 ## Not a rule
 
