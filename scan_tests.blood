@@ -170,6 +170,7 @@ test "a check of one file finds the same as one of the project, and so do a sear
             ("class Item : Base() { val item = me() }", "open class Base { fun me(): Int = 1 }", ""), ("class Item : Base() { val item = me() }", "open class Base { fun currentUser(): Int = 1 }", "item"),
             ("class Item : Base() { val item = me() }", "open class Base { fun /* = */ me(): Int = 1 }", ""), ("class Item { val item = me() }", "fun Item.me(): Int = 1", "item"), ("class Item { val item = me() }", "fun me(): Int = 1", "item"),
             ("fun Base.a() { val item = me() }", "class Base { fun me(): Int = 1 }", ""), ("fun a() { with(Base()) { val item = me() } }", "class Base { fun me(): Int = 1 }", ""), ("fun a() { b { val item = me() } }", "fun Base.me(): Int = 1", ""), ("fun a() { b { val item = me() } }", "val me = 1", "item"),
+            ("class Item { val item = me(); companion object { fun me() = 1 } }", "", ""), ("class Item { val item = me(); companion object : Base() }", "open class Base { fun me() = 1 }", ""), ("class Item { val item = me(); object Other { fun me() = 1 } }", "", "item"),
         ] {
             assert users_in(root, api, [("a.kt", "package app\nimport api.currentUser as me\n$around"), ("more/b.kt", "package app\n$other")])? == expected
         }

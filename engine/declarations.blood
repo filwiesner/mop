@@ -752,14 +752,18 @@ priv fn SourceFile.any_rival(f: SourceFile, name: str, path: str, c: u64, is_it:
             break
         }
     }
-    // Code can use a member by its name alone, also an object or variable that it calls something on. What a type extends can have any, and so can what an extension or a lambda in
-    // Kotlin is on.
+    // Code can use a member by its name alone, also an object or variable that it calls something on. What a type extends
+    // can have any, and so can what an extension or a lambda in Kotlin is on.
     for o in f.owners(c) {
         let one = f.entities[o]
         if (one.kind() == FUNCTION && f.has_part(o, RECEIVER)) || one.kind() == EXTENSION || (HOME_MARKS.has(one.kind()) && f.extends_something(o)) {
             return is_it("", ".$head")
         }
         if HOME_MARKS.has(one.kind()) && is_it(".${last_segment(one.name)}", head) {
+            return true
+        }
+        // What's in a companion is for its class too.
+        if f.companion_of(o) is .Some(companion) && (is_it(joined(f.package, f.type_path(companion)), head) || (f.extends_something(companion) && is_it("", ".$head"))) {
             return true
         }
     }
@@ -773,6 +777,17 @@ priv fn SourceFile.any_rival(f: SourceFile, name: str, path: str, c: u64, is_it:
         }
     }
     false
+}
+
+priv fn SourceFile.companion_of(f: SourceFile, type: u64) -> Option<u64> {
+    let (from, to) = f.places(OBJECT)
+    for place in from..to {
+        let e = f.at_place(place)
+        if f.home_of(e) == type && f.has_modifier(e, "companion") {
+            return .Some(e)
+        }
+    }
+    .None
 }
 
 /// Whether a type has a supertype. Going through everything in it takes long when there's a call on each line.
