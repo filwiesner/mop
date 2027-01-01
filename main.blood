@@ -317,10 +317,7 @@ priv fn test_rules(a: Args) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio
     let place = a.locate(path)?
     if std.sys.Fs.exists(std.path.join(place.root, CONFIG_FILE))? {
         let config = configuration(place.root)?
-        let is_own = a.words.len() == 1 || config.sources.any({ s =>
-            let folder = std.path.normalize(std.path.join(place.root, s))
-            place.path == folder || place.path.starts_with("$folder/")
-        })
+        let is_own = a.words.len() == 1 || config.sources.any({ s => is_in_source(std.path.host_flavor(), place.root, s, place.path) })
         if is_own {
             let p = a.rules(place)?
             config.check_authors(place.root, p.authored())?
@@ -469,9 +466,26 @@ priv struct Place {
     use_too: Vec<str> = []
 }
 
+/// Like `path_from`, without any `..` in it.
+priv fn full_path(system: std.path.PathFlavor, folder: str, given: str) -> str {
+    let full = std.path.normalize_in(system, path_from(system, folder, given))
+    if system is .Windows { full.replace("\\", "/") } else { full }
+}
+
+/// Whether a path is that of a folder with rules that the project in `root` names as `source`, or is in it.
+priv fn is_in_source(system: std.path.PathFlavor, root: str, source: str, path: str) -> bool {
+    let folder = full_path(system, root, source)
+    path == folder || std.path.is_under_in(system, path, folder)
+}
+
+/// The folder that a file is in.
+priv fn folder_of(system: std.path.PathFlavor, file: str) -> str {
+    std.path.parent_in(system, file) ?? "/"
+}
+
 fn Args.locate(a: Args, path: str) -> Place needs { std.sys.Fs } fails { Stop } {
-    let given = portable(path)
-    let full = std.path.normalize(if is_absolute(given) { given } else { std.path.join(a.folder, given) })
+    let system = std.path.host_flavor()
+    let full = full_path(system, a.folder, path)
     if !(std.sys.Fs.exists(full) ?? false) {
         fail Stop { why: "$path doesn't exist" }
     }
@@ -480,13 +494,13 @@ fn Args.locate(a: Args, path: str) -> Place needs { std.sys.Fs } fails { Stop } 
         if (std.sys.Fs.exists(std.path.join(root, ".mop")) ?? false) || (std.sys.Fs.exists(std.path.join(root, ".git")) ?? false) {
             return Place { root, path: full, use_too: a.use_too.clone() }
         }
-        let up = std.path.parent(root) ?? ""
+        let up = std.path.parent_in(system, root) ?? ""
         if up.is_empty() || up == root {
             break
         }
         root = up
     }
-    let folder = if Lang.from_path(full) is .Some(_) && !is_folder(full) { std.path.parent(full) ?? "/" } else { full.clone() }
+    let folder = if Lang.from_path(full) is .Some(_) && !is_folder(full) { folder_of(system, full) } else { full.clone() }
     Place { root: folder, path: full, use_too: a.use_too.clone() }
 }
 
@@ -568,27 +582,61 @@ priv fn source_paths(place: Place) -> Vec<str> needs { std.sys.Fs, std.tasks.Tas
 /// How many levels of folders are listed one after the other. What's below them is listed at the same time.
 const LEVELS_FIRST: u64 = 2
 
+/// How many walks list the folders below those. Each walk reads the `.gitignore` files above its folders once, so one for
+/// every folder is slow when there are many.
+const MOST_WALKS: u64 = 40
+
 /// The source files in a folder, apart from those that Git ignores, in the order that one walk through all of it has.
 priv fn sources_in(folder: str) -> Vec<str> needs { std.sys.Fs, std.tasks.Tasks } {
-    let first = listed(folder, .Some(LEVELS_FIRST))
+    let top = listed([folder.clone()], .Some(LEVELS_FIRST))
+    // Walks take turns in choosing a folder, because large ones are often next to each other. A walk that starts further
+    // down still follows the `.gitignore` files above it.
+    let turns: Vec<Vec<str>> = []
+    let count: u64 = 0
+    for f in top[0] {
+        if f.is_folder {
+            if count < MOST_WALKS {
+                turns.push([])
+            }
+            turns[count % MOST_WALKS].push(f.path.clone())
+            count += 1
+        }
+    }
+    let below = std.tasks.for_n_bounded(turns.len(), FILES_AT_ONCE, { w => listed(turns[w], .None) })
     let out: Vec<str> = []
-    // A walk that starts further down still follows the `.gitignore` files above it.
-    for files in move std.tasks.for_n_bounded(first.len(), FILES_AT_ONCE, { i => listed(first[i], .None) }) {
-        out.append_move(files)
+    let at: u64 = 0
+    // Paths are moved, because a large project has many.
+    for f in move std.mem.take(mut top[0]) {
+        if f.is_folder {
+            for inner in move std.mem.take(mut below[at % MOST_WALKS][at / MOST_WALKS]) {
+                out.push(inner.path)
+            }
+            at += 1
+        } else {
+            out.push(f.path)
+        }
     }
     out
 }
 
-/// The source files at `path`, and the folders that are `levels` down, which aren't gone into.
-priv fn listed(path: str, levels: Option<u64>) -> Vec<str> needs { std.sys.Fs } {
-    let out: Vec<str> = []
-    let options = walk.Options.new([std.path.OsPath.from_str(path)])
+/// A source file, or a folder that wasn't gone into.
+priv struct Listed {
+    path: str
+    is_folder: bool
+}
+
+/// For each of these folders, the source files in it and the folders that are `levels` down.
+priv fn listed(folders: Vec<str>, levels: Option<u64>) -> Vec<Vec<Listed>> needs { std.sys.Fs } {
+    let out: Vec<Vec<Listed>> = [[] for _ in folders]
+    let options = walk.Options.from_strs(folders)
     options.max_depth = levels
     let w = walk.Walk.new(options)
     while w.next() is .Some(e) {
-        let found = portable(e.path.to_str_lossy())
-        if (e.kind == .File && Lang.from_path(found) is .Some(_)) || (e.kind == .Dir && levels == .Some(e.depth)) {
-            out.push(found)
+        let path = portable(e.path.to_str_lossy())
+        let is_folder = e.kind == .Dir && levels == .Some(e.depth)
+        if is_folder || (e.kind == .File && Lang.from_path(path) is .Some(_)) {
+            // `root_at` is already at the next one.
+            out[w.root_at - 1].push(Listed { path, is_folder })
         }
     }
     out
