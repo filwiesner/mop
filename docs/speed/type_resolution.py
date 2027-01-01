@@ -1,4 +1,4 @@
-"""Time Swift generic alias lookups with one or more release binaries."""
+"""Time Swift alias lookups with one or more release binaries."""
 
 import argparse
 from pathlib import Path
@@ -8,7 +8,27 @@ from tempfile import TemporaryDirectory
 from time import perf_counter
 
 
-def fixture(count, extension, shared):
+# Each case with its numbers of types.
+CASES = {
+    "struct": [400, 800, 1600],
+    "extension": [400, 800, 1600],
+    "shared": [400, 800, 1600],
+    "unqualified-shared": [400, 800, 1600, 3200],
+    "unqualified-unique": [400, 800, 1600, 3200],
+}
+
+
+def unqualified_fixture(count, shared):
+    for i in range(count):
+        name = "Value" if shared else f"Value{i}"
+        yield f"struct Box{i} {{\n    typealias {name} = String\n    let x: {name}\n}}\n"
+
+
+def fixture(count, case):
+    if case.startswith("unqualified"):
+        yield from unqualified_fixture(count, case == "unqualified-shared")
+        return
+    extension, shared = case != "struct", case == "shared"
     for i in range(count):
         name = "Value" if shared else f"Value{i}"
         if extension:
@@ -34,9 +54,9 @@ def compare(folder, binaries, runs):
 }
 """)
     print("case,types," + ",".join(map(str, binaries)))
-    for case in ["struct", "extension", "shared"]:
-        for n in [400, 800, 1600]:
-            (folder / "Uses.swift").write_text("".join(fixture(n, case != "struct", case == "shared")))
+    for case, counts in CASES.items():
+        for n in counts:
+            (folder / "Uses.swift").write_text("".join(fixture(n, case)))
             samples = {b: [] for b in binaries}
             for i in range(runs + 1):
                 offset = i % len(binaries)
