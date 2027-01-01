@@ -1,0 +1,102 @@
+namespace mop
+
+/// How the code uses the first thing called `a`: `r` when something reads it, `w` when something writes it.
+priv fn access_in(lang: Lang, code: str) -> str {
+    let f = read_code(lang, if lang == .Kotlin { "a.kt" } else { "a.swift" }, code.clone(), false)
+    for d in 0..f.entities.len() {
+        if f.entities[d].name == "a" && (f.entities[d].is(PROPERTY) || f.entities[d].kind() == PARAMETER) {
+            let (end, changes) = (f.entities.len(), f.changes())
+            return "${if f.accesses(0, end, d, .Read, changes) { "r" } else { "" }}${if f.accesses(0, end, d, .Write, changes) { "w" } else { "" }}"
+        }
+    }
+    "nothing is called a"
+}
+
+/// Fails for the first code that uses `a` in another way, with that code. `around` has a `#` where it goes.
+priv fn expect_access(lang: Lang, around: str, cases: Vec<(str, str)>) {
+    let wrong: Vec<str> = []
+    for (code, expected) in cases {
+        let found = access_in(lang, around.replace("#", code))
+        if found != expected {
+            wrong.push("$code: $found instead of $expected")
+        }
+    }
+    assert wrong == []
+}
+
+test "assignments to a Kotlin variable write it, and what needs its value reads it" {
+    expect_access(.Kotlin, "fun f(b: B) { var a = c; # }", [
+        ("", ""), ("a = 1", "w"), ("(a) = 1", "w"), ("a /* += */ = /* a */ 1", "w"), ("a = a + 1", "rw"), ("a = b.a", "w"), ("b.a = 1", ""), ("b.c = a", "r"),
+        ("a += 1", "rw"), ("a -= b", "rw"), ("a++", "rw"), ("--a", "rw"), ("a!!++", "rw"), ("val d = a++", "rw"), ("b(a)", "r"), ("b(a = 1)", ""), ("\"$$a\"", "r"), ("a()", "r"), ("::a", "r"),
+        ("a.b = 1", "r"), ("a.b += 1", "r"), ("a!!.b = 1", "r"), ("a?.b = 1", "r"), ("(a).b = 1", "r"), ("a.b().c = 1", "r"), ("a[0] = 1", "r"), ("a[0]++", "r"), ("b[a] = 1", "r"), ("b[a++] = 1", "rw"), ("b[c, a] = 1", "r"), ("b(a, c).d = 1", "r"),
+        ("if (b) a = 1 else a = 2", "w"), ("b { a = 1 }", "w"), ("this.a = 1", "")
+    ])
+    // `+=` adds to what's in a `val`.
+    expect_access(.Kotlin, "fun f() { #; a += 1 }", [("val a = b()", "r"), ("var a = b()", "rw")])
+    expect_access(.Kotlin, "fun f(a: A) { # }", [("a += 1", "r"), ("a.b = 1", "r"), ("", "")])
+    expect_access(.Kotlin, "fun f() { val a: A; # }", [("a = 1", "w"), ("a = 1; b(a)", "rw")])
+}
+
+test "another Kotlin variable with the same name is left out" {
+    expect_access(.Kotlin, "fun f(a: A) { # }", [
+        ("var a = 1; a = 2; b(a)", ""), ("var a = a", "r"), ("if (b) { var a = 1; a = 2 }; c(a)", "r"), ("b { a -> c(a) }; a", "r"), ("b { a -> c(a) }", ""), ("b { (a, c), d -> c(a) }", ""),
+        ("fun g(a: A) { b(a) }", ""), ("for (a in b) c(a)", ""), ("for ((c, a) in b) { c(a) }", ""), ("for (c: C in a) { }", "r"), ("for (a in b) { }; c(a)", "r"), ("try { } catch (a: E) { b(a) }", ""), ("try { b(a) } catch (a: E) { }", "r"),
+        ("when (val a = b()) { 1 -> c(a) }", ""), ("val (b, a) = c; d(a)", ""), ("if (b) { val (a, d) = c }; d(a)", "r"), ("val (b, c) = a", "r")
+    ])
+    assert access_in(.Kotlin, "fun f() { var a = 1 }\nfun g(a: A) { b(a) }\nfun h() { a = 2 }") == ""
+}
+
+test "properties of a Kotlin class are read and written" {
+    expect_access(.Kotlin, "class A { var a = 1; fun f(b: A) { # } }", [
+        ("", ""), ("a = 1", "w"), ("this.a = 1", "w"), ("this@A.a = 1", "w"), ("this.a++", "rw"), ("b.a = 1", "w"), ("b.a += 1", "rw"), ("b?.a = 1", "w"), ("b.c().a = 1", "w"), ("c(b.a)", "r"), ("b.a.c = 1", "r"), ("b.c.a = 1", "w"),
+        ("val a = 2; this.a = a", "w"), ("var a = 2; a = this.a", "r"), ("c { a -> this.a = a }", "w")
+    ])
+    expect_access(.Kotlin, "class A(#) { init { a = b } }", [("var a: A", "w"), ("private var a: A", "w")])
+    assert access_in(.Kotlin, "class A { var a = 1 }\nclass B { var a = 1; fun f() { a = 2; this.a = 3; b(a) } }") == ""
+    assert access_in(.Kotlin, "var a = 1\nfun f() { a = 2 }\nclass B { var a = 1; fun f() { b(a) } }") == "w"
+}
+
+test "assignments to a Swift variable write it, and what needs its value reads it" {
+    expect_access(.Swift, "func f(b: B) { var a = c; # }", [
+        ("", ""), ("a = 1", "w"), ("(a) = 1", "w"), ("a = a + 1", "rw"), ("b.a = 1", ""), ("b.c = a", "r"), ("a += 1", "rw"), ("a &+= 1", "rw"), ("a <<= 1", "rw"), ("_ = a", "r"), ("try a = b()", "w"),
+        ("a! = 1", "rw"), ("a? = 1", "rw"), ("a!.b = 1", "r"), ("a?.b = 1", "r"), ("a.b = 1", "r"), ("a[0] = 1", "r"), ("a?[0] = 1", "r"), ("b[a] = 1", "r"), ("b[c, a] = 1", "r"),
+        ("(a, b) = c", "w"), ("(b, a) = (a, b)", "rw"), ("(b, (c, a)) = d", "w"), ("(b[a], c) = d", "r"), ("(b[\"]\"], a) = d", "w"), ("(a.b, c) = d", "r"), ("(b[c, a], d) = e", "r"),
+        ("b(&a)", "rw"), ("b(c: & a)", "rw"), ("b(&a.c)", "r"), ("b(&a[0])", "r"), ("b(&c[a])", "r"), ("b(a, &c)", "r"), ("b(&c).d = a", "r"), ("b(a: 1)", ""), ("a.append(1)", "r"), ("if b == a { }", "r")
+    ])
+    expect_access(.Swift, "func f(a: inout A) { # }", [("a = 1", "w"), ("a.b()", "r"), ("g(&a)", "rw")])
+}
+
+test "another Swift variable with the same name is left out" {
+    expect_access(.Swift, "func f(a: A) { # }", [
+        ("var a = 1; a = 2; b(a)", ""), ("if let a { b(a) }", "r"), ("if let a = b { c(a) }", ""), ("if let a = b { } else { c(a) }", "r"), ("b { a in c(a) }", ""), ("b { [weak self] (a: A, c) -> D in c(a) }", ""), ("b { @MainActor a, _ in c(a) }", ""), ("b { c in d(a) }", "r"), ("b { c(a); for a in d { } }", "r"),
+        ("for a in b { c(a) }", ""), ("for (c, a) in b where a { }", ""), ("for a in a { }", "r"), ("for case .b(let a) in c { d(a) }", ""), ("for case .b(a) in c { }; d(a)", "r"), ("do { } catch let a { b(a) }", ""),
+        ("switch b { case .c(let a): d(a) default: e }", ""), ("switch b { case let .c(a, d) where a > d: e(a) default: e }", ""), ("switch b { case .c(let a): d; case .e: f(a) }", "r"), ("switch b { case a: c }", "r"),
+        ("if case .b(let a) = c { d(a) }", ""), ("if case .b(let a) = c { }; d(a)", "r"), ("if case .b(let a) = c, a > 1 { }", ""), ("guard case let .b(a) = c, a > 1 else { return }; d(a)", ""), ("guard case let .b(a) = c else { d(a); return }", "r"),
+        ("let (a, b) = c; d(a)", ""), ("if b { let (a, c) = d }; e(a)", "r"), ("func g(with a: A) { b(a) }", "")
+    ])
+    expect_access(.Swift, "class A { var a = 1; func f(b: A) { # } }", [("switch b { case .c: a = 1 }", "w"), ("switch b { case .c(let a): self.a = a }", "w")])
+}
+
+test "properties of a Swift type are read and written" {
+    expect_access(.Swift, "struct A { var a = 1; init(a: Int) { # } }", [
+        ("", ""), ("self.a = a", "w"), ("self.a += a", "rw"), ("self?.a = 1", "w"), ("(self.a, _) = b", "w"), ("b(&self.a)", "rw"), ("b.a = 1", "w"), ("b(a)", ""), ("b.a.c = 1", "r"), ("\\.a", "r"), ("_a = 1", "")
+    ])
+    assert access_in(.Swift, "struct A { @State var a = 1; init() { _a = State(initialValue: 2) } }") == "w"
+    assert access_in(.Swift, "struct A { @State var a = 1; var b: B { C($$a) } }") == "r"
+    assert access_in(.Swift, "struct A { var a = 1 }\nextension A { mutating func f() { a = 2 } }") == "w"
+    assert access_in(.Swift, "struct A { var a = 1 }\nstruct B { var a = 1; mutating func f() { a = 2; self.a = a } }") == ""
+}
+
+test "a part of an assignment knows what it does itself" {
+    let f = read_code(.Kotlin, "a.kt", "fun f() { var a = 1; var b = 2; a = b }", false)
+    let (a, b) = (NONE, NONE)
+    for i in 0..f.entities.len() {
+        if f.entities[i].is(PROPERTY) {
+            if f.entities[i].name == "a" { a = i } else { b = i }
+        }
+    }
+    for (kind, d, access, is_it) in [("target", a, Access.Write, true), ("target", a, Access.Read, false), ("value", b, Access.Read, true), ("value", a, Access.Any, false), ("reference", a, Access.Write, true), ("reference", a, Access.Read, false)] {
+        let e = first(f, kind)
+        assert f.accesses(e, f.entities[e].next(), d, access, f.changes()) == is_it
+    }
+}

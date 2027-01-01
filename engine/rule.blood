@@ -25,6 +25,8 @@ pub enum Verb {
     EvaluatesTo
     Modifies
     Uses
+    Reads
+    Writes
     Before
     RunsBefore
     InsteadOf
@@ -38,6 +40,16 @@ pub enum Verb {
     LineLength
     FileImports
     FilePath
+}
+
+/// What a condition such as `uses` looks for, or nothing for other ones.
+pub fn Verb.access(v: Verb) -> Option<Access> {
+    match v {
+        .Uses => .Some(.Any)
+        .Reads => .Some(.Read)
+        .Writes => .Some(.Write)
+        _ => .None
+    }
 }
 
 /// What follows a verb.
@@ -183,6 +195,8 @@ pub fn verbs() -> Vec<VerbSpec> {
         VerbSpec { word: "inferred", verb: .Inferred, operand: .Pattern, help: "its type isn't written, but the rest of the file makes it clear: State inferred \"MutableStateFlow\" finds `val state = MutableStateFlow(0)`. Types without a name are function-type and tuple: State inferred function-type. `typed` and `returns` include all this" }
         VerbSpec { word: "modifies", verb: .Modifies, operand: .Variable, help: "a call chained onto this one: in `Text(a).padding()`, padding modifies Text (Swift)" }
         VerbSpec { word: "uses", verb: .Uses, operand: .VariableOrPattern, help: "some code in it uses this parameter, variable, \"name\" or /regex/: Fun uses Param" }
+        VerbSpec { word: "reads", verb: .Reads, operand: .VariableOrPattern, help: "some code in it needs the value of this parameter, variable, \"name\" or /regex/, also to change it as in `a += 1` or `a.b = 1`: Fun reads Param" }
+        VerbSpec { word: "writes", verb: .Writes, operand: .VariableOrPattern, help: "some code in it gives this parameter, variable, \"name\" or /regex/ another value: Fun writes Variable finds `a = 1`, `a++` and Swift's `&a`, but not where it's declared" }
         VerbSpec { word: "before", verb: .Before, operand: .Variable, help: "comes earlier in the same declaration" }
         VerbSpec { word: "runs-before", verb: .RunsBefore, operand: .Variable, help: "comes earlier, and both can run" }
         VerbSpec { word: "instead-of", verb: .InsteadOf, operand: .Variable, help: "comes earlier, but only one of them runs: they're in different branches" }
@@ -905,7 +919,7 @@ priv fn Parser.one_condition(mut p: Parser, mut d: Definition) -> Condition fail
         }
         return .Use { matcher: word, args, texts, gives_text, line }
     }
-    let about_file = spec.verb == .FileImports || spec.verb == .FilePath || (spec.verb is .Named | .Uses && first == "file")
+    let about_file = spec.verb == .FileImports || spec.verb == .FilePath || (spec.verb is .Named | .Uses | .Reads | .Writes && first == "file")
     if about_file != (first == "file") {
         fail Problem { line, why: if about_file { "`$word` only applies to `file`, with a small letter: `file $word …`" } else { "`file` can't be used with `$word`" } }
     }

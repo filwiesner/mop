@@ -273,6 +273,39 @@ not Fun uses Param
 - Types aren't references. For those there are `typed`, `extends` and similar words.
 - Kotlin's `::save` is a reference that is `callable`.
 
+### Reading and writing
+
+`reads` and `writes` say how code uses a parameter, variable or property. This finds variables that only ever get new
+values, which nothing needs:
+
+```
+Fun contains property Variable
+Variable is local
+Fun writes Variable
+not Fun reads Variable
+```
+
+| Code | `reads` | `writes` |
+|---|---|---|
+| `a = 1` | | `a` |
+| `a = b`, `a = a + b` | what's on the right | `a` |
+| `a += b`, `a++` | `a` and `b` | `a` |
+| `a.b = c` | `a` and `c` | `b` |
+| `a[b] = c` | `a`, `b` and `c` | |
+| Swift's `(a, b) = c` | `c` | `a` and `b` |
+| Swift's `load(&a)` | `a` | `a` |
+
+- Where something is declared doesn't count, so `var a = 1` doesn't write `a`. Use `Variable has-default` for that.
+- They leave out other things with the same name: a closer variable or parameter, or what a lambda, a loop or a pattern
+  names. `uses` doesn't look at all of those, so it can find too much, but `not Fun uses Param` is still the one for
+  things that nothing uses.
+- They take a name too: `Setter writes "field"`. Then everything with that name counts.
+- In Kotlin, `list += item` only writes `list` when that's a `var`. For a `val` or a parameter, it adds to the list.
+- Only the code itself is known. `a.add(b)` and Swift's `$a` read `a`, also when they change it. So in Swift, a `var` that
+  nothing writes can't always be a `let`: `a.append(b)`, `a.b = c` and `a[0] = b` need the `var` too.
+- In `other.count = 1`, the type of `other` isn't looked up, so that writes every property called `count`. With `this` or
+  `self`, it's the one of the type around it.
+
 ## Modifiers
 
 Keywords before a declaration are in quotes, as they're written in the code:

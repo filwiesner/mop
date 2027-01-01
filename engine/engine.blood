@@ -1416,10 +1416,13 @@ pub struct Answers {
     true_of: Map<u64, Vec<u64>> = Map.new()
     /// The same for a condition about two things: the pairs that it's true of when neither has been found.
     pairs: Map<u64, Vec<(u64, u64)>> = Map.new()
-    /// Whether `uses` is true, by its number and what it's about. That reads everything in a function.
+    /// Whether `uses`, `reads` or `writes` is true, by its number and what it's about. That reads everything in a function.
     uses: Map<(u64, u64, u64), bool> = Map.new()
     /// The file's `nesting`, once something asks.
     nesting: Vec<u64> = []
+    /// What the file's assignments change, once something asks.
+    changes: Map<u64, Change> = Map.new()
+    has_changes: bool = false
     /// Whether the next two are known.
     has_looked_around: bool = false
     /// Whether the file has a Kotlin `fun B.() { }` without a name.
@@ -1622,10 +1625,10 @@ priv fn Program.all_true_of(p: Program, a: Atom, after: [Condition], f: SourceFi
     out
 }
 
-/// How many things have to be looked at to tell whether a condition is true of these two. Only `uses` reads everything
-/// in the first one, or in the file. What regexes read is counted when they do.
+/// How many things have to be looked at to tell whether a condition is true of these two. Only `uses`, `reads` and
+/// `writes` go through everything in the first one, or in the file. What regexes read is counted when they do.
 priv fn Atom.cost(a: Atom, f: SourceFile, s: u64, o: u64) -> u64 {
-    if a.verb != .Uses || (o != NONE && f.entities[o].name.is_empty()) {
+    if a.verb.access() is .None || (o != NONE && f.entities[o].name.is_empty()) {
         1
     } else if s == NONE {
         f.entities.len()
@@ -1656,6 +1659,21 @@ pub fn Answers.nesting_of(mut a: Answers, f: SourceFile) -> view Vec<u64> {
     a.nesting
 }
 
+/// Works out the file's `changes` once.
+pub fn Answers.find_changes(mut a: Answers, f: SourceFile) {
+    if !a.has_changes {
+        a.changes = f.changes()
+        a.has_changes = true
+    }
+}
+
+priv fn Answers.accesses(mut a: Answers, f: SourceFile, from: u64, to: u64, d: u64, access: Access) -> bool {
+    if access != .Any {
+        a.find_changes(f)
+    }
+    f.accesses(from, to, d, access, a.changes)
+}
+
 /// Everything that `e` is nested in, from the outside in.
 priv fn Answers.around(mut a: Answers, f: SourceFile, e: u64) -> Vec<u64> {
     let _ = a.nesting_of(f)
@@ -1681,7 +1699,7 @@ pub fn Program.is_true(p: Program, a: Atom, f: SourceFile, m: Vec<u64>, mut answ
     if p.asks_for_calls() && (a.verb == .CallsDeclared || is_elsewhere(s) || is_elsewhere(o)) {
         return p.is_true_elsewhere(a, f, s, o, mut answers)
     }
-    if a.verb != .Uses {
+    if a.verb.access() is .None {
         return p.is_true_of(a, f, s, o, mut answers)
     }
     if answers.uses.lookup((a.number, s, o)) is .Some(known) {
@@ -1701,14 +1719,14 @@ pub fn Program.is_true(p: Program, a: Atom, f: SourceFile, m: Vec<u64>, mut answ
 priv fn Program.is_true_of(p: Program, a: Atom, f: SourceFile, s: u64, o: u64, mut answers: Answers) -> bool {
     if s == NONE && o == NONE {
         p.file_holds(a, f, mut answers)
-    } else if s == NONE && a.verb == .Uses {
-        !f.entities[o].name.is_empty() && f.uses(0, f.entities.len(), o)
+    } else if s == NONE && a.verb.access() is .Some(access) {
+        answers.accesses(f, 0, f.entities.len(), o, access)
     } else if s == NONE {
         f.short_name(o) == file_name(f.path)
     } else if o == NONE {
         p.holds(a, f, s, mut answers)
     } else {
-        p.related(a, f, s, o)
+        p.related(a, f, s, o, mut answers)
     }
 }
 
@@ -1876,7 +1894,7 @@ pub fn Program.step_atom(p: Program, a: Atom, f: SourceFile, m: Vec<u64>, mut ou
             if !answers.may_read(1) {
                 return
             }
-            if p.related(a, f, s, m[a.object]) {
+            if p.related(a, f, s, m[a.object], mut answers) {
                 let next = m.clone()
                 next[a.subject] = s
                 out.push(move next)
@@ -1913,7 +1931,7 @@ pub fn Program.step_atom(p: Program, a: Atom, f: SourceFile, m: Vec<u64>, mut ou
             if !answers.may_read(a.cost(f, s, o)) {
                 return
             }
-            if p.related(a, f, s, o) {
+            if p.related(a, f, s, o, mut answers) {
                 let next = m.clone()
                 next[a.subject] = s
                 next[a.object] = o
@@ -1959,6 +1977,8 @@ priv fn Program.file_holds(p: Program, a: Atom, f: SourceFile, mut answers: Answ
         .FileImports => f.has_import(a.text)
         .Named => p.text_matches(a, file_name(f.path), mut answers)
         .Uses => p.uses_name(a, f, 0, f.entities.len(), mut answers)
+        .Reads => p.accesses_name(a, f, 0, f.entities.len(), .Read, mut answers)
+        .Writes => p.accesses_name(a, f, 0, f.entities.len(), .Write, mut answers)
         _ => p.text_matches(a, f.path, mut answers)
     }
 }
@@ -2022,6 +2042,28 @@ priv fn Program.uses_name(p: Program, a: Atom, f: SourceFile, from: u64, to: u64
     false
 }
 
+/// The same for code that reads or writes something with that name.
+priv fn Program.accesses_name(p: Program, a: Atom, f: SourceFile, from: u64, to: u64, access: Access, mut answers: Answers) -> bool {
+    answers.find_changes(f)
+    for i in from..to {
+        let kind = f.entities[i].kind()
+        if kind != CALL && kind != REFERENCE {
+            continue
+        }
+        let names = names_of(f.entities[i].name)
+        for n in 0..names.len() {
+            let change: Option<Change> = if n + 1 == names.len() { answers.changes.lookup(i) } else { .None }
+            if !names[n].is_empty() && access.fits(change, true) && p.text_matches(a, names[n], mut answers) {
+                return true
+            }
+        }
+        if answers.gave_up {
+            return false
+        }
+    }
+    false
+}
+
 /// Whether a condition about one entity is true.
 priv fn Program.holds(p: Program, a: Atom, f: SourceFile, s: u64, mut answers: Answers) -> bool {
     let e = f.entities[s]
@@ -2037,6 +2079,8 @@ priv fn Program.holds(p: Program, a: Atom, f: SourceFile, s: u64, mut answers: A
         .UsedIn => p.is_used(a, f, s)
         .UsedOutside => p.is_used(a, f, s)
         .Uses => p.uses_name(a, f, s, e.next(), mut answers)
+        .Reads => p.accesses_name(a, f, s, e.next(), .Read, mut answers)
+        .Writes => p.accesses_name(a, f, s, e.next(), .Write, mut answers)
         .Inferred => {
             let type = f.inferred_type(s)
             // Mop's own words and names never match each other.
@@ -2064,7 +2108,7 @@ priv fn is_direct(f: SourceFile, s: u64, o: u64) -> bool {
 }
 
 /// Whether a condition about two entities is true.
-priv fn Program.related(p: Program, a: Atom, f: SourceFile, s: u64, o: u64) -> bool {
+priv fn Program.related(p: Program, a: Atom, f: SourceFile, s: u64, o: u64, mut answers: Answers) -> bool {
     let subject = f.entities[s]
     let object = f.entities[o]
     match a.verb {
@@ -2076,7 +2120,9 @@ priv fn Program.related(p: Program, a: Atom, f: SourceFile, s: u64, o: u64) -> b
         .ContainsDirectly => o > s && o < subject.next() && is_a(f, o, a.term) && is_direct(f, s, o)
         .Modifies => object.kind() == CALL && f.modifies(s, o)
         .EvaluatesTo => f.evaluates_to(s, o)
-        .Uses => !object.name.is_empty() && f.uses(s, subject.next(), o)
+        .Uses => answers.accesses(f, s, subject.next(), o, .Any)
+        .Reads => answers.accesses(f, s, subject.next(), o, .Read)
+        .Writes => answers.accesses(f, s, subject.next(), o, .Write)
         .Before => s < o && subject.parent() == object.parent()
         .RunsBefore => s < o && f.can_both_run(s, o)
         .InsteadOf => s < o && !f.can_both_run(s, o)

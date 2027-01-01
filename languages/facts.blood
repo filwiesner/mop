@@ -284,15 +284,21 @@ pub fn SourceFile.values_of(f: SourceFile, e: u64) -> Vec<u64> {
     if one.link == SMALL_NONE { [] } else { f.links[one.link.to_u64()].values.clone() }
 }
 
+/// Whether `d` is a member of a type, which can be used on something else.
+pub fn SourceFile.is_in_type(f: SourceFile, d: u64) -> bool {
+    let declared = f.entities[d]
+    if declared.kind() == PARAMETER {
+        return declared.is(PROPERTY)
+    }
+    let around = declared.parent()
+    around != NONE && (TYPE_MARKS.has(f.entities[around].kind()) || f.entities[around].kind() == EXTENSION)
+}
+
 /// Whether an entity between `from` and `to` uses `d`, or something of it: a parameter, a property or anything
 /// else with a name.
 pub fn SourceFile.uses(f: SourceFile, from: u64, to: u64, d: u64) -> bool {
     let declared = f.entities[d]
-    let is_member = declared.is(PROPERTY) && declared.kind() == PARAMETER
-    let around = declared.parent()
-    if around != NONE && declared.kind() != PARAMETER && (TYPE_MARKS.has(f.entities[around].kind()) || f.entities[around].kind() == EXTENSION) {
-        is_member = true
-    }
+    let is_member = f.is_in_type(d)
     for i in from..to {
         let kind = f.entities[i].kind()
         if (kind == CALL || kind == REFERENCE) && i != d {
@@ -366,7 +372,7 @@ pub fn SourceFile.is_known_at(f: SourceFile, d: u64, i: u64) -> bool {
 }
 
 /// Whether a Kotlin lambda takes something with this name, as in `{ name -> … }` or `{ (a, name) -> … }`.
-priv fn SourceFile.lambda_takes(f: SourceFile, lambda: u64, name: str) -> bool {
+fn SourceFile.lambda_takes(f: SourceFile, lambda: u64, name: str) -> bool {
     let is_taken = false
     let from = NONE
     for i in f.entities[lambda].at() + 1..f.src.len() {
@@ -526,7 +532,7 @@ pub fn SourceFile.written(f: SourceFile, e: u64) -> str {
 }
 
 /// What `written` is about, with the space around it and the `//` and `*` of comments.
-priv fn SourceFile.code_of(f: SourceFile, e: u64) -> view str {
+fn SourceFile.code_of(f: SourceFile, e: u64) -> view str {
     let one: view Entity = f.entities[e]
     if one.to > 0 {
         f.src[one.from.to_u64()..one.to.to_u64()]
@@ -598,7 +604,7 @@ priv fn Preview.add_line(mut p: Preview, code: str) {
 }
 
 /// Where all of `e` starts and ends. A declaration or call starts at its name.
-priv fn SourceFile.extent(f: SourceFile, e: u64) -> (u64, u64) {
+fn SourceFile.extent(f: SourceFile, e: u64) -> (u64, u64) {
     let one = f.entities[e]
     if one.end > 0 {
         // Findings about what's before a dot point at what's after it.

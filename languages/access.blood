@@ -1,0 +1,401 @@
+namespace mop
+
+// Whether code reads a variable, writes it or both, as far as the code itself says.
+
+/// What a condition wants to know about the use of a variable.
+@derive(Copy, Eq)
+pub enum Access {
+    Any
+    Read
+    Write
+}
+
+/// How code changes what a name stands for.
+@derive(Copy, Eq)
+pub enum Change {
+    /// `a = 1`
+    Set
+    /// `a++`, or something else that needs the old value.
+    Update
+    /// Kotlin's `a += 1`. That only changes what's in `a`, and not `a` itself, when `a` isn't a `var`.
+    Add
+}
+
+/// Whether a use that makes this change, if any, is one that's looked for.
+pub fn Access.fits(a: Access, change: Option<Change>, is_var: bool) -> bool {
+    match a {
+        .Any => true
+        .Read => change != .Some(.Set)
+        .Write => match change {
+            .None => false
+            .Some(c) => c != .Add || is_var
+        }
+    }
+}
+
+const ASSIGNED: u64 = term("target")
+const ELSE: u64 = term("else")
+const FOR_LOOP: u64 = term("loop")
+const SWITCH: u64 = term("switch")
+const LOOP_SUBJECT: u64 = term("subject")
+const CATCH: u64 = term("catch")
+const BRANCH: u64 = term("branch")
+
+/// Whether an entity between `from` and `to` uses variable, parameter or property `d` in this way. `uses` only compares
+/// names, so that it never misses a use. This also looks at what else could have the name. `changes` are those of the file.
+pub fn SourceFile.accesses(f: SourceFile, from: u64, to: u64, d: u64, access: Access, changes: Map<u64, Change>) -> bool {
+    let declared = f.entities[d]
+    if declared.name.is_empty() {
+        return false
+    }
+    if access == .Any {
+        return f.uses(from, to, d)
+    }
+    let is_member = f.is_in_type(d)
+    let is_var = f.has_modifier(d, "var")
+    // Swift's `_a` is what holds the `@State` called `a`.
+    let holder = if f.lang == .Swift && f.has_part(d, ANNOTATION) { "_${declared.name}" } else { "" }
+    for i in from..to {
+        let kind = f.entities[i].kind()
+        if (kind != CALL && kind != REFERENCE) || i == d {
+            continue
+        }
+        let names = names_of(f.entities[i].name)
+        for n in 0..names.len() {
+            let is_last = n + 1 == names.len()
+            if names[n].is_empty() || (names[n] != declared.name && names[n] != holder) || (!is_member && n > 0 && !(kind == CALL && is_last)) {
+                continue
+            }
+            if access.fits(if is_last { changes.lookup(i) } else { .None }, is_var) && f.could_be(d, i, names, n) {
+                return true
+            }
+        }
+    }
+    false
+}
+
+/// Whether name `n` of call or reference `i` can stand for `d`, which has that name.
+priv fn SourceFile.could_be(f: SourceFile, d: u64, i: u64, names: Vec<str>, n: u64) -> bool {
+    let declared = f.entities[d]
+    if n == 1 && names[0] is "this" | "self" {
+        // In `this@Outer.a`, it's not about the closest type.
+        let receiver = f.part_of(i, RECEIVER)
+        let (from, to) = if receiver == NONE { (0u64, 0u64) } else { f.extent(receiver) }
+        let member = if f.src[from..to].contains("@") { NONE } else { f.member_at(declared.name, i) }
+        return member == NONE || member == d
+    }
+    if n > 0 {
+        return true
+    }
+    // Many functions can have their own variable with this name.
+    let is_only_there = declared.is(LOCAL) || (declared.kind() == PARAMETER && !declared.is(PROPERTY))
+    if is_only_there && !(f.is_visible(d, i) && f.is_declared_for(d, i)) {
+        return false
+    }
+    let closest = f.closest_named(declared.name, i)
+    (closest == NONE || closest == d) && !f.is_rebound(d, i)
+}
+
+// What changes.
+
+/// The references in a file that change what they stand for.
+pub fn SourceFile.changes(f: SourceFile) -> Map<u64, Change> {
+    let out: Map<u64, Change> = Map.new()
+    for kind in [ASSIGNED, ARGUMENT] {
+        let (from, to) = f.places(kind)
+        for place in from..to {
+            f.add_changes(f.at_place(place), mut out)
+        }
+    }
+    out
+}
+
+/// Adds what `e` changes, when it's the target of an assignment or Swift's `&a`.
+priv fn SourceFile.add_changes(f: SourceFile, e: u64, mut out: Map<u64, Change>) {
+    let one = f.entities[e]
+    let (from, to) = (one.from.to_u64(), one.to())
+    let change: Change = .Update
+    if one.kind() == ASSIGNED {
+        // There's none in `a++`.
+        if f.part_of(one.inside(), VALUE) != NONE {
+            let sign = after_blank(f.src, to, f.src.len())
+            change = if sign < f.src.len() && f.src.byte(sign) == '=' { .Set } else if f.lang == .Kotlin { .Add } else { .Update }
+        }
+    } else if f.lang == .Swift && one.kind() == ARGUMENT && from < to {
+        from = after_blank(f.src, from, to)
+        if from >= to || f.src.byte(from) != '&' {
+            return
+        }
+        from += 1
+    } else {
+        return
+    }
+    for i in e + 1..one.next() {
+        if f.entities[i].kind() != REFERENCE {
+            continue
+        }
+        let (is_all, is_checked) = f.is_all_of(i, from, to)
+        if is_all {
+            // `a! = 1` needs to know whether there's something in `a`.
+            out.insert(i, if is_checked && change == .Set { .Update } else { change })
+        }
+    }
+}
+
+/// Whether reference `i` is all of the code between these bytes, or all of one part of a tuple there. Anything that's
+/// done with it, such as `a[0]` or `a.b`, is about something in it. Also says whether there's a `!` or `?` behind it.
+priv fn SourceFile.is_all_of(f: SourceFile, i: u64, from: u64, to: u64) -> (bool, bool) {
+    let (at, end) = (f.entities[i].at(), f.entities[i].end.to_u64())
+    let code: view str = f.src[..to]
+    // For each bracket that's open, whether it's only around a value, unlike that of a call.
+    let open: Vec<bool> = []
+    let before: u8 = '('
+    let k = after_blank(code, from, to)
+    while k < at {
+        let c = code.byte(k)
+        if c == '"' {
+            k = std.num.max(string_end(code, k, 50), k + 1)
+        } else {
+            if c is '(' | '[' | '{' {
+                open.push(c == '(' && before is '(' | ',' | ':')
+            } else if c is ')' | ']' | '}' {
+                let _ = open.pop() ?? false
+            }
+            k += 1
+        }
+        before = c
+        k = after_blank(code, k, to)
+    }
+    if open.contains(false) {
+        return (false, false)
+    }
+    let is_checked = false
+    k = after_blank(code, end, to)
+    while k < to {
+        let c = code.byte(k)
+        if c == ',' {
+            return (!open.is_empty(), is_checked)
+        } else if c is '!' | '?' {
+            is_checked = true
+        } else if c != ')' || !(open.pop() ?? false) {
+            return (false, false)
+        }
+        k = after_blank(code, k + 1, to)
+    }
+    (true, is_checked)
+}
+
+/// The first byte from `at` on that isn't in a comment or space, or `to`.
+priv fn after_blank(code: str, at: u64, to: u64) -> u64 {
+    let k = at
+    while k < to {
+        if std.text.is_ascii_space(code.byte(k)) {
+            k += 1
+        } else if code[k..to].starts_with("//") {
+            k = code.find_from("\n", k) ?? to
+        } else if code[k..to].starts_with("/*") {
+            k = (code.find_from("*/", k + 2) ?? to) + 2
+        } else {
+            return k
+        }
+    }
+    to
+}
+
+// What else has the name. Most of it isn't an entity: what a loop or lambda takes, and what patterns name.
+
+/// Whether something between `d` and `i` that isn't a property gives the name of `d` to something else.
+priv fn SourceFile.is_rebound(f: SourceFile, d: u64, i: u64) -> bool {
+    let name = f.entities[d].name.clone()
+    let j = i
+    while j > 0 {
+        j -= 1
+        let one = f.entities[j]
+        if j == d || (one.next() > i && (j == f.entities[d].parent() || HOME_MARKS.has(one.kind()))) {
+            break
+        }
+        let is_new = if one.next() > i {
+            f.names_inside(j, name)
+        } else if one.kind() == PROPERTY {
+            // `let (a, b) = c`
+            one.name.starts_with("(") && names_in(one.name).contains(name) && f.is_known_at(j, i)
+        } else if one.kind() == GUARD {
+            let block = f.block_of(j)
+            f.conditions_name(j, one.next(), name) && (block == NONE || i < f.entities[block].next())
+        } else {
+            false
+        }
+        if is_new {
+            return true
+        }
+    }
+    f.lang == .Kotlin && f.is_destructured(d, i)
+}
+
+/// Whether `e` gives this name to something for the code in it.
+priv fn SourceFile.names_inside(f: SourceFile, e: u64, name: str) -> bool {
+    let one = f.entities[e]
+    let kind = one.kind()
+    if kind == LAMBDA {
+        return if f.lang == .Kotlin { f.lambda_takes(e, name) } else { closure_names(f.src[one.at() + 1..]).contains(name) }
+    }
+    if kind == CATCH {
+        return one.name == name
+    }
+    let around = one.inside()
+    if around == NONE || !(kind == BODY || kind == BRANCH || kind == CONDITION) {
+        return false
+    }
+    let statement = f.entities[around]
+    if statement.kind() == SWITCH {
+        // What `case` names is for its own `where` and branch.
+        let k = e + 1
+        while k > around + 1 {
+            k -= 1
+            if f.entities[k].inside() == around {
+                if k < e && f.entities[k].kind() == BRANCH {
+                    return false
+                }
+                if f.entities[k].kind() == CONDITION && pattern_names(f.code_of(k), false).contains(name) {
+                    return true
+                }
+            }
+        }
+        return false
+    }
+    if statement.kind() == FOR_LOOP && f.src[statement.at()..].starts_with("for") {
+        let subject = f.part_of(around, LOOP_SUBJECT)
+        return subject != NONE && pattern_names(f.src[statement.at() + 3..f.entities[subject].from.to_u64()], true).contains(name)
+    }
+    !one.is(ELSE) && f.conditions_name(around, e, name)
+}
+
+/// Whether a condition of Swift's `if`, `guard` or `while` statement `e` names this, as in `if case .a(let name) = b`. Only
+/// counts conditions before entity `to`.
+priv fn SourceFile.conditions_name(f: SourceFile, e: u64, to: u64, name: str) -> bool {
+    if f.lang == .Swift {
+        for k in e + 1..to {
+            if f.entities[k].inside() == e && f.entities[k].kind() == CONDITION && f.code_of(k).starts_with("case") && pattern_names(f.code_of(k), false).contains(name) {
+                return true
+            }
+        }
+    }
+    false
+}
+
+/// What a pattern names: `a` and `b` in `let (a, b)`, and only `b` in `.a(let b)`. With `is_new`, it's that of a loop, where
+/// `let` can be left out.
+priv fn pattern_names(code: str, is_new: bool) -> Vec<str> {
+    let out: Vec<str> = []
+    let is_all = is_new
+    let (is_first, is_next) = (true, false)
+    let before: u8 = ' '
+    let k = after_blank(code, 0, code.len())
+    while k < code.len() {
+        let c = code.byte(k)
+        if c == '=' {
+            break
+        }
+        if !is_name_byte(c) {
+            before = c
+            k = after_blank(code, k + 1, code.len())
+            continue
+        }
+        let start = k
+        while k < code.len() && is_name_byte(code.byte(k)) {
+            k += 1
+        }
+        let word = code[start..k].clone()
+        k = after_blank(code, k, code.len())
+        if word is "in" | "where" {
+            break
+        }
+        if word == "case" {
+            is_all = false
+        } else if word is "let" | "var" {
+            is_all = is_all || is_first
+            is_next = true
+        } else if !(word is "try" | "await") {
+            if (is_all || is_next) && !(before is '.' | ':') {
+                out.push(word)
+            }
+            is_first = false
+            is_next = false
+        }
+        before = ' '
+    }
+    out
+}
+
+/// What a Swift closure takes, from the code after its `{`: `a` and `b` in `{ [weak self] (a: A, b) -> C in`.
+priv fn closure_names(code: str) -> Vec<str> {
+    let k = after_blank(code, 0, code.len())
+    while k < code.len() && code.byte(k) is '@' | '[' {
+        if code.byte(k) == '[' {
+            k = (code.find_from("]", k) ?? code.len() - 1) + 1
+        } else {
+            k += 1
+            while k < code.len() && is_name_byte(code.byte(k)) {
+                k += 1
+            }
+        }
+        k = after_blank(code, k, code.len())
+    }
+    let end = k
+    while end < code.len() && !(code.byte(end) is '{' | '}' | ';' | '=' | '"') {
+        if !is_name_byte(code.byte(end)) {
+            end += 1
+            continue
+        }
+        let start = end
+        while end < code.len() && is_name_byte(code.byte(end)) {
+            end += 1
+        }
+        if code[start..end] == "in" {
+            return pattern_names(code[k..end], true)
+        }
+        if code[start..end] is "for" | "let" | "var" | "if" | "guard" | "return" | "switch" | "while" {
+            break
+        }
+    }
+    []
+}
+
+/// Whether Kotlin's `val (a, b) = c` gives the name of `d` to something else at `i`.
+priv fn SourceFile.is_destructured(f: SourceFile, d: u64, i: u64) -> bool {
+    let to = f.entities[i].at()
+    let from = to
+    for o in f.owners(i) {
+        if HOME_MARKS.has(f.entities[o].kind()) {
+            break
+        }
+        from = f.entities[o].at()
+    }
+    if f.entities[d].at() < to {
+        from = std.num.max(from, f.entities[d].at())
+    }
+    for word in ["val (", "var ("] {
+        for place in all_places(f.src[from..to], word) {
+            let start = from + place
+            let end = f.src.find_from(")", start) ?? to
+            if end < to && pattern_names(f.src[start + word.len()..end], true).contains(f.entities[d].name) && !f.is_closed_between(start, to) {
+                return true
+            }
+        }
+    }
+    false
+}
+
+/// Whether the block that byte `at` is in ends before byte `to`.
+priv fn SourceFile.is_closed_between(f: SourceFile, at: u64, to: u64) -> bool {
+    for kind in [BODY, BRANCH, LAMBDA] {
+        let (first, last) = f.places(kind)
+        for place in first..last {
+            let (start, end) = f.extent(f.at_place(place))
+            if start <= at && at < end && end <= to {
+                return true
+            }
+        }
+    }
+    false
+}
