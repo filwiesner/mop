@@ -256,11 +256,32 @@ priv fn SourceFile.result_of(f: SourceFile, name: str, c: u64, hops: u64) -> (bo
         if one.name.is_empty() || (is_declared && one.name != result.name) {
             return (true, Inferred {})
         }
-        // The same name from several places can still be different types.
-        result = if is_declared && result.origin != one.origin { Inferred { name: one.name.clone() } } else { one }
+        // Once two overloads disagree, a later one can't restore the lost origin.
+        if !is_declared {
+            result = one
+        } else if result.nullability != one.nullability || !f.same_result(result.origin, one.origin) {
+            result = Inferred { name: one.name.clone() }
+        }
         is_declared = true
     }
     (is_declared, result)
+}
+
+/// Two identical result annotations in the same scope mean the same thing. A local declaration
+/// between them or a function's own type parameters could change what a name refers to.
+priv fn SourceFile.same_result(f: SourceFile, a: u64, b: u64) -> bool {
+    if a == b {
+        return true
+    }
+    if a == NONE || b == NONE || f.entities[a].kind() != RESULT || f.entities[b].kind() != RESULT {
+        return false
+    }
+    let (x, y) = (f.entities[a].inside(), f.entities[b].inside())
+    if x == NONE || y == NONE || f.entities[x].kind() != FUNCTION || f.entities[y].kind() != FUNCTION {
+        return false
+    }
+    f.entities[x].parent() == f.entities[y].parent() && !f.entities[x].is(LOCAL) && !f.entities[y].is(LOCAL) &&
+        !f.has_part(x, TYPE_PARAMETER) && !f.has_part(y, TYPE_PARAMETER) && f.written(a) == f.written(b)
 }
 
 /// Whether code at `c` is in what `d` is declared in.

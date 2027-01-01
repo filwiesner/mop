@@ -448,6 +448,15 @@ Lookup uses the scope and imports where each name appears. It stops at a cycle, 
 no clear declaration. Swift files are treated as one module. Rules can't see Swift's `associatedtype`. A conformance or
 generic extension split across files can hide a name that mop still takes for an alias.
 
+- **Qualified names.** Mop looks up `Box.Value` as a whole. With `typealias Alias = Box`, it won't expand the
+  `Alias` part of `Alias.Value`. A rule can miss that `Alias.Value` stands for `String` even when it knows
+  `Box.Value` does.
+- **Nested Swift optionals.** Mop tracks whether a type can be null, without counting every `?`. After unwrapping
+  `String??` once, `typed nullable` can miss that the value is still optional.
+- **Overloads.** When two functions in the same scope both return `Label`, mop can follow `Label` through a call
+  to either one. If the annotations differ, for example `Box<Int>` and `Box<String>`, it can keep the name
+  `Box` without knowing which argument was used.
+
 #### Comparing a type yourself
 
 `typed` starts from a declaration. For a type inside another one, or a supertype, there's `resolves-to`. It's true of the

@@ -348,6 +348,8 @@ Tell the person when one of these matters for the guideline. Also put it in a co
   them.
 - **When a lambda runs**, or whether it does, and what an earlier round of a loop did.
 - **Most types** that aren't written down, and the code of libraries, including its type aliases.
+- **Aliases used as qualifiers.** With `typealias Alias = Box`, mop doesn't expand `Alias` in `Alias.Value`.
+  In Swift it can also miss that a value is still optional after unwrapping a nested optional once.
 - **Declarations in other files**, apart from what [type aliases](#easy-mistakes) stand for. `Param has type Type` and
   `Type named Model` find a class only in the same file.
   `Call calls Helper` does go to a function in another file. `Call calls shop.some-matcher`, `used-in` and

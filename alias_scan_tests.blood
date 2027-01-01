@@ -181,6 +181,47 @@ test "a scan carries what an argument says through generic aliases in other file
     }
 }
 
+test "overloads with the same result keep its alias and nullability" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        for (ext, code) in [
+            ("kt", "fun convert(x: Int): Label = \"\"\nfun convert(x: String): Label = \"\"\nval foo = convert(1)\nval bar = convert(\"hi\")\nval copy = foo")
+            ("swift", "func convert(_ x: Int) -> Label { \"\" }\nfunc convert(_ x: String) -> Label { \"\" }\nlet foo = convert(1)\nlet bar = convert(\"hi\")\nlet copy = foo")
+        ] {
+            let use = "app/Use.$ext"
+            let all = "$use:3 $use:4 $use:5"
+            let conditions = ["Found is property\n$c" for c in ["Found typed \"Label\"", "Found typed \"String\"", "Found typed nullable", "Found is nullable", "not Found typed nullable"]]
+            let alias = "typealias Label = String?"
+            assert same_either_way([(use.clone(), code.clone()), ("lib/Types.$ext", alias.clone())], conditions)? == [all.clone(), all.clone(), all.clone(), "", ""]
+            assert same_either_way([(use.clone(), "$code\n$alias")], conditions)? == [all.clone(), all.clone(), all.clone(), "", ""]
+        }
+    }
+}
+
+test "a shared result name alone doesn't settle generic arguments, scope or nullability" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let files: Vec<(str, str)> = [
+            ("lib/Types.swift", "typealias Same<T> = T\ntypealias Label = String?")
+            ("app/Use.swift", """
+                func a(_ x: Int) -> Same<String> { "" }
+                func a(_ x: Bool) -> Same<Int> { 1 }
+                let first = a(1)
+                func b(_ x: Int) -> String? { nil }
+                func b(_ x: Bool) -> String { "" }
+                func b(_ x: Float) -> String? { nil }
+                let second = b(1)
+                func c(_ x: Int) -> Label { nil }
+                struct S {
+                    typealias Label = Int
+                    func c(_ x: Bool) -> Label { 1 }
+                    func f() { let third = c(true) }
+                }
+                """)
+        ]
+        let found = same_either_way(files, ["Found is property\nFound typed $t" for t in ["\"String\"", "\"Int\"", "nullable", "\"Same\"", "\"Label\""]])?
+        assert found == ["app/Use.swift:7", "", "", "app/Use.swift:3", "app/Use.swift:12"]
+    }
+}
+
 test "a scan finds what full resolution does in Kotlin" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
         let files = one_each("package client\nimport api.User as Login\nimport api.*\n", "kt", [
