@@ -3,6 +3,13 @@
 These are the rules and settings behind [the comparison](../speed.md#next-to-other-linters), so you can check or repeat it.
 Set `MOP` to this folder.
 
+## Swift type resolution
+
+Run `python3 "$MOP/type_resolution.py" ./mop-before ./mop-after` with release binaries that resolve aliases.
+It checks the number of matches and reports median wall time in milliseconds over five runs after warm-up.
+The same generic aliases are declared inside structs, in extensions, then in extensions with the same alias name
+on every struct. Each row is a single generated Swift file with one use per alias.
+
 ## Kotlin
 
 `Checks.kt` is used by both ktlint and detekt. Compile each with its own version of Kotlin, 2.5.0 for ktlint 2.0.0 and

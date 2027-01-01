@@ -83,6 +83,11 @@ pub fn TypeIndex.add(mut index: TypeIndex, file: u64, package: str, move names: 
         one.file = file
         one.package = package.clone()
         index.by_name.push_entry(last_segment(one.path), index.names.len())
+        // Swift has one module here. A qualified reference can go straight to its path,
+        // even if hundreds of other types also declare a nested `Value`.
+        if one.lang == .Swift && one.path.contains(".") {
+            index.by_name.push_entry(one.path.clone(), index.names.len())
+        }
         index.names.push(one)
     }
 }
@@ -148,11 +153,19 @@ pub fn TypeIndex.lookup(index: TypeIndex, f: SourceFile, me: u64, at: u64, numbe
     }
     let last = last_segment(written)
     let other = if imported.is_empty() { last.clone() } else { last_segment(imported) }
-    let keys: Vec<str> = if last == other { [last] } else { [last, other] }
+    let scope = f.scope_at(at)
+    let keys: Vec<str> = if f.lang == .Swift && imported.is_empty() && written.contains(".") {
+        let paths: Vec<str> = [written.clone()]
+        let around = scope.clone()
+        while !around.is_empty() {
+            paths.push("$around.$written")
+            around = path_around(around).to_owned()
+        }
+        paths
+    } else if last == other { [last] } else { [last, other] }
     if !keys.any({ k => index.by_name.contains(k) }) || f.shadows_alias(at, head) {
         return NONE
     }
-    let scope = f.scope_at(at)
     let best: u64 = 0
     let found = NONE
     for name in keys {

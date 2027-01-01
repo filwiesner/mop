@@ -32,6 +32,7 @@ priv fn swift_declarations(codes: Vec<str>) -> str {
 }
 
 test "a type's name is to the closest declaration" {
+    assert swift_declarations(["struct Box { struct Value {} }\nstruct Home { struct Box { struct Value {} }\nstruct Inner { let a: Box.Value } }\nlet b: Box.Value"]) == "a:Home.Box.Value b:Box.Value"
     assert kotlin_declarations(["package a\nclass User\ntypealias Name = User\nval b: User\nval c: Name\nval d: Missing"]) == "b:a.User c:a.Name="
     assert kotlin_declarations(["package a\nclass User\nclass Home { class User\nval b: User\nval c: Home.User }\nval d: User"]) == "b:a.Home.User c:a.Home.User d:a.User"
     assert swift_declarations(["struct User { }\nfunc f() { struct User { }\nlet a: User }\nlet b: User"]) == "a:User b:User"
