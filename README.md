@@ -80,21 +80,21 @@ You don't have to write these yourself: show your agent some code you don't like
 
 ## Speed
 
-`mop` is fast enough to run on every commit. This is a full check with mop 0.2.1 on an Apple M5 Pro:
+`mop` is fast enough to run on every commit. This is a full check with mop 0.2.3 on an Apple M5 Pro:
 
 | Project | Language | Lines | Time | Memory |
 |---|---|---|---|---|
-| [Now in Android](https://github.com/android/nowinandroid) | Kotlin | 31,000 | 0.05 s | 19 MB |
-| [Ice Cubes](https://github.com/Dimillian/IceCubesApp) | Swift | 45,000 | 0.05 s | 29 MB |
-| [Wikipedia for iOS](https://github.com/wikimedia/wikipedia-ios) | Swift | 283,000 | 0.12 s | 62 MB |
-| [DuckDuckGo for Android](https://github.com/duckduckgo/Android) | Kotlin | 1,112,000 | 0.40 s | 184 MB |
-| [DuckDuckGo for macOS](https://github.com/duckduckgo/apple-browsers) | Swift | 1,176,000 | 0.37 s | 134 MB |
+| [Now in Android](https://github.com/android/nowinandroid) | Kotlin | 31,000 | 0.03 s | 21 MB |
+| [Ice Cubes](https://github.com/Dimillian/IceCubesApp) | Swift | 45,000 | 0.03 s | 33 MB |
+| [Wikipedia for iOS](https://github.com/wikimedia/wikipedia-ios) | Swift | 283,000 | 0.08 s | 73 MB |
+| [DuckDuckGo for Android](https://github.com/duckduckgo/Android) | Kotlin | 1,112,000 | 0.28 s | 195 MB |
+| [DuckDuckGo for macOS](https://github.com/duckduckgo/apple-browsers) | Swift | 1,176,000 | 0.22 s | 143 MB |
 
 And this is how long linters take for the same work: over a million lines, with the same rules and the same findings.
 
 <p><picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/speed-dark.svg">
-  <img alt="How long a check of over a million lines takes when all linters have the same rules. Kotlin with 14 rules: mop 0.28 seconds, detekt 1.5 (2.1 without a startup cache), ktlint 1.9 (2.4 without a startup cache). Swift with 13 rules: mop 0.24 seconds, SwiftLint 0.41, swift-format 1.9. Measured with mop 0.2.1, detekt 1.23.8, ktlint 2.0.0, SwiftLint 0.65.1 and swift-format 604.0.0." src="docs/images/speed.svg">
+  <img alt="How long a check of over a million lines takes when all linters have the same rules. Kotlin with 14 rules: mop 0.19 seconds, detekt 1.5 (2.1 without a startup cache), ktlint 1.8 (2.5 without a startup cache). Swift with 13 rules: mop 0.16 seconds, SwiftLint 0.43, swift-format 2.0. Measured with mop 0.2.3, detekt 1.23.8, ktlint 2.0.0, SwiftLint 0.65.1 and swift-format 604.0.0." src="docs/images/speed.svg">
 </picture></p>
 
 [How this was measured, and how much memory they need](docs/speed.md#next-to-other-linters)
