@@ -94,6 +94,14 @@ test "Kotlin declarations become entities" {
         """
 }
 
+test "the parameters of a secondary constructor are its own" {
+    let f = read_code(.Kotlin, "a.kt", "class A(val a:Int) { constructor(b:String,c:Int):this(c) }", false)
+    let (from, to) = f.places(PARAMETER)
+    let found = [f.at_place(place) for place in from..to]
+    let shown = ["${f.entities[i].name} ${f.entities[f.part_of(i, TYPE)].name} ${f.entities[f.entities[i].inside()].name}" for i in found]
+    assert shown == ["a Int A", "b String constructor", "c Int constructor"]
+}
+
 test "a file with a syntax error is still read, and says so" {
     let f = kotlin("fun a() {}\nfun ) {\nfun b() {}\n")
     assert f.error_at is .Some(_)
