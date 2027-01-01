@@ -131,6 +131,13 @@ test "a `not` doesn't depend on the order of lines" {
     assert refused("Found is function\nnot Found contains call Any\nnot Found contains call Any") == ""
 }
 
+test "a secondary constructor has its own parameters" {
+    let code = "class A(val a:Int) { constructor(b:String,c:Int):this(c) }"
+    assert reported("Init is constructor\nInit has parameter Found", code)? == "b c"
+    assert reported("Type is class\nType has parameter Found", code)? == "a"
+    assert reported("Init is constructor\nInit has parameter Found\nFound typed \"String\"", code)? == "b"
+}
+
 test "rules see the bodies of functions" {
     let code = "fun a() { b(); if (c) { d() } }\nfun e() = f()\nexternal fun g()\nfun h() {}\nfun i() {\nfor (j in k) { l() }\nreturn\n}"
     assert reported("Found is function\nFound has body Body", code)? == "a e h i"
