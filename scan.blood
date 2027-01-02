@@ -108,44 +108,35 @@ priv struct Read {
     error_line: u64 = 1
     error: str = "it can't be read"
     glance: Option<Glance> = .None
-    names: LibraryNames = LibraryNames {}
     /// What the rules found that don't depend on other files.
     hits: Vec<Hit> = []
-    /// Only when other rules or files need it, or when it's a `LARGE_FILE` that may have to be checked again.
+    /// Only when other rules or files need it.
     file: Option<SourceFile> = .None
-    is_needed: bool = false
+    /// By `snapshot_of`.
+    snapshot: u64 = 0
 }
-
-/// Files of this many bytes aren't read twice. Reading one can take longer than checking the rest again, and there are few.
-const LARGE_FILE: u64 = 200_000
 
 /// Reads a file and runs the rules on it that need no others. Few files have to be kept after that.
 priv fn read_source(p: Program, root: str, full: str, rules: Vec<u64>, anchored: Set<u64>) -> Read needs { std.sys.Fs } {
-    let path = std.path.relative(root, full)
-    let .Some(f) = read_project_file(full, path) else { return Read { path } }
-    check_source(p, move f, rules, anchored)
-}
-
-priv fn check_source(p: Program, move f: SourceFile, rules: Vec<u64>, anchored: Set<u64>) -> Read {
-    let out = Read { path: f.path.clone() }
+    let out = Read { path: std.path.relative(root, full) }
+    let .Some(f) = read_project_file(full, out.path) else { return out }
     let answers = Answers.new()
     let glance = p.glance(f, rules, mut answers)
     out.lang = .Some(f.lang)
     out.error_line = if f.error_at is .Some(at) { position(f.src, at).0 } else { 0 }
     out.error = "the parser lost track here"
     out.hits = hits_in(p, [r for r in rules if !p.takes_others(r)], anchored, f, mut answers)
-    out.names = p.library_names(f, answers)
     if answers.is_partial && out.error_line == 0 {
         out.error_line = 1
         out.error = TOO_MANY
     }
-    out.is_needed = glance.is_needed
-    if out.is_needed || (f.src.len() >= LARGE_FILE && !out.names.doubts.is_empty()) {
-        // What's read again runs every rule, and those can ask for all of it.
-        if out.names.doubts.is_empty() {
-            f.keep_less()
-        }
+    glance.take_asked(p, f, answers)
+    if glance.is_needed {
+        f.keep_less()
         out.file = .Some(f)
+    } else if p.asks_for_calls() || !glance.asked.is_empty() || !glance.assumed.is_empty() || !glance.library.doubts.is_empty() {
+        // Nothing else can need it again.
+        out.snapshot = snapshot_of(f.src)
     }
     out.glance = .Some(glance)
     out
@@ -231,7 +222,7 @@ priv fn Results.new<T>(count: u64) -> Results<T> {
 
 /// Takes what came of each file in `left`. Calls can lead to files that `p` doesn't hold, because most of a project isn't
 /// needed. Those are read once something asks about them, and what asked stays in `left`.
-priv fn Results.take_in<T>(mut r: Results<T>, move round: Vec<Tried<T>>, mut p: Program, root: str) needs { std.sys.Fs, std.tasks.Tasks } {
+priv fn Results.take_in<T>(mut r: Results<T>, move round: Vec<Tried<T>>, mut p: Program, mut snapshots: Snapshots) needs { std.sys.Fs, std.tasks.Tasks } {
     let wanted: Vec<u64> = []
     let again: Vec<u64> = []
     let at: u64 = 0
@@ -247,85 +238,16 @@ priv fn Results.take_in<T>(mut r: Results<T>, move round: Vec<Tried<T>>, mut p: 
     }
     r.left = again
     let paths = p.missing(wanted)
-    for read in move std.tasks.for_n_bounded(paths.len(), FILES_AT_ONCE, { i => read_project_file(std.path.join(root, paths[i]), paths[i]) }) {
-        if read is .Some(f) {
-            p.hold(f)
-        }
+    for f in move snapshots.read_again([(p.number_of(f), f.clone()) for f in paths]) {
+        p.hold(f)
     }
 }
 
 /// Nothing when it can't be read.
 priv fn read_project_file(full: str, path: str) -> Option<SourceFile> needs { std.sys.Fs } {
     let .Some(lang) = Lang.from_path(full) else { return .None }
-    try { .Some(read_code(lang, path, read_file(full)?, false)) } catch {
-        Stop { .. } => .None
-        std.Malformed { .. } => .None
-        std.sys.IoError { .. } => .None
-    }
-}
-
-/// The project that a place is in, together with files that Git may ignore.
-priv fn Place.whole_project(place: Place, more: Vec<str>) -> Place {
-    Place { root: place.root.clone(), path: place.root.clone(), more: more.clone() }
-}
-
-/// The files to read for a place, and which of them were asked about. Calls can lead to others, which aren't reported on.
-priv fn paths_to_read(needs_project: bool, place: Place, wanted: Vec<str>) -> (Vec<str>, Set<str>) needs { std.sys.Fs, std.tasks.Tasks } {
-    let asked: Set<str> = Set.new()
-    for w in wanted {
-        let _ = asked.insert(w.clone())
-    }
-    if !needs_project || place.path == place.root {
-        return (wanted.clone(), asked)
-    }
-    // Someone can ask about a file that Git ignores, for example.
-    let paths = source_paths(place.whole_project(wanted))
-    (paths, asked)
-}
-
-/// Learns what the project declares itself, as a check of this place does. `paths` are its `source_paths`.
-pub fn Libraries.learn_project(mut l: Libraries, place: Place, paths: Vec<str>) needs { std.sys.Fs, std.tasks.Tasks } {
-    l.learn([])
-    if l.declarations.files.is_empty() {
-        return
-    }
-    l.declarations.read(languages_of(paths))
-    let names = std.tasks.for_n_bounded(paths.len(), FILES_AT_ONCE, { i => if read_project_file(paths[i], paths[i]) is .Some(f) { l.names_of(f, true) } else { LibraryNames {} } })
-    l.learn(declared_by(names, l.declarations.search_rest(names, paths, place, place.path == place.root)))
-}
-
-/// Looks in the project for what the files in `paths` could mean instead of a library's function. Their own `names` are only
-/// enough when they are `is_everything` there is, and when no import gives a function another name.
-priv fn Declarations.search_rest(d: Declarations, names: Vec<LibraryNames>, paths: Vec<str>, place: Place, is_everything: bool) -> Vec<(Lang, str)> needs { std.sys.Fs, std.tasks.Tasks } {
-    let doubts: Vec<(Lang, str)> = []
-    for one in names {
-        doubts.append_move(one.doubts.clone())
-    }
-    let doubted = d.doubted_names(doubts, is_everything)
-    if doubted.is_empty() {
-        return []
-    }
-    search_for(doubted, if is_everything { [paths[i].clone() for i in 0..paths.len() if doubted.any({ one => names[i].could_declare(one.1) })] } else { source_paths(place.whole_project(paths)) })
-}
-
-/// What some files declare with these names. Few files have any of them, and only those are parsed.
-priv fn search_for(doubted: Vec<(Lang, Set<str>)>, paths: Vec<str>) -> Vec<(Lang, str)> needs { std.sys.Fs, std.tasks.Tasks } {
-    let out: Vec<(Lang, str)> = []
-    for (lang, names) in doubted {
-        let files = [path.clone() for path in paths if Lang.from_path(path) == .Some(lang)]
-        for some in move std.tasks.for_n_bounded(files.len(), FILES_AT_ONCE, { i => declared_in(files[i], lang, names) }) {
-            out.append_move(some)
-        }
-    }
-    out
-}
-
-/// Nothing for a file that can't be read, because a check knows nothing of those either.
-priv fn declared_in(path: str, lang: Lang, names: Set<str>) -> Vec<(Lang, str)> needs { std.sys.Fs } {
-    let text = try { read_file(path)? } catch {
-        Stop { .. } | std.Malformed { .. } | std.sys.IoError { .. } => return []
-    }
-    if mentions_any(text, names) { read_code(lang, path, move text, false).declared_as(names) } else { [] }
+    let code = bytes_of(full) ?? return .None
+    .Some(read_code(lang, path, code.to_str() catch { std.Malformed { .. } => return .None }, false))
 }
 
 priv fn languages_of(paths: Vec<str>) -> Vec<Lang> {
@@ -363,37 +285,18 @@ pub fn scan_listed(move p: Program, place: Place, wanted: Vec<str>, use_too: Vec
             let _ = anchored.insert(r)
         }
     }
-    // Reading declarations and listing the rest of the project both take a while, and neither needs the other.
-    let needs_project = p.needs_project()
-    let (paths, asked) = scope {
-        let listing = fork { paths_to_read(needs_project, place, wanted) }
-        if p.asks_for_types {
-            p.libraries.declarations.read(languages_of(wanted))
-        }
-        listing.join_ok()
+    let asked: Set<str> = Set.new()
+    for w in wanted {
+        let _ = asked.insert(w.clone())
     }
     if p.asks_for_types {
-        p.libraries.declarations.read(languages_of(paths))
+        p.libraries.declarations.read(languages_of(wanted))
     }
-    // Files are checked before it's known what the project declares, and some again after that.
-    p.libraries.learn([])
     // Those that can find something in the files that were asked about while they check another one.
     let from_afar = [r for r in running if p.reports_elsewhere(r)]
-    // Which rules run on each file that's read.
-    let rules = [if !asked.contains(f) { from_afar.clone() } else if Lang.from_path(f) == .Some(.Kotlin) { kotlin.rules.clone() } else { swift.rules.clone() } for f in paths]
-    let all = std.tasks.for_n_bounded(paths.len(), FILES_AT_ONCE, { i => read_source(p, place.root, paths[i], rules[i], anchored) })
-    // What looked like a library's function can be the project's own. Few files have such a call, so they're read again.
-    let names = [std.mem.take(mut all[i].names) for i in 0..all.len()]
-    // Without rules that need it, the rest of the project wasn't read.
-    let again = p.learn_names(names, p.libraries.declarations.search_rest(names, paths, place, needs_project || place.path == place.root))
-    let at_again: u64 = 0
-    for r in move std.tasks.for_n_bounded(again.len(), FILES_AT_ONCE, { i =>
-        let k = again[i]
-        if all[k].file is .Some(f) { check_source(p, f.clone(), rules[k], anchored) } else { read_source(p, place.root, paths[k], rules[k], anchored) }
-    }) {
-        all[again[at_again]] = r
-        at_again += 1
-    }
+    let on = Running { kotlin: kotlin.rules.clone(), swift: swift.rules.clone(), from_afar: from_afar.clone(), anchored: anchored.clone() }
+    let sources = read_for(mut p, place, wanted, asked, on)
+    let paths = sources.paths
     let read: Set<str> = Set.new()
     // By the places of the files in `paths`.
     let found: Vec<Vec<Hit>> = []
@@ -404,7 +307,10 @@ pub fn scan_listed(move p: Program, place: Place, wanted: Vec<str>, use_too: Vec
     // The places of the files that something can be found in from others.
     let reported: Map<str, u64> = Map.new()
     let skipped: Set<str> = Set.new()
-    for r in move all {
+    // The places of the files that there's a glance at, by their numbers.
+    let glanced: Vec<u64> = []
+    let snapshots = Snapshots { root: place.root.clone() }
+    for r in move sources.reads {
         let at = found.len()
         if asked.contains(paths[at]) {
             out.files.push(r.path.clone())
@@ -428,17 +334,27 @@ pub fn scan_listed(move p: Program, place: Place, wanted: Vec<str>, use_too: Vec
                 }
             }
         }
-        if r.is_needed && r.file is .Some(f) {
+        if r.file is .Some(f) {
             files.push(f)
             places.push(at)
+        }
+        if r.lang is .Some(_) {
+            glanced.push(at)
+            snapshots.all.push(r.snapshot)
         }
         if r.glance is .Some(one) {
             glances.push(one)
         }
         found.push(r.hits)
     }
-    let learning = p.start_learning(move glances)
+    let learning = sources.learning ?? p.start_learning(move glances, move sources.rivals)
     for f in move files {
+        p.hold(f)
+    }
+    // An alias can also be what makes something in a file matter to others.
+    let more = [(n, std.path.relative(place.root, paths[glanced[n]])) for n in p.left_to_hold()]
+    for f in move snapshots.read_again(more) {
+        places.push(glanced[p.number_of(f.path)])
         p.hold(f)
     }
     while p.next_to_find(mut learning) is .Some(matchers) {
@@ -448,7 +364,7 @@ pub fn scan_listed(move p: Program, place: Place, wanted: Vec<str>, use_too: Vec
                 let answers = Answers.new()
                 tried(p.finds_in(matchers, p.files[finds.left[i]], mut answers), answers)
             })
-            finds.take_in(move round, mut p, place.root)
+            finds.take_in(move round, mut p, mut snapshots)
         }
         p.take_in(mut learning, [f for one in move finds.all if one is .Some(f)])
     }
@@ -462,24 +378,56 @@ pub fn scan_listed(move p: Program, place: Place, wanted: Vec<str>, use_too: Vec
             let _ = skipped.insert(p.definitions[i].name.clone())
         }
     }
-    let others = Results.new<(Vec<Hit>, bool)>(places.len())
+    // Whatever asked about a name that's an alias, or took something of the project for a library's, is checked again. Most files with those don't have to be held for it.
+    let again: Set<u64> = Set.new()
+    // The numbers of those files, by their places.
+    let unheld: Map<u64, u64> = Map.new()
+    for n in 0..glanced.len() {
+        let at = glanced[n]
+        if p.is_unsettled(n) && asked.contains(paths[at]) {
+            let _ = again.insert(at)
+            if !snapshots.failed.contains(n) {
+                unheld.insert(at, n)
+            }
+            found[at] = [h for h in move std.mem.take(mut found[at]) if !p.follows_aliases(h.order)]
+        }
+    }
+    let held = places.len()
+    for at in places {
+        let _ = unheld.remove(at)
+    }
+    places.append_move(unheld.keys_view().to_vec())
+    let others = Results.new<(Vec<Hit>, str)>(places.len())
     while !others.left.is_empty() {
         let round = std.tasks.for_n_bounded(others.left.len(), FILES_AT_ONCE, { i =>
             let k = others.left[i]
+            let at = places[k]
             let answers = Answers.new()
-            let hits = hits_in(p, [r for r in rules[places[k]] if p.takes_others(r) && p.can_tell(r)], anchored, p.files[k], mut answers)
-            tried((hits, answers.is_partial), answers)
+            let is_again = again.contains(at)
+            let running = [r for r in on.on(paths[at], asked.contains(paths[at])) if if p.takes_others(r) { k < held && p.can_tell(r) } else { is_again && p.follows_aliases(r) }]
+            let hits: Vec<Hit> = []
+            if k < held {
+                hits = hits_in(p, running, anchored, p.files[k], mut answers)
+            } else {
+                match snapshots.same_file(unheld.lookup(at) ?? NONE, std.path.relative(place.root, paths[at])) {
+                    .Ok(f) => {
+                        hits = hits_in(p, running, anchored, f, mut answers)
+                    }
+                    .Err(why) => return tried((hits, why), answers)
+                }
+            }
+            tried((hits, if answers.is_partial { TOO_MANY } else { "" }), answers)
         })
-        others.take_in(move round, mut p, place.root)
+        others.take_in(move round, mut p, mut snapshots)
     }
     // Calls from several files can lead to the same function.
     let seen: Set<(u64, u64, u64)> = Set.new()
     let at: u64 = 0
     for one in move others.all {
-        let (hits, is_partial) = one ?? ([], false)
-        let path: view str = p.files[at].path
-        if is_partial && read.remove(path) {
-            out.partial.push(Partial { place: "$path:1", why: TOO_MANY })
+        let (hits, problem) = one ?? ([], "")
+        let path = std.path.relative(place.root, paths[places[at]])
+        if !problem.is_empty() && read.remove(path) {
+            out.partial.push(Partial { place: "$path:1", why: problem })
         }
         if from_afar.is_empty() {
             found[places[at]].append_move(hits)
@@ -494,6 +442,13 @@ pub fn scan_listed(move p: Program, place: Place, wanted: Vec<str>, use_too: Vec
         }
         at += 1
     }
+    // What couldn't be used again is left out of everything above, and others can depend on it.
+    for n in snapshots.failed.keys_view() {
+        let path = std.path.relative(place.root, paths[glanced[n]])
+        if read.remove(path) || !asked.contains(paths[glanced[n]]) {
+            out.partial.push(Partial { place: "$path:1", why: snapshots.failed.lookup(n) ?? "" })
+        }
+    }
     for hits in move found {
         hits.sort_by({ a, b => a.order.cmp(b.order) })
         out.hits.append_move(hits)
@@ -504,7 +459,8 @@ pub fn scan_listed(move p: Program, place: Place, wanted: Vec<str>, use_too: Vec
         let file = ignores[k].path.clone()
         let is_missing = !file.is_empty() && !(std.sys.Fs.exists(std.path.join(place.root, file)) ?? true)
         let is_read = if file.is_empty() { place.path == place.root && out.partial.is_empty() } else { read.contains(file) }
-        if !used[k] && !skipped.contains(ignores[k].rule) && (is_read || is_missing) {
+        let can_miss = !snapshots.failed.is_empty() && p.find(ignores[k].rule) is .Some(r) && (p.takes_others(r) || p.follows_aliases(r))
+        if !used[k] && !skipped.contains(ignores[k].rule) && ((is_read && !can_miss) || is_missing) {
             out.stale.push("$IGNORE_FILE:${ignores[k].line}")
         }
     }

@@ -1,0 +1,475 @@
+namespace mop
+
+// A scan only checks a file again when an alias could change what its rules say. Here every rule also runs on every file
+// with all aliases known, and the scan has to find the same. So does a scan of only one file or directory.
+
+/// Rules `team.r0`, `team.r1` and so on, one for each of the conditions.
+priv fn rules_for(conditions: Vec<str>) -> str {
+    let out = ""
+    for i in 0..conditions.len() {
+        out.push("rule team.r$i {\nfiled 2026-12-31\nreason \"r\"\nwhen {\n${conditions[i]}\n}\ninfo at Found \"m\"\nkotlin { bad \"x\" }\nswift { bad \"x\" }\n}\n")
+    }
+    out
+}
+
+/// What a scan finds, as `path:line rule`, sorted.
+priv fn scanned(root: str, place: str, rules: str) -> Vec<str> needs { std.sys.Fs, std.tasks.Tasks } fails { Stop, Problem, BadDefinition, std.sys.IoError, std.Malformed } {
+    let s = scan(Program.link(parse_definitions(rules)?)?, locate(root, place)?, [], false)?
+    assert s.partial.is_empty()
+    let out = ["${h.path}:${h.line} ${h.rule}" for h in s.hits]
+    out.sort()
+    out
+}
+
+/// The same from running every rule on every file after everything is known.
+priv fn resolved_fully(files: Vec<(str, str)>, rules: str) -> Vec<str> fails { Problem, BadDefinition } {
+    let p = Program.link(parse_definitions(rules)?)?
+    let running = [i for i in 0..p.definitions.len() if p.definitions[i].report is .Some(_)]
+    p.run_only(running)
+    let read = [read_code(Lang.from_path(path) ?? .Kotlin, path, code.clone(), false) for (path, code) in files]
+    p.learn(read)
+    let out: Vec<str> = []
+    for f in read {
+        for r in running {
+            for hit in p.run(r, f) {
+                out.push("${f.path}:${position(f.src, f.entities[hit.entity].at()).0} ${p.definitions[r].name}")
+            }
+        }
+    }
+    out.sort()
+    out
+}
+
+/// Checks that scans of the project, and of each directory and file in it, find their part of `expected`.
+priv fn finds_everywhere(root: str, files: Vec<(str, str)>, rules: str, expected: Vec<str>) needs { std.sys.Fs, std.tasks.Tasks } fails { Stop, Problem, BadDefinition, std.sys.IoError, std.Malformed } {
+    let places: Vec<str> = ["."]
+    for (path, _) in files {
+        places.push(path.clone())
+        let dir = path[..std.text.rfind(path, "/") ?? 0].clone()
+        if !dir.is_empty() && !places.contains(dir) {
+            places.push(dir)
+        }
+    }
+    for place in places {
+        let found = scanned(root, place, rules)?
+        let part = [h.clone() for h in expected if place == "." || h.starts_with("$place:") || h.starts_with("$place/")]
+        if found != part {
+            let _ = dbg("$place\n$rules\nfound ${std.text.join(found, ", ")}\nexpected ${std.text.join(part, ", ")}")
+        }
+        assert found == part
+    }
+}
+
+/// Compares both for each condition alone, because a file that one rule needs checked again is checked for all of them,
+/// and then for all at once. Gives the lines that each condition finds.
+priv fn same_either_way(files: Vec<(str, str)>, conditions: Vec<str>) -> Vec<str> needs { std.sys.Fs, std.sys.Env, std.tasks.Tasks } fails { Stop, Problem, BadDefinition, std.sys.IoError, std.Malformed } {
+    let dir = std.r#test.TempDir.with_prefix("mop")?
+    defer std.r#test.TempDir.close_quiet(move dir)
+    let root = portable(dir.path())
+    std.sys.Fs.make_dir_all(std.path.join(root, ".mop"))?
+    for (path, code) in files {
+        let full = std.path.join(root, path)
+        std.sys.Fs.make_dir_all(std.path.parent(full) ?? root)?
+        std.sys.write_text(full, code)?
+    }
+    let out: Vec<str> = []
+    for c in conditions {
+        let rules = rules_for([c.clone()])
+        let expected = resolved_fully(files, rules)?
+        finds_everywhere(root, files, rules, expected)?
+        out.push(std.text.join([h.replace(" team.r0", "") for h in expected], " "))
+    }
+    let rules = rules_for(conditions)
+    finds_everywhere(root, files, rules, resolved_fully(files, rules)?)?
+    out
+}
+
+/// How many conditions `comparisons` gives for each operand.
+const WAYS: u64 = 10
+
+/// Every way to compare the type of a property or function with `nullable` and then with each of these, and the opposite. The
+/// last two are only about types that aren't written.
+priv fn comparisons(operands: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    let all: Vec<str> = ["nullable"]
+    all.append_move(operands.clone())
+    for o in all {
+        for (kind, verb, unless) in [
+            ("property", "typed", ""), ("property", "returns", ""), ("function", "returns", "")
+            ("property", "typed", "\nnot Found has type Type"), ("function", "returns", "\nnot Found has result Result")
+        ] {
+            out.push("Found is $kind\nFound $verb $o$unless")
+            out.push("Found is $kind\nnot Found $verb $o$unless")
+        }
+    }
+    out
+}
+
+/// A file for each declaration, so that one that's checked again doesn't hide another that isn't.
+priv fn one_each(start: str, ending: str, declarations: Vec<str>) -> Vec<(str, str)> {
+    [("use$i.$ending", "$start${declarations[i]}\n") for i in 0..declarations.len()]
+}
+
+test "a local Kotlin class only hides names from its declaration onwards" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let files: Vec<(str, str)> = [
+            ("lib/Types.kt", "package labels\ntypealias Label = String")
+            ("app/Use.kt", "package labels\nfun f() {\nval before: Label = \"\"\nclass Label { val self: Label? = null }\nval after: Label = Label()\n}")
+        ]
+        let found = same_either_way(files, ["Found is property\nFound typed \"String\"", "Found is property\nnot Found typed \"String\""])?
+        assert found == ["app/Use.kt:3", "app/Use.kt:4 app/Use.kt:5"]
+    }
+}
+
+/// Whether the only property, on line 3 of `use.kt`, is found by each condition.
+priv fn found_marks(found: Vec<str>) -> str {
+    std.text.join([if h == "use.kt:3" { "x" } else { "-$h" } for h in found], " ")
+}
+
+/// For each of these names, that a property is typed that and then that it isn't.
+priv fn typed_as(names: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    for n in names {
+        out.push("Found is property\nFound typed \"$n\"")
+        out.push("Found is property\nnot Found typed \"$n\"")
+    }
+    out
+}
+
+test "a Kotlin alias in a class has the class in its full name" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let names = typed_as(["p.Value", "p.Box.Value", "Value", "String", "Box.Value"])
+        let box = "package p\nclass Box { typealias Value = String }"
+        // In the same file, in another one, and through imports.
+        let one: Vec<(str, str)> = [("use.kt", "package p\nclass Box { typealias Value = String }\nval x: Box.Value = \"\"\nclass Value")]
+        assert found_marks(same_either_way(one, names)?) == "- x x - x - x - x -"
+        for (use, is_written) in [
+            ("package p\n\nval x: Box.Value = \"\"", true), ("package q\nimport p.*\nval x: Box.Value = \"\"", true)
+            ("package q\nimport p.Box\nval x: Box.Value = \"\"", true), ("package q\nimport p.Box as B\nval x: B.Value = \"\"", false)
+            ("package q\nimport p.Box.Value\nval x: Value = \"\"", false), ("package q\nimport p.Box.Value as V\nval x: V = \"\"", false)
+            ("package q\n\nval x: p.Box.Value = \"\"", false)
+        ] {
+            let found = same_either_way([("use.kt", use.clone()), ("lib/Box.kt", box.clone())], names)?
+            assert found_marks(found) == "- x x - x - x - ${if is_written { "x -" } else { "- x" }}"
+        }
+    }
+}
+
+test "a bare name of a Kotlin alias isn't taken for one in the package or an import" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let files: Vec<(str, str)> = [
+            ("box.kt", "package p\nimport q.Other as V\nclass Box {\ntypealias Value = String\ntypealias V = Value\nval a: Value = \"\"\nval b: V = \"\"\nval c = a\n}\nval d: V = x")
+            ("more/other.kt", "package q\nimport p.*\ntypealias Top = Box.Value\nval e: Top = \"\"\nval f: Value = x")
+            ("more/plain.kt", "package p\nclass Value\nval g: Value = Value()")
+        ]
+        assert same_either_way(files, ["Found is property\nFound typed $t" for t in ["\"p.Value\"", "\"p.Box.Value\"", "\"q.Other\"", "\"p.Box.V\"", "\"q.Top\"", "\"p.Top\"", "\"q.Value\"", "/^Value$/", "/^Box\\.Value$/"]])? == [
+            "more/other.kt:5 more/plain.kt:3", "box.kt:6 box.kt:7 box.kt:8 more/other.kt:4", "box.kt:10", "box.kt:7", "more/other.kt:4", ""
+            "more/other.kt:5", "box.kt:6 box.kt:7 box.kt:8 more/other.kt:4 more/other.kt:5 more/plain.kt:3", "more/other.kt:4"
+        ]
+    }
+}
+
+test "a safe cast and its copy are nullable even when the target isn't" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        for (ext, code) in [
+            ("kt", "val a: Any = 1\nval b = a as? Label\nval c = b\nval d = a as Label")
+            ("swift", "let a: Any = 1\nlet b = a as? Label\nlet c = b\nlet d = a as! Label")
+        ] {
+            let path = "app/Use.$ext"
+            let files: Vec<(str, str)> = [("lib/Types.$ext", "typealias Label = String"), (path.clone(), code.clone())]
+            let found = same_either_way(files, [
+                "Found is property\nFound typed nullable", "Found is property\nFound typed \"String\""
+                "Found is type\nFound is nullable", "Found is property\nFound is nullable"
+                "Found is property\nFound typed nullable\nnot Found has type Type", "Found is property\nnot Found typed nullable"
+            ])?
+            assert found == ["$path:2 $path:3", "$path:2 $path:3 $path:4", "", "", "$path:2 $path:3", "$path:1 $path:4"]
+        }
+    }
+}
+
+test "if let takes only one null away" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        // As `swiftc -dump-ast` has it, `c` is a `Saved` and not a `String`.
+        let files: Vec<(str, str)> = [
+            ("app/Use.swift", "func f(a: Any, b: Saved) {\nif let c = a as? Saved { let d = c }\nif let e = a as? String { let g = e }\nguard let h = b else { return }\nlet i = h\nlet j = a as? Saved\nwhile let k = j { }\nif let l = a as? Name { }\n}")
+            ("lib/Types.swift", "typealias Saved = Name?\ntypealias Name = String")
+        ]
+        let found = same_either_way(files, ["Found is property\n$c" for c in ["Found typed nullable", "not Found typed nullable", "Found typed \"String\"", "Found is nullable"]])?
+        assert found == [
+            "app/Use.swift:2 app/Use.swift:2 app/Use.swift:6 app/Use.swift:7", "app/Use.swift:3 app/Use.swift:3 app/Use.swift:4 app/Use.swift:5 app/Use.swift:8"
+            "app/Use.swift:2 app/Use.swift:2 app/Use.swift:3 app/Use.swift:3 app/Use.swift:4 app/Use.swift:5 app/Use.swift:6 app/Use.swift:7 app/Use.swift:8", ""
+        ]
+    }
+}
+
+test "the first look never leaves out what the whole project says" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        // Several aliases and types have each name, so which one is meant depends on where it's written.
+        let files = one_each("package client\nimport api.*\n", "kt", ["val a: Made", "val a: Made<Int>", "val a: Box<Int>", "val a: Item", "val a: Turn<Item, Int>", "val a: Loop", "val a: Call<Item>"])
+        files.push(("api.kt", "package api\nimport one.Item as Kept\nimport two.*\ntypealias Made = Item\ntypealias Box<T> = Pair<Kept, T>\ntypealias Turn<A, B> = Box<Call<A>>\ntypealias Call<T> = () -> Box<T>\ntypealias Loop = Back\ntypealias Back = Loop?\n"))
+        files.push(("one.kt", "package one\ntypealias Item = String?\n"))
+        files.push(("two.kt", "package two\ntypealias Item = Int\ntypealias Pair<A, B> = B\n"))
+        files.push(("other/three.kt", "package three\ntypealias Item = Long\ntypealias Pair<A, B> = A\n"))
+        let operands: Vec<str> = ["\"String\"", "\"Int\"", "\"Long\"", "\"Item\"", "function-type"]
+        let found = same_either_way(files, comparisons(operands))?
+        assert found[0] == "use5.kt:3"
+        // `Int`, through an alias that only its package has.
+        assert found[2 * WAYS] == "use0.kt:3 use2.kt:3"
+        files.push(("hides.kt", "package api\nclass Pair<A, B>\n"))
+        assert same_either_way(files, comparisons(operands))?[2 * WAYS] == "use0.kt:3"
+    }
+}
+
+test "a scan carries what an argument says through generic aliases in other files" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let files = one_each("package client\nimport api.*\n", "kt", [
+            "val a: Same<Text?>", "val a: Maybe<Int>", "val a: Same<Same<Name>>", "val a: Load<Maybe<Int>>", "val a: Load<Text>"
+            "val a: Flip<Text, Int>", "val a: Flip<Int, Text>", "val a: Same<T>", "val a: Same<Text, Int>"
+        ])
+        files.push(("api.kt", "package api\nimport more.Flip as Turn\ntypealias Text = String\ntypealias Name = Text?\ntypealias Same<T> = T\ntypealias Maybe<T> = T?\ntypealias Load<T> = () -> Same<T>\ntypealias Flip<A, B> = Turn<B, A>\n"))
+        files.push(("more.kt", "package more\ntypealias Flip<A, B> = B\n"))
+        let found = same_either_way(files, ["Found is property\n$c" for c in ["Found typed nullable", "Found typed \"String\"", "not Found typed \"String\"", "Found typed \"Int\"", "Found returns \"Int\"", "Found returns \"String\"", "Found typed \"A\"", "Found typed \"T\""]])?
+        assert found == [
+            "use0.kt:3 use1.kt:3 use2.kt:3", "use0.kt:3 use2.kt:3 use5.kt:3"
+            "use1.kt:3 use3.kt:3 use4.kt:3 use6.kt:3 use7.kt:3 use8.kt:3", "use1.kt:3 use6.kt:3", "use3.kt:3", "use4.kt:3", "", "use7.kt:3"
+        ]
+    }
+}
+
+test "overloads with the same result keep its alias and nullability" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        for (ext, code) in [
+            ("kt", "fun convert(x: Int): Label = \"\"\nfun convert(x: String): Label = \"\"\nval foo = convert(1)\nval bar = convert(\"hi\")\nval copy = foo")
+            ("swift", "func convert(_ x: Int) -> Label { \"\" }\nfunc convert(_ x: String) -> Label { \"\" }\nlet foo = convert(1)\nlet bar = convert(\"hi\")\nlet copy = foo")
+        ] {
+            let use = "app/Use.$ext"
+            let all = "$use:3 $use:4 $use:5"
+            let conditions = ["Found is property\n$c" for c in ["Found typed \"Label\"", "Found typed \"String\"", "Found typed nullable", "Found is nullable", "not Found typed nullable"]]
+            let alias = "typealias Label = String?"
+            assert same_either_way([(use.clone(), code.clone()), ("lib/Types.$ext", alias.clone())], conditions)? == [all.clone(), all.clone(), all.clone(), "", ""]
+            assert same_either_way([(use.clone(), "$code\n$alias")], conditions)? == [all.clone(), all.clone(), all.clone(), "", ""]
+        }
+    }
+}
+
+test "a shared result name alone doesn't settle generic arguments, scope or nullability" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let files: Vec<(str, str)> = [
+            ("lib/Types.swift", "typealias Same<T> = T\ntypealias Label = String?")
+            ("app/Use.swift", """
+                func a(_ x: Int) -> Same<String> { "" }
+                func a(_ x: Bool) -> Same<Int> { 1 }
+                let first = a(1)
+                func b(_ x: Int) -> String? { nil }
+                func b(_ x: Bool) -> String { "" }
+                func b(_ x: Float) -> String? { nil }
+                let second = b(1)
+                func c(_ x: Int) -> Label { nil }
+                struct S {
+                    typealias Label = Int
+                    func c(_ x: Bool) -> Label { 1 }
+                    func f() { let third = c(true) }
+                }
+                """)
+        ]
+        let found = same_either_way(files, ["Found is property\nFound typed $t" for t in ["\"String\"", "\"Int\"", "nullable", "\"Same\"", "\"Label\""]])?
+        assert found == ["app/Use.swift:7", "", "", "app/Use.swift:3", "app/Use.swift:12"]
+    }
+}
+
+test "a scan finds what full resolution does in Kotlin" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let files = one_each("package client\nimport api.User as Login\nimport api.*\n", "kt", [
+            "val a: Login", "val a: api.User", "val a: Secret", "val a: Both", "val a: Plain", "val a: Loop"
+            "val a: Maker<User>", "val a: Same<User>", "val a: Same<Same<Text>>", "val a: Make", "val a: Deep"
+            "val a = Login()\nval b = a", "fun a(): User = x\nfun b() = a()", "fun a(): Make = x"
+            "class C<User> { val a: User }", "class C { typealias User = Int\nval a: User }", "private typealias Text = Int\nval a: Text", "fun a(): Make = x\nfun b() = a()"
+        ])
+        files.push(("api.kt", "package api\nimport data.Saved as Kept\ntypealias User = Kept\nprivate typealias Secret = String\ntypealias Both = String\ntypealias Loop = Back\ntypealias Back = Loop\ntypealias Text = String\ntypealias Same<T> = T\ntypealias Maker<T> = (Int) -> T\ntypealias Make = Maker<User>\ntypealias Deep = () -> Make\n"))
+        files.push(("data.kt", "package data\ntypealias Saved = String?\n"))
+        files.push(("other.kt", "package api\nclass Both\n"))
+        let found = same_either_way(files, comparisons(["\"String\"", "\"User\"", "\"data.Saved\"", "\"Int\"", "/^(Str|Back)/", "function-type"]))?
+        // Both could be wrong in the same way, so some of it is written out.
+        assert found[0] == "use0.kt:4 use1.kt:4 use11.kt:4 use11.kt:5 use7.kt:4"
+        assert found[WAYS] == "use0.kt:4 use1.kt:4 use11.kt:4 use11.kt:5 use7.kt:4 use8.kt:4"
+        assert found[WAYS + 2] == "use6.kt:4 use9.kt:4"
+        // Types that aren't written: `String` and `nullable` for a property and a function, and a function type.
+        assert found[6] == "use11.kt:4 use11.kt:5" && found[8] == "use12.kt:5"
+        assert found[WAYS + 6] == found[6] && found[WAYS + 8] == found[8]
+        assert found[6 * WAYS + 8] == "use17.kt:5"
+    }
+}
+
+test "a scan of some files finds what full resolution does for names in backticks" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let conditions = comparisons(["\"String\"", "\"My Type\"", "\"Key\""])
+        // Each is a project of its own, because one alias that's found can lead to the others in its file.
+        for (use, aliases, hides) in [
+            ("val a: `My Type` = `My Type`()", "typealias `My Type` = String", "package client\nclass `My Type`")
+            ("val a: `a.Key` = x", "typealias `a.Key` = String", "package client\nclass `a.Key`")
+            // What the name leads to isn't in the file that's checked.
+            ("val a: `My Type` = x", "typealias `My Type` = Key\ntypealias Key = String", "package api\nclass Key")
+            ("val a: `a.Name` = x", "typealias `a.Name` = Key\ntypealias Key = String", "package api\nclass Key")
+            ("val a: Name = x", "typealias Name = `My Type`\ntypealias `My Type` = String", "package api\nclass `My Type`")
+        ] {
+            let files: Vec<(str, str)> = [("app/Use.kt", "package client\nimport api.*\n$use\n"), ("lib/Api.kt", "package api\n$aliases\n")]
+            // The first condition after those with `nullable` is that a property is typed `String`.
+            assert same_either_way(files, conditions)?[WAYS] == "app/Use.kt:3"
+            files.push(("more/Hides.kt", "$hides\n"))
+            assert same_either_way(files, conditions)?[WAYS] == ""
+        }
+    }
+}
+
+test "a class right after a byte order mark still hides an alias" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let mark = "\u{FEFF}"
+        for (ext, hides) in [("kt", "${mark}class Key"), ("swift", "${mark}class Key { }")] {
+            let (start, use) = if ext == "kt" { ("package api\n", "import api.*\nval x: Key = Key()") } else { ("", "\nlet x: Key = Key()") }
+            let files: Vec<(str, str)> = [("Alias.$ext", "${start}typealias Key = String"), ("Use.$ext", use.clone())]
+            let conditions: Vec<str> = ["Found is property\nFound typed \"String\""]
+            assert same_either_way(files, conditions)? == ["Use.$ext:2"]
+            // `Key.kt` has no package, so the class is in the one that `Use.kt` is in.
+            files.push(("Key.$ext", hides.clone()))
+            assert same_either_way(files, conditions)? == [""]
+        }
+    }
+}
+
+test "only what could be a name makes a file worth parsing" {
+    let names: Set<str> = Set.new()
+    let _ = names.insert("Key")
+    for (code, could) in [
+        ("\u{FEFF}class Key", true), ("\u{A0}class Key", true), ("•class Key", true), ("class\u{A0}Key", true), ("class Key\u{A0}{ }", true)
+        ("class Key…", true), ("class\n#if DEBUG\nKey", true), ("éclass Key", true), ("class Größe", true), ("class Key$", true), ("class $$Key", true)
+        ("// größer\nclass Other { val a: Key }", false), ("val a = Key::class.java", false), ("class Other { val ä: Key }", false)
+    ] {
+        assert could_declare(code, names) == could
+    }
+}
+
+test "a scan finds what full resolution does in Swift" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let files = one_each("", "swift", [
+            "let a: Pair", "let a: Secret", "let a: Both", "let a: Box.Value", "let a: Plain", "let a: Loop"
+            "let a: Maker<Pair>", "let a: Same<Pair>", "let a: Make", "let a: Deep", "let a = Made()\nlet b = a"
+            "func a() -> Pair { x }", "func a() -> Make { x }"
+            "struct S<Pair> { let a: Pair }", "struct S { typealias Pair = Int\nlet a: Pair }", "private typealias Secret = Pair\nlet a: Secret"
+            "func f() { typealias Pair = Int\nlet a: Pair = x }\nlet b: Pair"
+        ])
+        files.push(("a.swift", "typealias Pair = (Int, Int)?\nfileprivate typealias Secret = Pair\ntypealias Both = Pair\nstruct Box { typealias Value = Pair }\ntypealias Loop = Back\ntypealias Back = Loop\ntypealias Made = View\n"))
+        files.push(("b.swift", "typealias Both = Int\ntypealias Same<T> = T\ntypealias Maker<T> = (Int) -> T\ntypealias Make = Maker<Pair>\ntypealias Deep = () -> Make\n"))
+        let found = same_either_way(files, comparisons(["tuple", "function-type", "\"View\"", "\"Pair\"", "\"Int\"", "/^(Vi|Back)/"]))?
+        assert found[0] == "use0.swift:1 use15.swift:2 use16.swift:3 use3.swift:1 use7.swift:1"
+        assert found[WAYS] == found[0]
+        assert found[WAYS + 2] == "use6.swift:1 use8.swift:1"
+        // `View` isn't written. A function in Swift always has a result.
+        assert found[3 * WAYS + 6] == "use10.swift:1 use10.swift:2"
+        for i in 0..found.len() {
+            assert i % WAYS < 8 || found[i].is_empty()
+        }
+    }
+}
+
+test "a scan carries generic arguments through sibling aliases" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let files: Vec<(str, str)> = [
+            ("lib/Box.swift", "struct Box<T> { typealias Value = T\ntypealias Copy = Value\ntypealias Maker = () -> Value }")
+            ("app/Use.swift", "let indirect: Box<Int>.Copy = 1\nlet make: Box<String>.Maker = { \"\" }")
+        ]
+        assert same_either_way(files, ["Found is property\nFound typed \"Int\"", "Found is property\nFound returns \"String\""])? == ["app/Use.swift:1", "app/Use.swift:2"]
+    }
+}
+
+test "a scan keeps more than 32 comparisons apart" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        // Ten uses per file keeps the number of single-file scans small.
+        let files = one_each("", "swift", [std.text.join(["let a$j: A${i * 10 + j}" for j in 0..10], "\n") for i in 0..7])
+        files.push(("aliases.swift", std.text.join(["typealias A$i = B$i\ntypealias B$i = C$i" for i in 0..70], "\n")))
+        let found = same_either_way(files, ["Found is property\nFound typed \"C$i\"" for i in 0..70])?
+        assert found == ["use${i / 10}.swift:${i % 10 + 1}" for i in 0..70]
+    }
+}
+
+test "a scan follows matchers that compare types like full resolution does" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let types = ["Pair", "Chain", "Same<Pair>", "Plain", "Number", "Loop", "Secret", "Box.Value", "String"]
+        let files: Vec<(str, str)> = []
+        for i in 0..types.len() {
+            files.push(("made$i.swift", "func make$i() -> ${types[i]} { x }\n"))
+            files.push(("use$i.swift", "func use$i() { make$i() }\n"))
+            // Here the type is what makes the file matter, and what's called is always the same.
+            files.push(("both$i.swift", "func both$i() -> ${types[i]} { log() }\n"))
+        }
+        files.push(("log.swift", "func log() -> Chain { x }\n"))
+        files.push(("aliases.swift", "typealias Pair = String?\ntypealias Chain = Next\ntypealias Next = Pair\ntypealias Same<T> = T\ntypealias Number = Int\ntypealias Loop = Back\ntypealias Back = Loop\nprivate typealias Secret = String\nstruct Box { typealias Value = Pair }\n"))
+        let matcher = "matcher team.text(Fun) {\nreason \"r\"\nwhen {\nFun is function\nFun returns \"String\"\n}\n}\n"
+        let dir = std.r#test.TempDir.with_prefix("mop")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = portable(dir.path())
+        std.sys.Fs.make_dir_all(std.path.join(root, ".mop"))?
+        for (path, code) in files {
+            std.sys.write_text(std.path.join(root, path), code)?
+        }
+        // What the matcher finds in each file with all aliases known.
+        let texts = [h[4..h.find(".")?].clone() for h in resolved_fully(files, rules_for(["Found is function\nFound returns \"String\""]))? if h.starts_with("made")]
+        assert texts == ["0", "1", "2", "7", "8"]
+        let uses = ["use$t.swift:1 team.r0" for t in texts]
+        let both = ["both$t.swift:1 team.r0" for t in texts]
+        for (condition, expected) in [
+            ("Home contains call Found\nHome named /^use/\nFound calls team.text", uses.clone())
+            ("Found contains call Call\nFound named /^use/\nCall calls Made\nMade returns \"String\"", uses)
+            ("Found returns \"String\"\nFound contains call Call\nCall calls team.text", both.clone())
+            ("Found returns \"String\"\nFound contains call Call\nCall calls Made\nMade returns nullable", both)
+        ] {
+            let found = scanned(root, ".", "$matcher${rules_for([condition.clone()])}")?
+            if found != expected {
+                let _ = dbg("${condition.clone()}\nfound ${std.text.join(found, ", ")}")
+            }
+            assert found == expected
+        }
+    }
+}
+
+test "a scan follows calls through more files to a type that's an alias" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.with_prefix("mop")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = portable(dir.path())
+        std.sys.Fs.make_dir_all(std.path.join(root, ".mop"))?
+        let files: Vec<(str, str)> = [
+            ("a.kt", "fun first() { middle() }\nfun plain() { other() }\n")
+            ("b.kt", "fun middle() { deep() }\nfun other() { quiet() }\n")
+            ("c.kt", "fun deep(): Name = x\nfun quiet(): Count = x\n")
+            ("d.kt", "class Row {\nconstructor(name: Name) { deep() }\nconstructor(count: Count) { quiet() }\n}\n")
+            ("aliases.kt", "typealias Name = Text\ntypealias Text = String\ntypealias Count = Int\n")
+        ]
+        for (path, code) in files {
+            std.sys.write_text(std.path.join(root, path), code)?
+        }
+        let steps = "Fun is function\nFun contains call Call\nCall calls Next\nNext has body Body\nBody contains call Inner\nInner calls Last\nLast returns \"String\""
+        let matcher = "matcher team.gives(Fun) {\nreason \"r\"\nwhen {\n$steps\n}\n}\n"
+        for (condition, expected) in [
+            (steps.replace("Fun", "Found"), "a.kt:1")
+            ("team.gives(Found)", "a.kt:1")
+            ("Found is function\nnot team.gives(Found)", "a.kt:2 b.kt:1 b.kt:2 c.kt:1 c.kt:2")
+            ("Found is constructor\nFound has parameter Param\nParam typed \"String\"", "d.kt:2")
+            ("Found is constructor\nFound has parameter Param\nnot Param typed \"String\"\nFound contains call Call\nCall calls Made\nMade returns \"Int\"", "d.kt:3")
+        ] {
+            let rules = "$matcher${rules_for([condition.clone()])}"
+            let found = scanned(root, ".", rules)?
+            if std.text.join(found, " ").replace(" team.r0", "") != expected {
+                let _ = dbg("${condition.clone()}\nfound ${std.text.join(found, ", ")}")
+            }
+            assert std.text.join(found, " ").replace(" team.r0", "") == expected
+            assert found == resolved_fully(files, rules)?
+            // One file at a time takes another way to the same.
+            for (path, _) in files {
+                let p = Program.link(parse_definitions(rules)?)?
+                let s = scan(p, locate(root, path)?, [], false)?
+                assert s.partial.is_empty()
+                assert ["${h.path}:${h.line} ${h.rule}" for h in s.hits] == [h.clone() for h in found if h.starts_with("$path:")]
+            }
+        }
+    }
+}

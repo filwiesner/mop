@@ -37,23 +37,26 @@ priv fn properties_that(condition: str, files: Vec<(str, str)>, project: Vec<(st
         }
     }
     let early = names_found(p, read[0])
-    // A scan only looks again at the files that this gives.
-    let again = p.learn_names([names_after_rules(p, f) for f in read])
-    p.learn_from(move [p.glance(f, [0], mut Answers.new()) for f in read], read.clone())
+    p.learn_from(move [glance_after_rules(p, f) for f in read], read.clone())
     let out = names_found(p, read[0])
-    assert again.contains(0) || early == out
+    // A scan only looks again at unsettled files.
+    assert p.is_unsettled(0) || early == out
     out
 }
 
 /// What a scan keeps of a file after it ran the first rule on it.
-priv fn names_after_rules(p: Program, f: SourceFile) -> LibraryNames {
+priv fn glance_after_rules(p: Program, f: SourceFile) -> Glance {
     let answers = Answers.new()
+    let out = p.glance(f, [0], mut answers)
     let _ = p.run_sharing(0, f, mut answers)
-    p.library_names(f, answers)
+    out.take_asked(p, f, answers)
+    out
 }
 
 priv fn names_found(p: Program, f: SourceFile) -> str {
-    std.text.join([f.entities[h.entity].name.clone() for h in p.run(0, f)], " ")
+    let answers = Answers.new()
+    answers.is_early = p.numbers.is_empty()
+    std.text.join([f.entities[h.entity].name.clone() for h in p.run_sharing(0, f, mut answers)], " ")
 }
 
 const USERS: str = """
@@ -167,7 +170,7 @@ test "rules see library types, and what their aliases stand for" {
     let code: Vec<(str, str)> = [("a.kt", "import example.*\nval a = currentUser()\nval b = login()\nval c = done()\nval d = 1")]
     for name in ["User", "example.User"] {
         assert properties_that("Found typed \"$name\"", files, code)? == "a b"
-        assert properties_that("Found inferred \"$name\"", files, code)? == "a b"
+        assert properties_that("Found typed \"$name\"\nnot Found has type Written", files, code)? == "a b"
     }
     assert properties_that("Found typed \"Member\"", files, code)? == "b"
     assert properties_that("Found typed \"example.Login\"", files, code)? == "b"
@@ -223,7 +226,9 @@ test "only rules that ask for types need the project, and a file only when that 
         for (extra, expected) in [("val b = 1", false), ("package app\nfun currentUser() = 1", false), ("fun currentUser() = 1", asks)] {
             let files: Vec<SourceFile> = [calling.clone(), other.clone(), read_code(.Kotlin, "c.kt", extra.clone(), false)]
             assert !files.any({ f => p.glance(f, [0], mut Answers.new()).is_needed })
-            assert p.learn_names([names_after_rules(p, f) for f in files]) == (if expected { [0] } else { [] })
+            p.libraries.learn([])
+            let _ = p.start_learning(move [glance_after_rules(p, f) for f in files])
+            assert [i for i in 0..files.len() if p.is_unsettled(i)] == (if expected { [0] } else { [] })
         }
         let without = Program.link(parse_definitions(text)?)?
         without.run_only([0])
@@ -384,11 +389,13 @@ priv fn contents_of(k: Known) -> Vec<str> {
         some.sort()
         out.push(if some.is_empty() { "$path unclear" } else { std.text.join(some, " | ") })
     }
-    for type in k.types.items_view() {
-        out.push("type $type")
-    }
-    for alias in k.aliases.keys_view() {
-        out.push("alias $alias ${k.aliases.lookup(alias) ?? ""}")
+    for type in k.types.names.by_name.keys_view() {
+        // What it stands for, with the names of everything in that.
+        let (id, code) = (k.alias_named(".$type"), "")
+        if id != NONE && k.type_of_alias(id, mut TypeMemo {}) is .Some(t) && k.types.sources.get_view(t.file) is .Some(source) {
+            code = std.text.join([source.file.entities[i].name.clone() for i in t.at + 1..source.file.entities[t.at].next()], " ")
+        }
+        out.push("type $type $code")
     }
     out.sort()
     out
@@ -543,9 +550,9 @@ test "what can't be read never moves a function out of what it's in, or makes it
 test "a type in the type around a function goes before one from an import" {
     let kotlin: Vec<(str, str)> = [("a.kotlin.mop", "package a\nimport b.User\nimport c.*\nobject Factory {\nclass User\nfun create(): User\nobject In { fun deep(): User }\n}\nclass Broken(: Int)\nfun top(): User\nfun broken(): Broken"), ("c.kotlin.mop", "package c\nclass Broken")]
     assert types_with(kotlin, .Kotlin, "import a.*\nval a = Factory.create()\nval b = Factory.In.deep()\nval c = top()\nval d = broken()") == "a: a.Factory.User, b: a.Factory.User, c: b.User, d: Broken"
-    // In Swift, what the module has goes before every import. Where an alias in a type leads isn't known.
+    // In Swift, what the module has goes before every import.
     let swift: Vec<(str, str)> = [("A.swift.mop", "import struct B.User\nimport struct B.Key\nstruct User {}\nstruct Factory {\nstruct Key {}\nstatic func key() -> Key\nstatic func user() -> User\n}\nstruct Other {\ntypealias User = Int\nstatic func user() -> User\n}\nfunc key() -> Key\nfunc user() -> User")]
-    assert types_with(swift, .Swift, "import A\nlet a = Factory.key()\nlet b = key()\nlet c = user()\nlet d = Other.user()") == "a: A.Factory.Key, b: B.Key, c: A.User, d: User"
+    assert types_with(swift, .Swift, "import A\nlet a = Factory.key()\nlet b = key()\nlet c = user()\nlet d = Other.user()") == "a: A.Factory.Key, b: B.Key, c: A.User, d: A.Other.User"
 }
 
 /// What `A.get()` and `Out.In.get()` give, in a Swift module that also has a `User` of its own.
@@ -558,16 +565,20 @@ test "an alias in a type only matters where code can mean it" {
     assert user_of("struct A {\nstruct User {}\nstatic func get() -> User\n}\n$other") == "a: E.A.User"
     assert user_of("struct A: P {\nstruct User {}\nstatic func get() -> User\n}\n$other") == "a: E.A.User"
     assert user_of("struct A {\nstatic func get() -> User\n}\n$other") == "a: E.User"
-    // It's the alias itself, or could be one that's inherited.
-    for unclear in ["struct A {\ntypealias User = Int\nstatic func get() -> User\n}", "struct A {\nstatic func get() -> User\n}\nextension A {\ntypealias User = Int\n}", "class A: B {\nstatic func get() -> User\n}\n$other", "struct A {\nstatic func get() -> User\n}\nextension A: B {}\n$other", "struct A {\nstatic func get() -> User\n}\nextension E.A {\ntypealias User = Int\n}", "struct A {\nstatic func get() -> User\n}\nextension E.A: B {}\n$other"] {
+    // It's the alias itself.
+    for own in ["struct A {\ntypealias User = Int\nstatic func get() -> User\n}", "struct A {\nstatic func get() -> User\n}\nextension A {\ntypealias User = Int\n}", "struct A {\nstatic func get() -> User\n}\nextension E.A {\ntypealias User = Int\n}"] {
+        assert user_of(own) == "a: E.A.User"
+    }
+    // It could be one that's inherited, or up to whatever follows a protocol.
+    for unclear in ["class A: B {\nstatic func get() -> User\n}\n$other", "struct A {\nstatic func get() -> User\n}\nextension A: B {}\n$other", "struct A {\nstatic func get() -> User\n}\nextension E.A: B {}\n$other", "protocol A {\nassociatedtype User\n}\nextension A {\nstatic func get() -> User\n}"] {
         assert user_of(unclear) == "a: User"
     }
     // The closest one counts.
     assert user_of("struct Out {\ntypealias User = Int\nstruct In {\nstruct User {}\nstatic func get() -> User\n}\n}\n$other") == "b: E.Out.In.User"
-    assert user_of("struct Out {\nstruct User {}\nstruct In {\ntypealias User = Int\nstatic func get() -> User\n}\n}\n$other") == "b: User"
+    assert user_of("struct Out {\nstruct User {}\nstruct In {\ntypealias User = Int\nstatic func get() -> User\n}\n}\n$other") == "b: E.Out.In.User"
     assert user_of("struct Out {\nstruct User {}\nclass In: B {\nstatic func get() -> User\n}\n}\n$other") == "b: User"
     let kotlin = "package e\nobject A {\nclass User\nfun get(): User\n}\nobject B {\ntypealias User = Int\nfun make(): User\n}"
-    assert types_with([("e.kotlin.mop", kotlin)], .Kotlin, "import e.*\nval a = A.get()\nval b = B.make()") == "a: e.A.User, b: User"
+    assert types_with([("e.kotlin.mop", kotlin)], .Kotlin, "import e.*\nval a = A.get()\nval b = B.make()") == "a: e.A.User, b: e.B.User"
 }
 
 test "a type can have the name of a modifier in backticks" {
@@ -613,4 +624,107 @@ test "declarations can be used again, and know nothing of a project" {
     assert property_types(f, Libraries.new(more)) == [".api.User", ".kotlin.collections.List"]
     assert property_types(f, Libraries.new(Declarations.new([]))) == ["", ".kotlin.collections.List"]
     assert property_types(f, Program.empty().libraries) == ["", ".kotlin.collections.List"]
+}
+
+/// Which properties of the first file have each of these types.
+priv fn assert_typed(wanted: Vec<(str, str)>, files: Vec<(str, str)>, project: Vec<(str, str)>) fails { Problem, BadDefinition } {
+    for (type, expected) in wanted {
+        let found = properties_that("Found typed $type", files, project)?
+        let (now, then) = ("$type: $found", "$type: $expected")
+        assert now == then
+    }
+}
+
+const ALIASES: str = """
+    package example
+    import java.util.UUID
+    class User
+    typealias Member = User
+    typealias Guest = Member
+    typealias Id = UUID?
+    typealias Done<T> = (T) -> Member
+    typealias Ring = Round
+    typealias Round = Ring
+    object Session { typealias Owner = User
+        fun owner(): Owner }
+    fun currentUser(): Member
+    fun guest(): Guest
+    fun id(): Id
+    fun done(): Done<Int>
+    fun ring(): Ring
+    """
+
+test "a library's alias is the same where code writes it and where a call gives it" {
+    let files: Vec<(str, str)> = [("a.kotlin.mop", ALIASES.clone())]
+    let code = "import example.*\nval a = currentUser()\nval b: Member = currentUser()\nval c = guest()\nval d: Guest = guest()\nval e = id()\nval f: Id = id()\nval g = ring()\nval h: Ring = ring()\nval i: example.Member = b\nval j = Session.owner()\nval k: Session.Owner = j\nval l = done()\nval m: Done<Int> = done()"
+    assert_typed([
+        ("\"User\"", "a b c d i j k"), ("\"example.User\"", "a b c d i j k"), ("\"Member\"", "a b c d i"), ("\"example.Member\"", "a b c d i"), ("\"Guest\"", "c d"), ("\"Owner\"", "j k"), ("\"example.Session.Owner\"", "j k"),
+        ("\"java.util.UUID\"", "e f"), ("nullable", "e f"), ("\"Round\"", "g h"), ("\"other.User\"", ""), ("/^example\\.User$/", "a b c d i j k"), ("function-type", "l m"),
+    ], files, [("a.kt", code.clone())])?
+    assert properties_that("Found returns \"User\"", files, [("a.kt", code.clone())])? == "l m"
+    // Only what's written has a `type`.
+    assert properties_that("Found typed \"User\"\nnot Found has type Written", files, [("a.kt", code.clone())])? == "a c j"
+    assert properties_that("Found has type Written\nWritten named \"User\"", files, [("a.kt", code.clone())])? == ""
+    assert properties_that("Found has type Written\nWritten resolves-to \"User\"", files, [("a.kt", code.clone())])? == "b d i k"
+    // An import can give the alias another name, and has to be there.
+    assert_typed([("\"User\"", "a"), ("\"Login\"", "a")], files, [("a.kt", "import example.Member as Login\nval a: Login\nval b: Member")])?
+    assert_typed([("\"User\"", "")], files, [("a.kt", "val a: Member\nval b: example.Members")])?
+    // The project can have aliases for those of libraries.
+    assert_typed([("\"example.User\"", "a"), ("\"Member\"", "a")], files, [("a.kt", "package app\nval a: Mine"), ("b.kt", "package app\nimport example.Member\ntypealias Mine = Member")])?
+}
+
+test "the same for Swift" {
+    let files: Vec<(str, str)> = [("Example.swift.mop", "import Foundation\nstruct User {}\ntypealias Member = User\ntypealias Guest = Member\ntypealias Link = Foundation.URL?\ntypealias Ring = Round\ntypealias Round = Ring\nstruct Session { typealias Owner = User\nstatic func owner() -> Owner }\nfunc currentUser() -> Member\nfunc guest() -> Guest\nfunc link() -> Link\nfunc ring() -> Ring")]
+    let code = "import Example\nlet a = currentUser()\nlet b: Member = currentUser()\nlet c = guest()\nlet d: Guest = guest()\nlet e = link()\nlet f: Link = link()\nlet g = ring()\nlet h: Ring = ring()\nlet i: Example.Member = b\nlet j = Session.owner()\nlet k: Session.Owner = j\nlet l: Example.Session.Owner = j"
+    assert_typed([
+        ("\"User\"", "a b c d i j k l"), ("\"Example.User\"", "a b c d i j k l"), ("\"Member\"", "a b c d i"), ("\"Guest\"", "c d"), ("\"Owner\"", "j k l"),
+        ("\"URL\"", "e f"), ("\"Foundation.URL\"", "e f"), ("nullable", "e f"), ("\"Round\"", "g h"), ("\"Other.User\"", ""),
+    ], files, [("a.swift", code.clone())])?
+    assert properties_that("Found typed \"User\"\nnot Found has type Written", files, [("a.swift", code.clone())])? == "a c j"
+    assert_typed([("\"User\"", "b")], files, [("a.swift", "import typealias Example.Member\nlet a: Guest\nlet b: Member")])?
+    assert_typed([("\"User\"", "")], files, [("a.swift", "import Foundation\nlet a: Member\nlet b: Example.Member")])?
+}
+
+test "an alias that could be several says nothing more than its name" {
+    let code: Vec<(str, str)> = [("a.kt", "import a.*\nimport b.*\nval a: Member = x()\nval b = a.load()\nval c = load()")]
+    let one = ("a.kotlin.mop", "package a\nclass User\ntypealias Member = User\nfun load(): Member")
+    assert_typed([("\"User\"", "a c")], [one.clone()], code)?
+    // The same twice, as when two teams describe one library.
+    assert_typed([("\"User\"", "a c")], [one.clone(), ("c.kotlin.mop", "package a\ntypealias Member = User")], code)?
+    for (file, text) in [("c.kotlin.mop", "package a\ntypealias Member = Int"), ("c.kotlin.mop", "package a\nclass Member")] {
+        assert_typed([("\"User\"", ""), ("\"Int\"", ""), ("\"Member\"", "a c")], [one.clone(), (file.clone(), text.clone())], code)?
+    }
+    for text in ["package b\ntypealias Member = Int", "package b\nclass Member"] {
+        assert_typed([("\"User\"", "c"), ("\"Int\"", ""), ("\"Member\"", "a c")], [one.clone(), ("b.kotlin.mop", text.clone())], code)?
+    }
+}
+
+test "the project's types go before a library's aliases, but not in what a call gives" {
+    let files: Vec<(str, str)> = [("a.kotlin.mop", ALIASES.clone())]
+    let code = "package app\nimport example.*\nval a = currentUser()\nval b: Member = currentUser()"
+    let cases1: Vec<(str, str)> = [("package app\nclass Member", "a"), ("package app\ntypealias Member = Int", "a"), ("package app\ninterface User", "a b"), ("package other\nclass Member", "a b"), ("package app\nprivate class Member", "a b"), ("package app\nclass A { class Member }", "a b")]
+    for (other, expected) in cases1 {
+        assert_typed([("\"example.User\"", expected.clone()), ("\"app.User\"", "")], files, [("a.kt", code.clone()), ("b.kt", other.clone())])?
+    }
+    // In the file itself, also as a type parameter.
+    assert_typed([("\"example.User\"", "")], files, [("a.kt", "package app\nimport example.*\nclass Member\nval b: Member")])?
+    assert_typed([("\"example.User\"", "")], files, [("a.kt", "package app\nimport example.*\nclass Box<Member> { val b: Member = c }")])?
+    // An import of the alias itself goes first, and `Session` can be the project's own.
+    assert_typed([("\"example.User\"", "b")], files, [("a.kt", "package app\nimport example.Member\nval b: Member"), ("b.kt", "package app\nclass Member")])?
+    let cases2: Vec<(str, str)> = [("package app\nclass Session", ""), ("package b\nclass Session", "b")]
+    for (other, expected) in cases2 {
+        assert_typed([("\"example.User\"", expected.clone())], files, [("a.kt", "package app\nimport example.*\nval b: Session.Owner"), ("b.kt", other.clone())])?
+    }
+    let swift: Vec<(str, str)> = [("Example.swift.mop", "struct User {}\ntypealias Member = User\nfunc currentUser() -> Member")]
+    let cases3: Vec<(str, str)> = [("struct Member {}", "a"), ("typealias Member = Int", "a"), ("func f() { struct Member {} }", "a b")]
+    for (other, expected) in cases3 {
+        assert_typed([("\"Example.User\"", expected.clone())], swift, [("a.swift", "import Example\nlet a = currentUser()\nlet b: Member = a"), ("b.swift", other.clone())])?
+    }
+}
+
+test "Kotlin's own aliases are known without declarations" {
+    let code: Vec<(str, str)> = [("a.kt", "package app\nval a: ArrayList<Int> = b\nval b = arrayListOf(1)\nval c: List<Int> = d")]
+    assert_typed([("\"java.util.ArrayList\"", "a b"), ("\"ArrayList\"", "a b")], [], code)?
+    code.push(("b.kt", "package app\nclass ArrayList<T>"))
+    assert_typed([("\"java.util.ArrayList\"", "b")], [], code)?
 }

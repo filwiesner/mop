@@ -1,0 +1,467 @@
+namespace mop
+
+// What a name means before any alias is looked up: a type parameter or one of Swift's associated types hides an alias
+// with the same name. Extensions and types that follow a protocol get those names too. A class gets the types in its superclass,
+// but what those are isn't looked up, so such a name is to nothing that's known.
+
+/// Whether `head`, written at `at`, is something closer than any alias outside of it.
+pub fn SourceFile.shadows_alias(f: SourceFile, at: u64, head: str, scopes: TypeScopes) -> bool {
+    let closest = NONE
+    let top = f.top_around(at)
+    // Those of other declarations can't be around it, and a file can have thousands.
+    let (from, to) = f.places(TYPE_PARAMETER)
+    for place in f.place_from(from, to, top)..to {
+        let i = f.at_place(place)
+        if i >= f.entities[top].next() {
+            break
+        }
+        let e = f.entities[i]
+        if e.name == head {
+            f.take_closer(mut closest, e.inside(), at)
+        }
+    }
+    for one in f.hidden_names {
+        if one.name == head {
+            f.take_closer(mut closest, one.around, at)
+        }
+    }
+    // Nearly no name is one that a type could get from elsewhere, so there's rarely a need to look at what's around.
+    if scopes.gettable.contains(head) {
+        for o in f.owners(at) {
+            if closest != NONE && o <= closest {
+                break
+            }
+            if HOME_MARKS.has(f.entities[o].kind()) && f.gets_name(o, head, scopes) {
+                closest = o
+                break
+            }
+        }
+    }
+    closest != NONE && !f.has_closer_alias(at, head, closest)
+}
+
+/// The declaration around `e` that's in nothing else, or `e` itself.
+pub fn SourceFile.top_around(f: SourceFile, e: u64) -> u64 {
+    let top = e
+    while f.entities[top].parent() != NONE {
+        top = f.entities[top].parent()
+    }
+    top
+}
+
+/// The first place from `from` up to `to` with entity `e` or one after it.
+priv fn SourceFile.place_from(f: SourceFile, from: u64, to: u64, e: u64) -> u64 {
+    let (low, high) = (from, to)
+    while low < high {
+        let middle = low + (high - low) / 2
+        if f.at_place(middle) < e {
+            low = middle + 1
+        } else {
+            high = middle
+        }
+    }
+    low
+}
+
+/// What's around is nested, so a larger number is further in.
+priv fn SourceFile.take_closer(f: SourceFile, mut closest: u64, around: u64, at: u64) {
+    if around != NONE && around < at && at < f.entities[around].next() && (closest == NONE || around > closest) {
+        closest = around
+    }
+}
+
+/// Whether an alias called `head` is declared further in than `scope`, which is around `at`.
+pub fn SourceFile.has_closer_alias(f: SourceFile, at: u64, head: str, scope: u64) -> bool {
+    let (from, to) = f.places(TYPE_ALIAS)
+    // Nothing in another declaration is around `at`, and a file can have thousands.
+    let top = f.top_around(at)
+    for place in f.place_from(from, to, top)..to {
+        let i = f.at_place(place)
+        if i >= f.entities[top].next() {
+            break
+        }
+        let parent = f.entities[i].parent()
+        if f.entities[i].name != head || parent == NONE || at >= f.entities[parent].next() || parent >= at {
+            continue
+        }
+        if HOME_MARKS.has(f.entities[parent].kind()) {
+            if parent > scope {
+                return true
+            }
+            continue
+        }
+        // The body of a function is further in than its type parameters, but it's the same entity.
+        let block = f.block_of(i)
+        if block != NONE && block >= scope && block < at && at < f.entities[block].next() {
+            return true
+        }
+    }
+    false
+}
+
+/// A type or extension with its path.
+priv struct Home {
+    entity: u64
+    path: str
+}
+
+/// Those that other code in the file can name, so none in functions.
+priv fn SourceFile.homes(f: SourceFile) -> Vec<Home> {
+    let out: Vec<Home> = []
+    for kind in HOME_KINDS {
+        let (from, to) = f.places(kind)
+        for place in from..to {
+            let i = f.at_place(place)
+            if f.is_in_homes(i) {
+                out.push(Home { entity: i, path: f.type_path(i) })
+            }
+        }
+    }
+    out
+}
+
+priv const HOME_KINDS: [u64; 8] = [term("class"), term("interface"), term("object"), term("enum"), term("struct"), term("protocol"), term("actor"), EXTENSION]
+
+priv fn SourceFile.is_in_homes(f: SourceFile, e: u64) -> bool {
+    let at = f.entities[e].parent()
+    while at != NONE {
+        if !HOME_MARKS.has(f.entities[at].kind()) {
+            return false
+        }
+        at = f.entities[at].parent()
+    }
+    true
+}
+
+priv fn outer_path(path: str) -> str {
+    path[..std.text.rfind(path, ".") ?? 0].clone()
+}
+
+/// The parts of this kind directly in `e`.
+pub fn SourceFile.parts_in(f: SourceFile, e: u64, kind: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let i = e + 1
+    while i < f.entities[e].next() {
+        if f.entities[i].kind() == kind && f.entities[i].inside() == e {
+            out.push(i)
+        }
+        i = f.entities[i].next()
+    }
+    out
+}
+
+/// The names that hide an alias from a type written in one of the entities `kept`, for a file that only has those. What no
+/// type there asks about is left out: thousands of classes can each get thousands of names from the same superclass.
+pub fn SourceFile.all_hidden_names(f: SourceFile, kept: Vec<u64>, scopes: TypeScopes) -> Vec<HiddenName> {
+    let out: Vec<HiddenName> = [HiddenName { around: one.around, name: one.name.clone() } for one in f.hidden_names]
+    if scopes.gettable.len() == 0 {
+        return out
+    }
+    let looked_at: Set<str> = Set.new()
+    for one in f.hidden_names {
+        let _ = looked_at.insert("${one.around} ${one.name}")
+    }
+    for e in kept {
+        if !TYPE_NAME_MARKS.has(f.entities[e].kind()) {
+            continue
+        }
+        let written: view str = f.entities[e].name
+        let head = written[..written.find(".") ?? written.len()].clone()
+        if !scopes.gettable.contains(head) {
+            continue
+        }
+        for o in f.owners(e) {
+            if HOME_MARKS.has(f.entities[o].kind()) && looked_at.insert("$o $head") && f.gets_name(o, head, scopes) {
+                out.push(HiddenName { around: o, name: head.clone() })
+            }
+        }
+    }
+    out
+}
+
+/// What a file says about one path, in the type and all of its extensions.
+priv struct PathNames {
+    /// The declaration of the type, or `NONE` when only extensions of it are here.
+    declared: u64 = NONE
+    /// The type parameters and associated types, which extensions get.
+    own: Set<str> = Set.new()
+    /// The associated types and the aliases for some associated type, which whatever follows it gets.
+    given: Set<str> = Set.new()
+    /// The types and aliases declared directly in it.
+    members: Set<str> = Set.new()
+    /// For a class, those of `members` that its subclasses get.
+    inherited: Set<str> = Set.new()
+    /// The numbers of the paths it follows.
+    follows: Vec<u64> = []
+}
+
+/// Every path in a Swift file. Looking up an alias can need several of them and a file can have thousands, so this is made
+/// once for each file. It has the numbers of that file's entities, so what `only` gives needs its own.
+pub struct TypeScopes {
+    numbers: Map<str, u64> = Map.new()
+    all: Vec<PathNames> = []
+    /// Every name that some type or extension could get from elsewhere.
+    gettable: Set<str> = Set.new()
+}
+
+priv const PROTOCOL: u64 = term("protocol")
+priv const CLASS: u64 = term("class")
+
+/// Takes a file with its aliases. This is empty when every name in it can only come from what's around it.
+pub fn TypeScopes.of(f: SourceFile) -> TypeScopes {
+    let out = TypeScopes {}
+    let (first_extension, last_extension) = f.places(EXTENSION)
+    let (first_class, last_class) = f.places(CLASS)
+    let (first_supertype, last_supertype) = f.places(SUPERTYPE)
+    let has_subclass = first_class != last_class && first_supertype != last_supertype
+    if f.lang != .Swift || (f.hidden_names.is_empty() && first_extension == last_extension && !has_subclass) {
+        return out
+    }
+    let homes = f.homes()
+    let number_of: Map<u64, u64> = Map.new()
+    for h in homes {
+        let number = out.numbers.lookup(h.path) ?? out.all.len()
+        if number == out.all.len() {
+            out.numbers.insert(h.path.clone(), number)
+            out.all.push(PathNames {})
+        }
+        number_of.insert(h.entity, number)
+        if out.all[number].declared == NONE && f.entities[h.entity].kind() != EXTENSION {
+            out.all[number].declared = h.entity
+        }
+    }
+    let associated: Set<str> = Set.new()
+    for one in f.hidden_names {
+        // In a file from `only`, other types have some too, but those already are everything that they get.
+        if f.entities[one.around].kind() != PROTOCOL {
+            continue
+        }
+        let _ = associated.insert(one.name.clone())
+        let _ = out.gettable.insert(one.name.clone())
+        if number_of.lookup(one.around) is .Some(number) {
+            let _ = out.all[number].own.insert(one.name.clone())
+            let _ = out.all[number].given.insert(one.name.clone())
+        }
+    }
+    let (from, to) = f.places(TYPE_PARAMETER)
+    for place in from..to {
+        let e = f.entities[f.at_place(place)]
+        if number_of.lookup(e.inside()) is .Some(number) {
+            let _ = out.all[number].own.insert(e.name.clone())
+            let _ = out.gettable.insert(e.name.clone())
+        }
+    }
+    let (first, last) = f.places(TYPE_ALIAS)
+    for place in first..last {
+        let e = f.entities[f.at_place(place)]
+        if associated.contains(e.name) && number_of.lookup(e.parent()) is .Some(number) {
+            let _ = out.all[number].given.insert(e.name.clone())
+        }
+    }
+    if has_subclass {
+        out.add_members(f, number_of)
+    }
+    for h in homes {
+        let number = out.numbers.lookup(h.path) ?? NONE
+        for s in f.parts_in(h.entity, SUPERTYPE) {
+            if out.number_named(f.entities[s].name, h.path) is .Some(next) {
+                out.all[number].follows.push(next)
+            }
+        }
+    }
+    out
+}
+
+/// Adds the types and aliases that are directly in each type or its extensions.
+priv fn TypeScopes.add_members(mut scopes: TypeScopes, f: SourceFile, number_of: Map<u64, u64>) {
+    for kind in MEMBER_KINDS {
+        let (from, to) = f.places(kind)
+        for place in from..to {
+            let i = f.at_place(place)
+            let e = f.entities[i]
+            let .Some(number) = number_of.lookup(e.parent()) else { continue }
+            let declared = scopes.all[number].declared
+            let _ = scopes.all[number].members.insert(e.name.clone())
+            // Swift looks further out when a subclass can't see the one in its superclass.
+            if declared != NONE && f.entities[declared].kind() == CLASS && !f.has_modifier(i, "private") {
+                let _ = scopes.all[number].inherited.insert(e.name.clone())
+                let _ = scopes.gettable.insert(e.name.clone())
+            }
+        }
+    }
+}
+
+priv const MEMBER_KINDS: [u64; 6] = [TYPE_ALIAS, CLASS, term("enum"), term("struct"), PROTOCOL, term("actor")]
+
+/// The number of the type that `written` means in the type at `scope`, or nothing when it isn't in this file.
+priv fn TypeScopes.number_named(scopes: TypeScopes, written: str, scope: str) -> Option<u64> {
+    let around = scope.clone()
+    while !around.is_empty() {
+        if scopes.numbers.lookup("$around.$written") is .Some(number) {
+            return .Some(number)
+        }
+        around = outer_path(around)
+    }
+    scopes.numbers.lookup(written)
+}
+
+/// Whether type or extension `e` gets `name` from what it extends or follows.
+priv fn SourceFile.gets_name(f: SourceFile, e: u64, name: str, scopes: TypeScopes) -> bool {
+    // The paths in TypeScopes exclude local types. A local Box doesn't inherit from a global Box's superclass.
+    if !f.is_in_homes(e) {
+        return false
+    }
+    let path = f.type_path(e)
+    if f.entities[e].kind() != EXTENSION {
+        return scopes.follows_one_with(name, path, path)
+    }
+    // `extension Outer.Inner` also sees what `Outer` has.
+    let from = path.clone()
+    while !path.is_empty() {
+        if scopes.numbers.lookup(path) is .Some(number) && scopes.all[number].own.contains(name) {
+            return true
+        }
+        if scopes.follows_one_with(name, path, from) {
+            return true
+        }
+        path = outer_path(path)
+    }
+    false
+}
+
+/// Whether the type at `path` gets `name` from anything that it follows. `from` is that type, or one in it that's looked from.
+priv fn TypeScopes.follows_one_with(scopes: TypeScopes, name: str, path: str, from: str) -> bool {
+    let .Some(number) = scopes.numbers.lookup(path) else { return false }
+    // With its own alias, the type says itself what an associated type is.
+    let is_given = scopes.all[number].given.contains(name)
+    let closest = scopes.closest_with(name, from)
+    // Generated code can have a long line of protocols, so this doesn't call itself.
+    let seen: Set<u64> = Set.new()
+    let _ = seen.insert(number)
+    let left = scopes.all[number].follows.clone()
+    while !left.is_empty() {
+        let next = left.pop() ?? number
+        if !seen.insert(next) {
+            continue
+        }
+        if !is_given && scopes.all[next].given.contains(name) {
+            return true
+        }
+        // A closer one overrides it, and in a class inside of its own superclass it's the same one.
+        if scopes.all[next].inherited.contains(name) && closest.len() < path.len() && (closest.is_empty() || scopes.numbers.lookup(closest) != .Some(next)) {
+            return true
+        }
+        for more in scopes.all[next].follows {
+            left.push(more)
+        }
+    }
+    false
+}
+
+/// The path of the closest type from `path` outwards that has `name` directly in it, or nothing.
+priv fn TypeScopes.closest_with(scopes: TypeScopes, name: str, path: str) -> str {
+    let at = path.clone()
+    while !at.is_empty() {
+        if scopes.numbers.lookup(at) is .Some(number) && scopes.all[number].members.contains(name) {
+            return at
+        }
+        at = outer_path(at)
+    }
+    at
+}
+
+/// The types that extensions with an alias extend, and what's around those, in order. A file with only its aliases needs
+/// them for `alias_parameters`.
+pub fn SourceFile.extended_by_aliases(f: SourceFile, scopes: TypeScopes) -> Vec<u64> {
+    let out: Vec<u64> = []
+    if f.lang != .Swift {
+        return out
+    }
+    let extensions: Set<u64> = Set.new()
+    let (from, to) = f.places(TYPE_ALIAS)
+    for place in from..to {
+        let at = f.entities[f.at_place(place)].parent()
+        while at != NONE {
+            if f.entities[at].kind() == EXTENSION {
+                let _ = extensions.insert(at)
+            }
+            at = f.entities[at].parent()
+        }
+    }
+    if extensions.len() == 0 {
+        return out
+    }
+    let found: Set<u64> = Set.new()
+    for e in extensions.items_view() {
+        let path = f.type_path(e)
+        while !path.is_empty() {
+            let at = scopes.type_at(path)
+            while at != NONE && found.insert(at) {
+                at = f.entities[at].parent()
+            }
+            path = outer_path(path)
+        }
+    }
+    out = found.items_view().to_vec()
+    out.sort()
+    out
+}
+
+/// The declaration of the type at `path`, and not an extension of it. That's `NONE` when it isn't in this file.
+priv fn TypeScopes.type_at(scopes: TypeScopes, path: str) -> u64 {
+    let .Some(number) = scopes.numbers.lookup(path) else { return NONE }
+    scopes.all[number].declared
+}
+
+/// The type parameters that `argument_count` arguments of alias `entity` are for, in the order they're written. With
+/// `NONE` that's every one that could get an argument.
+///
+/// Swift's `Box<Int>.Pair<String>` also has arguments for what's around the alias. When the count fits nothing, these are
+/// only the alias's own, so that the caller sees that it's wrong.
+pub fn SourceFile.alias_parameters(f: SourceFile, entity: u64, argument_count: u64, scopes: TypeScopes) -> Vec<u64> {
+    let own = f.parts_in(entity, TYPE_PARAMETER)
+    if f.lang != .Swift || argument_count == own.len() {
+        return own
+    }
+    let all = own.clone()
+    for around in f.types_around(entity, scopes) {
+        if around == NONE {
+            // It's in another file, so nobody knows how many it has.
+            break
+        }
+        let more = f.parts_in(around, TYPE_PARAMETER)
+        more.append_move(move all)
+        all = move more
+        if argument_count != NONE && all.len() >= argument_count {
+            break
+        }
+    }
+    if argument_count == NONE {
+        return all
+    }
+    if all.len() != argument_count || f.repeats_name(all) { own } else { all }
+}
+
+/// The types around an alias, closest first. For an extension that's what it extends, or `NONE` when that isn't here.
+priv fn SourceFile.types_around(f: SourceFile, entity: u64, scopes: TypeScopes) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let at = f.entities[entity].parent()
+    while at != NONE && TYPE_MARKS.has(f.entities[at].kind()) {
+        out.push(at)
+        at = f.entities[at].parent()
+    }
+    if at != NONE && f.entities[at].kind() == EXTENSION {
+        let path = f.type_path(at)
+        while !path.is_empty() {
+            out.push(scopes.type_at(path))
+            path = outer_path(path)
+        }
+    }
+    out
+}
+
+/// Two with the same name can't be told apart by it.
+priv fn SourceFile.repeats_name(f: SourceFile, parameters: Vec<u64>) -> bool {
+    let names: Set<str> = Set.new()
+    parameters.any({ p => !names.insert(f.entities[p].name.clone()) })
+}

@@ -13,24 +13,6 @@ pub fn Program.asks_for_calls(p: Program) -> bool {
     !p.called_in.is_empty()
 }
 
-/// Says which rules will run, so that nothing is worked out for those that don't.
-pub fn Program.run_only(mut p: Program, rules: Vec<u64>) {
-    // Which function a call is to can depend on the type of what it's on.
-    p.asks_for_types = !p.libraries.declarations.files.is_empty() && rules.any({ r => p.depends_on_types(r) })
-    if !p.asks_for_calls() {
-        return
-    }
-    let langs: Vec<Lang> = []
-    for r in rules {
-        for n in p.behind(p.definitions[r].name) {
-            if p.find(n) is .Some(k) {
-                langs.append_move([lang for lang in p.definitions[k].follows_calls_in() if !langs.contains(lang)])
-            }
-        }
-    }
-    p.called_in = langs
-}
-
 /// Works out calls to functions without a rule that asks.
 pub fn Program.follow_all_calls(mut p: Program) {
     p.called_in = [.Kotlin, .Swift]
@@ -42,6 +24,11 @@ pub fn Program.hold(mut p: Program, move f: SourceFile) {
         p.held.insert(n, p.files.len())
         p.files.push(move f)
     }
+}
+
+/// The number of a file that there was a glance at.
+pub fn Program.number_of(p: Program, path: str) -> u64 {
+    p.numbers.lookup(path) ?? NONE
 }
 
 /// The paths of the files with functions that something asked about, apart from those that are here already. They're only

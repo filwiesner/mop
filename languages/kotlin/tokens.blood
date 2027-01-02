@@ -79,6 +79,8 @@ pub struct KotlinToken {
 }
 
 pub struct KotlinTokens {
+    /// The source they're from, which is only lent to the lexer.
+    pub src: str
     pub all: Vec<KotlinToken>
     /// Where a bracket or string is left open, or closed without being opened.
     pub broken_at: Option<u64>
@@ -175,20 +177,21 @@ priv fn keyword(word: str) -> K {
     }
 }
 
-pub fn kotlin_tokens(src: str) -> KotlinTokens {
-    let l = Lexer { src: src.clone(), at: 0, newline: true, out: [], strings: [], open: [], broken_at: .None }
-    l.at = mark_length(src)
+pub fn kotlin_tokens(move src: str) -> KotlinTokens {
+    // Growing the list copies it, but too much room takes memory. Of the sizes tried, this took the least.
+    let l = Lexer { out: Vec.with_capacity<KotlinToken>(src.len() / 5), src, at: 0, newline: true, strings: [], open: [], broken_at: .None }
+    l.at = mark_length(l.src)
     if l.peek(0) == '#' && l.peek(1) == '!' {
         l.skip_line()
     }
-    while l.at < src.len() {
+    while l.at < l.src.len() {
         l.next_token()
     }
     if !l.open.is_empty() {
         l.break_at(l.out[l.open[0]].start)
     }
     l.push(.End, 0)
-    KotlinTokens { all: l.out.clone(), broken_at: l.broken_at, comments: l.comments.clone() }
+    KotlinTokens { src: std.mem.take(mut l.src), all: std.mem.take(mut l.out), broken_at: l.broken_at, comments: std.mem.take(mut l.comments) }
 }
 
 /// The byte `n` places ahead, or 0 past the end.

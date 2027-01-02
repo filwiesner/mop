@@ -1,0 +1,297 @@
+namespace mop
+
+// Which declaration in the project a type's name is to: an ordinary type or an alias. This only finds the declaration;
+// what an alias stands for is in `types.blood`.
+
+/// A declaration that a type's name can be to. Ordinary types can hide an alias.
+pub struct TypeName {
+    path: str
+    /// The index fills in this and `file`, because only few names get that far.
+    package: str = ""
+    lang: Lang
+    file: u64 = NONE
+    /// For an associated type, this is its protocol.
+    entity: u64
+    alias: bool
+    associated: bool = false
+    hidden: bool
+    restricted: bool
+    /// The block that a type in a function can be seen in, or `NONE`. For what's in such a type it's the same one.
+    local: u64
+    /// Where that can be seen, empty without a `local`: the types around it, closest first, and then the block. Each one
+    /// has its own number and the first one after it.
+    scopes: Vec<(u64, u64)>
+}
+
+pub fn type_names(seen: SourceFile) -> Vec<TypeName> {
+    let f: view SourceFile = seen.with_aliases()
+    let out: Vec<TypeName> = []
+    for kind in DECLARED_TYPES {
+        let (from, to) = f.places(kind)
+        for place in from..to {
+            out.push(f.type_name_of(f.at_place(place)))
+        }
+    }
+    // An associated type also hides an alias in an extension of its protocol that's in another file.
+    for one in f.hidden_names {
+        let n = f.type_name_of(one.around)
+        n.path = "${n.path}.${one.name}"
+        // The name can be an alias's, but it isn't one itself.
+        n.alias = false
+        n.associated = true
+        out.push(move n)
+    }
+    out
+}
+
+priv const DECLARED_TYPES: [u64; 8] = [TYPE_ALIAS, term("class"), term("interface"), term("object"), term("enum"), term("struct"), term("protocol"), term("actor")]
+
+priv fn SourceFile.type_name_of(f: SourceFile, i: u64) -> TypeName {
+    let parent = f.entities[i].parent()
+    let (at, around) = (i, parent)
+    while around != NONE && HOME_MARKS.has(f.entities[around].kind()) {
+        at = around
+        around = f.entities[at].parent()
+    }
+    let local = NONE
+    let scopes: Vec<(u64, u64)> = []
+    if around != NONE {
+        local = f.block_of(at)
+        if local == NONE {
+            local = around
+        }
+        let home = parent
+        while home != around {
+            scopes.push((home, f.entities[home].next()))
+            home = f.entities[home].parent()
+        }
+        scopes.push((local, f.entities[local].next()))
+    }
+    TypeName {
+        path: f.type_path(i), lang: f.lang, entity: i, alias: f.entities[i].kind() == TYPE_ALIAS
+        hidden: f.is_unseen(i), restricted: parent != NONE && (f.has_modifier(i, "private") || f.has_modifier(i, "protected"))
+        local, scopes
+    }
+}
+
+/// Declarations of types by name. Whoever fills it decides which last names are worth keeping, but then needs every
+/// declaration with such a name, because they can hide each other.
+pub struct TypeIndex {
+    names: Vec<TypeName> = []
+    /// By the whole path with the package, because hundreds of types can have their own `Value`. What only its own file can
+    /// see also has the number of that.
+    by_name: Map<str, Vec<u64>> = Map.new()
+}
+
+priv fn with_package(package: str, path: str) -> str {
+    if package.is_empty() { path.clone() } else { "$package.$path" }
+}
+
+priv fn in_file(name: str, file: u64) -> str {
+    "$name@$file"
+}
+
+/// Whether anything has this whole name, with the package.
+pub fn TypeIndex.has(index: TypeIndex, name: str) -> bool {
+    index.by_name.contains(name)
+}
+
+/// The only declaration with this whole name, or `NONE`.
+pub fn TypeIndex.only_one(index: TypeIndex, name: str) -> u64 {
+    if index.by_name.get_view(name) is .Some(all) && all.len() == 1 { all[0] } else { NONE }
+}
+
+pub fn TypeIndex.is_associated(index: TypeIndex, name: str) -> bool {
+    index.by_name.get_view(name) is .Some(all) && all.any({ i => index.names[i].associated })
+}
+
+pub fn TypeIndex.len(index: TypeIndex) -> u64 {
+    index.names.len()
+}
+
+pub fn TypeIndex.at(index: TypeIndex, i: u64) -> view TypeName {
+    index.names[i]
+}
+
+pub fn TypeIndex.add(mut index: TypeIndex, file: u64, package: str, move names: Vec<TypeName>) {
+    for one in move names {
+        one.file = file
+        one.package = package.clone()
+        let name = with_package(one.package, one.path)
+        index.by_name.push_entry(if one.hidden || one.local != NONE { in_file(name, file) } else { name }, index.names.len())
+        index.names.push(one)
+    }
+}
+
+/// The rank of a declaration in a function, for a name in the same file.
+priv fn TypeName.local_rank(n: TypeName, at: u64, written: str) -> u64 {
+    if n.path != written && !n.path.ends_with(".$written") {
+        return 0
+    }
+    // `Value` is looked up in the closest scope, `Box.Value` in the one around `Box`.
+    let out = written.split(".").len() - 1
+    if n.associated {
+        // Its protocol isn't in `scopes`, and `shadows_alias` already knows the name there.
+        if out == 0 {
+            return 0
+        }
+        out -= 1
+    }
+    let (closest, end) = n.scopes[0]
+    if out >= n.scopes.len() {
+        // `Self.Value` comes here as the whole path, with what's around the function too.
+        let is_own = n.scopes.len() > 1 && n.path == written && at > closest && at < end
+        return if is_own { PER_FILE + 5 + closest } else { 0 }
+    }
+    let (from, to) = n.scopes[out]
+    if at <= from || at >= to || (n.restricted && (at <= closest || at >= end)) {
+        return 0
+    }
+    // A Kotlin statement scope sees a local class from its declaration onwards, including its body.
+    let count = n.scopes.len()
+    let (first, _) = if count > 1 { n.scopes[count - 2] } else { (n.entity, NONE) }
+    if n.lang == .Kotlin && at < first {
+        return 0
+    }
+    // Local scopes come after every possible path length. Later ones are further in.
+    PER_FILE + 5 + from
+}
+
+/// Like `scope_at`, but without the types in functions: a local `Box` isn't the `Box` outside, and has nothing from it.
+priv fn SourceFile.scope_outside_functions(f: SourceFile, e: u64) -> str {
+    let home = NONE
+    let at = e
+    while at != NONE {
+        if !HOME_MARKS.has(f.entities[at].kind()) {
+            home = NONE
+        } else if home == NONE {
+            home = at
+        }
+        at = f.entities[at].parent()
+    }
+    if home == NONE { "" } else { f.type_path(home) }
+}
+
+/// A larger rank means a closer declaration. An explicit import hides the same name in the package,
+/// even if what it imports is outside the project. `scope` is the one outside of functions.
+priv fn TypeName.rank(n: TypeName, f: SourceFile, me: u64, at: u64, scope: str, written: str, imported: str) -> u64 {
+    if n.lang != f.lang || (n.hidden && n.file != me) {
+        return 0
+    }
+    if n.local != NONE {
+        return if n.file == me { n.local_rank(at, written) } else { 0 }
+    }
+    if n.package == f.package && n.path.ends_with(".$written") {
+        let outer: view str = n.path[..n.path.len() - written.len() - 1]
+        if is_around(outer, scope) {
+            return 5 + outer.len()
+        }
+    }
+    if n.restricted && (!n.path.contains(".") || !is_around(n.path[..std.text.rfind(n.path, ".") ?? 0], scope)) {
+        return 0
+    }
+    let full = if n.package.is_empty() { n.path.clone() } else { "${n.package}.${n.path}" }
+    if !imported.is_empty() {
+        return if full == imported { 4 } else { 0 }
+    }
+    if n.package == f.package && n.path == written {
+        return if n.hidden && n.file == me { 4 } else { 3 }
+    }
+    if f.lang == .Kotlin {
+        if written == full && !n.package.is_empty() {
+            return 2
+        }
+        for i in f.imports {
+            if i.name.is_empty() && (is_member(i.path, written, full) || (i.path.ends_with(".*") && is_member(i.path[..i.path.len() - 2], written, full))) {
+                return 1
+            }
+        }
+    }
+    0
+}
+
+/// The whole path of everything that `written` could be to from the type at `scope`, each of them once. `TypeName.rank` has
+/// what goes before what.
+priv fn SourceFile.paths_named(f: SourceFile, written: str, scope: str, imported: str) -> Set<str> {
+    let out: Set<str> = Set.new()
+    // The types around a local declaration are also around what can see it, so these have those too.
+    let around = scope.clone()
+    while !around.is_empty() {
+        let _ = out.insert(with_package(f.package, "$around.$written"))
+        around = path_around(around).to_owned()
+    }
+    let _ = out.insert(with_package(f.package, written))
+    if !imported.is_empty() {
+        let _ = out.insert(imported.clone())
+    } else if f.lang == .Kotlin {
+        let _ = out.insert(written.clone())
+        for i in f.imports {
+            if i.name.is_empty() {
+                let from: view str = if i.path.ends_with(".*") { i.path[..i.path.len() - 2] } else { i.path }
+                let _ = out.insert("$from.$written")
+            }
+        }
+    }
+    out
+}
+
+/// The number of the declaration that `written` is to, or `NONE` when that's a type parameter, an associated type or several
+/// declarations that are equally close. Nothing when the project declares none, so that only a library can have it.
+///
+/// `at` is where it's written in `f`, and `number` is what that is in the whole file, if `f` is only a part of it. `me` is
+/// the number of that file, and `scopes` are those of `f`.
+pub fn TypeIndex.lookup(index: TypeIndex, f: SourceFile, me: u64, at: u64, number: u64, written: str, scopes: TypeScopes) -> Option<u64> {
+    let scope = f.scope_at(at)
+    let outside = f.scope_outside_functions(at)
+    if f.lang == .Swift && written.starts_with("Self.") {
+        // `Self` names the closest type, which can be local. Only its own path counts.
+        let path = "$scope${written[4..]}"
+        let own = if scope.is_empty() { NONE } else { index.closest([with_package(f.package, path)], f, me, number, outside, path, "") ?? NONE }
+        // One with the same path outside of the function isn't in a local type.
+        return .Some(if own != NONE && index.names[own].local == NONE && scope != outside { NONE } else { own })
+    }
+    let head: view str = written[..written.find(".") ?? written.len()]
+    let (imported, head_imported) = ("", "")
+    for i in f.imports {
+        if !i.name.is_empty() && i.name == head {
+            if !imported.is_empty() {
+                return .Some(NONE)
+            }
+            imported = "${i.path}${written[head.len()..]}"
+            head_imported = i.path.clone()
+        }
+    }
+    let found = index.closest(f.paths_named(written, scope, imported).items_view(), f, me, number, outside, written, imported)
+    if found == .Some(NONE) || f.shadows_alias(at, head, scopes) {
+        return .Some(NONE)
+    }
+    if found is .None && head.len() < written.len() && index.closest(f.paths_named(head.to_owned(), scope, head_imported).items_view(), f, me, number, outside, head, head_imported) is .Some(_) {
+        // The project has its own `Box`, so `Box.Value` isn't a library's.
+        return .Some(NONE)
+    }
+    found
+}
+
+/// The closest of the declarations with one of these paths, like `lookup`.
+priv fn TypeIndex.closest(index: TypeIndex, paths: [str], f: SourceFile, me: u64, number: u64, scope: str, written: str, imported: str) -> Option<u64> {
+    let best: u64 = 0
+    let found = NONE
+    for path in paths {
+        for name in [path.clone(), in_file(path, me)] {
+            let .Some(same) = index.by_name.get_view(name) else { continue }
+            for i in same {
+                let rank = index.names[i].rank(f, me, number, scope, written, imported)
+                if rank > best {
+                    best = rank
+                    found = i
+                } else if rank == best {
+                    found = NONE
+                }
+            }
+        }
+    }
+    if best == 0 {
+        return .None
+    }
+    .Some(if found != NONE && !index.names[found].associated { found } else { NONE })
+}

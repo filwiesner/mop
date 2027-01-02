@@ -33,7 +33,9 @@ pub enum Verb {
     CallsDeclared
     /// Whether something is a call that could be to a function like that, as far as its own file can tell.
     CouldCall
-    Inferred
+    Typed
+    ResolvesTo
+    Returns
     Lines
     LineLength
     FileImports
@@ -171,6 +173,9 @@ pub fn verbs() -> Vec<VerbSpec> {
     [
         VerbSpec { word: "is", verb: .Is, operand: .Word, help: "one of the kinds and words listed below, or in quotes a modifier: Fun is \"suspend\"" }
         VerbSpec { word: "named", verb: .Named, operand: .Pattern, help: "its name equals \"text\", matches /regex/ or is the same as another's: Type named Fun" }
+        VerbSpec { word: "typed", verb: .Typed, operand: .Pattern, help: "has this type, also through aliases: Param typed \"User\". The type is written, or for a property clear from the rest of the file: State typed \"MutableStateFlow\" finds `val state = MutableStateFlow(0)`. Add `not State has type Type` for only those that don't say it. Also takes function-type, tuple and nullable: Param typed nullable" }
+        VerbSpec { word: "resolves-to", verb: .ResolvesTo, operand: .Pattern, help: "this type, or what it's an alias for, has this name: with `typealias Name = String?`, a type written `Name` resolves-to \"Name\" and \"String\", but is only named \"Name\". Also takes function-type, tuple and nullable: Type resolves-to nullable" }
+        VerbSpec { word: "returns", verb: .Returns, operand: .Pattern, help: "what calling it gives has this type, also through aliases: Fun returns \"User\". It's a function, a function type, or something that has one: in `val load: () -> User`, Load returns \"User\". The type is written, or clear from the rest of the file. Also takes function-type, tuple and nullable: Fun returns nullable" }
         VerbSpec { word: "written", verb: .Written, operand: .Pattern, help: "how an argument, a default or a call's name is written: Wait written \"it.await\", or as another: Left written Right" }
         VerbSpec { word: "calls", verb: .Calls, operand: .Pattern, help: "a call to this \"function\", to a function, parameter or property: First calls Slot, or to anything in the project that a matcher finds: Inner calls team.matcher" }
         VerbSpec { word: "used-in", verb: .UsedIn, operand: .Matcher, help: "a Kotlin function or Swift type that something the matcher finds uses, anywhere in the project: Fun used-in team.matcher" }
@@ -180,7 +185,6 @@ pub fn verbs() -> Vec<VerbSpec> {
         VerbSpec { word: "contains", verb: .Contains, operand: .KindAndVariable, help: "contains at any depth: Fun contains call Inner" }
         VerbSpec { word: "contains-directly", verb: .ContainsDirectly, operand: .KindAndVariable, help: "contains, but not in a lambda, branch or other block in it: Fun contains-directly return Out" }
         VerbSpec { word: "evaluates-to", verb: .EvaluatesTo, operand: .Variable, help: "all of its value is this call or operation: Right evaluates-to Call" }
-        VerbSpec { word: "inferred", verb: .Inferred, operand: .Pattern, help: "its type isn't written, but the rest of the file makes it clear: State inferred \"MutableStateFlow\" finds `val state = MutableStateFlow(0)`. Types without a name are function-type and tuple: State inferred function-type. `typed` and `returns` include all this" }
         VerbSpec { word: "modifies", verb: .Modifies, operand: .Variable, help: "a call chained onto this one: in `Text(a).padding()`, padding modifies Text (Swift)" }
         VerbSpec { word: "uses", verb: .Uses, operand: .VariableOrPattern, help: "some code in it uses this parameter, variable, \"name\" or /regex/: Fun uses Param" }
         VerbSpec { word: "before", verb: .Before, operand: .Variable, help: "comes earlier in the same declaration" }
@@ -195,6 +199,8 @@ pub fn verbs() -> Vec<VerbSpec> {
 
 /// One condition line. Variables are slots in the definition's `variables`.
 pub struct Atom {
+    /// Which of a program's type comparisons it is.
+    question: u64 = 0
     pub verb: Verb
     pub subject: u64
     /// The kind, name or literal text the verb compares with.
@@ -353,7 +359,7 @@ pub struct Definition {
     pub variables: Vec<str> = []
     /// The names of the texts a matcher takes, which start with a small letter.
     pub texts: Vec<str> = []
-    /// How it's used, such as `Thing typed name`.
+    /// How it's used, such as `Thing extends name`.
     pub usage: str = ""
     /// Whether each parameter is a text, in order.
     pub takes_text: Vec<bool> = []
@@ -954,14 +960,14 @@ priv fn Parser.one_condition(mut p: Parser, mut d: Definition) -> Condition fail
                 }
                 a.verb = .CallsMatching
                 a.text = p.take(.Word, "a matcher's name")?
-            } else if a.verb == .Inferred && p.kind() == .Word && text_hole(d, p.tokens[p.at].text) == NONE {
+            } else if a.compares_type() && p.kind() == .Word && text_hole(d, p.tokens[p.at].text) == NONE {
                 let why = a.fill(Given { text: p.take(.Word, "a word")?, is_word: true })
                 if !why.is_empty() {
                     fail Problem { line, why }
                 }
             } else {
                 p.pattern(mut a, d, line)?
-                let why = if a.verb == .Inferred && a.hole == NONE { a.fill(Given { text: a.text.clone(), is_regex: a.is_regex, before: "$first inferred " }) } else { "" }
+                let why = if a.compares_type() && a.hole == NONE { a.fill(Given { text: a.text.clone(), is_regex: a.is_regex, before: "$first ${spec.word} " }) } else { "" }
                 if !why.is_empty() {
                     fail Problem { line, why }
                 }
@@ -1011,9 +1017,9 @@ pub fn wrong_relation(a: Atom) -> str {
     }
 }
 
-/// The words for types that have no name. `inferred` takes them too, and so do matchers that pass a text on to it or
-/// to `named`, such as `typed`.
-const NAMELESS: str = " function-type tuple "
+/// What can be said of a type instead of its name. Conditions that compare types take these words, and so do matchers that
+/// pass a text on to one or to `named`, such as `extends`.
+const TYPE_WORDS: str = " function-type tuple nullable "
 
 /// Compares `a` with this text. Says why that can't be right, or nothing when it can.
 pub fn Atom.fill(mut a: Atom, given: Given) -> str {
@@ -1036,7 +1042,7 @@ pub fn Atom.fill(mut a: Atom, given: Given) -> str {
         if a.is_regex || own_word(a.text).is_empty() {
             return ""
         }
-        if a.verb == .Inferred {
+        if a.compares_type() {
             return nameless_mistake(a.text, given.before, given.after)
         }
         // Whether this is about a type is only known with the conditions around it.
@@ -1044,12 +1050,12 @@ pub fn Atom.fill(mut a: Atom, given: Given) -> str {
         return ""
     }
     // `file named` is about a file, which can't be a function type.
-    let takes_words = a.verb == .Inferred || (a.verb == .Named && a.subject != NONE)
+    let takes_words = a.compares_type() || (a.verb == .Named && a.subject != NONE)
     if !takes_words {
         return "this goes in quotes: `\"${a.text}\"`. It's compared with text here, not with one of mop's own words"
     }
-    if !is_listed(NAMELESS, a.text) {
-        return "a name goes in quotes: `\"${a.text}\"`. Without them, only `function-type` and `tuple` can be used here, for types that have no name"
+    if !is_listed(TYPE_WORDS, a.text) {
+        return "a name goes in quotes: `\"${a.text}\"`. Without them, only `function-type`, `tuple` and `nullable` can be used here, which say something else about a type"
     }
     a.term = term(a.text)
     if a.verb == .Named {
@@ -1060,7 +1066,7 @@ pub fn Atom.fill(mut a: Atom, given: Given) -> str {
 
 /// The word that was probably meant by this text in quotes. Function types used to be called `function`.
 pub fn own_word(text: str) -> str {
-    if text is "function" | "function-type" { "function-type" } else if text == "tuple" { "tuple" } else { "" }
+    if text is "function" | "function-type" { "function-type" } else if text is "tuple" | "nullable" { text.clone() } else { "" }
 }
 
 /// Why a type isn't called this, or nothing when it can be. `before` and `after` go around the right word in the hint.
@@ -1069,7 +1075,7 @@ pub fn nameless_mistake(name: str, before: str, after: str) -> str {
     if word.is_empty() {
         return ""
     }
-    "`$word` is mop's own word for types that have no name, so it goes without quotes: `$before$word$after`. If a type is really called `$name`, use /^$name$$/"
+    "`$word` is mop's own word and not the name of a type, so it goes without quotes: `$before$word$after`. If a type is really called `$name`, use /^$name$$/"
 }
 
 /// Reads `3`, `at-least 3` or `at-most 3`.

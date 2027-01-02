@@ -98,6 +98,211 @@ test "declarations help a scan, and aren't checked themselves" {
     }
 }
 
+/// A project with one rule about types, and these files. Gives what checking some of it finds, as `path:line`, and then what
+/// wasn't fully checked. That has to be the same when the whole project is checked.
+priv fn found_with_types(condition: str, files: Vec<(str, str)>, checked: str) -> str needs { std.sys.Env, std.sys.Fs, std.tasks.Tasks } fails { Stop, std.sys.IoError, std.Malformed } {
+    let dir = std.r#test.TempDir.with_prefix("mop")?
+    defer std.r#test.TempDir.close_quiet(move dir)
+    let root = portable(dir.path())
+    write_typed(root, condition)?
+    for (path, text) in files {
+        let full = std.path.join(root, path)
+        std.sys.Fs.make_dir_all(std.path.parent(full) ?? root)?
+        std.sys.write_text(full, text)?
+    }
+    let p = compile(std.path.join(root, ".mop/rules"), Program.empty())?
+    let shown = ""
+    for place in [checked.clone(), "."] {
+        let s = scan(p.clone(), locate(root, place)?, [], false)?
+        let now = std.text.join(["${h.path}:${h.line}" for h in s.hits if place == checked || h.path == checked || h.path.starts_with("$checked/")], " ")
+        now.push(std.text.join([" ${one.place}" for one in s.partial], ""))
+        assert place == checked || now == shown
+        shown = now
+    }
+    shown
+}
+
+priv fn write_typed(root: str, condition: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(std.path.join(root, ".mop/rules"))?
+    std.sys.write_text(std.path.join(root, ".mop/config"), "rules .mop/rules\n")?
+    std.sys.write_text(std.path.join(root, ".mop/rules/a.mop"), """
+        rule team.typed {
+          filed 2026-12-31
+          reason "Test."
+          when {
+            Saved is property
+            $condition
+          }
+          info at Saved "m"
+          kotlin { bad "val a: String = b; val c: () -> String = d" }
+        }
+        """)?
+}
+
+test "checking one file finds the aliases in others, and what hides them" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let typed = "Saved typed \"String\""
+        let use = "package app\nimport data.Name as Login\nval a: Id\nval b: Login\nval c: Int\nval d: List<Id>\n"
+        let ids = ("lib/Ids.kt", "package app\ntypealias Id = Key\n")
+        let keys = ("lib/Keys.kt", "package app\ntypealias Key = String\n")
+        let names = ("lib/Names.kt", "package data\ntypealias Name = String\n")
+        // `Id` leads to `Key`, which `use` doesn't say.
+        assert found_with_types(typed, [("app/Use.kt", use.clone()), ids.clone(), keys.clone(), names.clone()], "app/Use.kt")? == "app/Use.kt:3 app/Use.kt:4"
+        // A class with the same name makes it unclear. It's in a file without any alias.
+        let hides = ("lib/Hides.kt", "package app\nclass Key\n")
+        assert found_with_types(typed, [("app/Use.kt", use.clone()), ids.clone(), keys.clone(), names.clone(), hides], "app/Use.kt")? == "app/Use.kt:4"
+        // A closer type with the name that an import gives hides the import, also from the same file.
+        let inner = "package app\nimport data.Name as Login\nclass A {\nclass Login\nval a: Login\n}\nval b: Login\n"
+        assert found_with_types(typed, [("app/Use.kt", inner), names.clone()], "app")? == "app/Use.kt:7"
+        // Swift's aliases mean nothing to Kotlin.
+        assert found_with_types(typed, [("app/Use.kt", use.clone()), ("lib/Ids.swift", "typealias Id = String\n")], "app/Use.kt")? == ""
+        assert found_with_types(typed, [("app/Use.swift", "let a: Id\n"), ("lib/Ids.swift", "typealias Id = String\n"), ("lib/Id.kt", "class Id\n")], "app/Use.swift")? == "app/Use.swift:1"
+        // Without types to look up there's nothing to read, and what's in the file itself counts too.
+        assert found_with_types(typed, [("app/Use.kt", "val a: String\n"), ids.clone()], "app/Use.kt")? == "app/Use.kt:1"
+        assert found_with_types(typed, [("app/Use.kt", "val a: Own\ntypealias Own = String\n"), ids], "app/Use.kt")? == "app/Use.kt:1"
+        // What an alias rules out is taken back.
+        assert found_with_types("not Saved typed nullable", [("app/Use.kt", "val a: Maybe\nval b: Int\n"), ("lib/Maybe.kt", "typealias Maybe = Int?\n")], "app/Use.kt")? == "app/Use.kt:2"
+        // The argument of a generic alias is looked up where it's written.
+        assert found_with_types("Saved returns \"String\"", [("app/Use.kt", "val a: Make<Id>\n"), ("lib/Make.kt", "typealias Make<T> = () -> T\n"), ("lib/Id.kt", "typealias Id = String\n")], "app/Use.kt")? == "app/Use.kt:1"
+        // What a function type gives can be an alias too.
+        assert found_with_types("Saved returns \"String\"", [("app/Use.kt", "val a: () -> Id\n"), ("lib/Id.kt", "typealias Id = String\n")], "app/Use.kt")? == "app/Use.kt:1"
+        // Names in backticks can have anything in them.
+        assert found_with_types(typed, [("app/Use.kt", "val a: `my id`\n"), ("lib/Id.kt", "typealias `my id` = String\n")], "app/Use.kt")? == found_with_types(typed, [("app/Use.kt", "val a: `my id`\ntypealias `my id` = String\n")], "app/Use.kt")?
+    }
+}
+
+test "checking one file finds what the project has instead of a library's aliases and functions" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let kotlin = (".mop/rules/e.kotlin.mop", "package example\nclass User\ntypealias Member = User\nfun currentUser(): Member\nobject Session { typealias Owner = User }\n")
+        let swift = (".mop/rules/Example.swift.mop", "struct User {}\ntypealias Member = User\nfunc currentUser() -> Member\n")
+        let use = ("app/Use.kt", "package app\nimport example.*\nimport example.currentUser as me\nval a = currentUser()\nval b: Member = a\nval c: Session.Owner = a\nclass C : Base() { val d = me() }\n")
+        let swift_use = ("app/Use.swift", "import Example\nlet a = currentUser()\nlet b: Member = a\n")
+        let found = "app/Use.kt:4 app/Use.kt:5 app/Use.kt:6 app/Use.kt:7"
+        for (other, text, expected) in [
+            ("lib/A.kt", "package app\nval x = 1\n", found.clone()), ("lib/A.kt", "package app\nclass Member\n", "app/Use.kt:4 app/Use.kt:6 app/Use.kt:7"), ("lib/A.kt", "package app\ntypealias Member = Int\n", "app/Use.kt:4 app/Use.kt:6 app/Use.kt:7"),
+            ("lib/A.kt", "package app\nclass Session\n", "app/Use.kt:4 app/Use.kt:5 app/Use.kt:7"), ("lib/A.kt", "package app\nfun currentUser() = 1\n", "app/Use.kt:5 app/Use.kt:6 app/Use.kt:7"), ("lib/A.kt", "package app\nopen class Base { fun me() = 1 }\n", "app/Use.kt:4 app/Use.kt:5 app/Use.kt:6"),
+            ("lib/A.swift", "struct Member {}\nfunc currentUser() -> Int { 1 }\n", found.clone()),
+        ] {
+            let now = found_with_types("Saved typed /^(example\\.User|String)$/", [kotlin.clone(), use.clone(), (other.clone(), text.clone())], "app/Use.kt")?
+            assert "$text$now" == "$text$expected"
+        }
+        for (text, expected) in [("let x = 1\n", "app/Use.swift:2 app/Use.swift:3"), ("struct Member {}\n", "app/Use.swift:2"), ("func currentUser() -> Int { 1 }\n", "app/Use.swift:3")] {
+            assert found_with_types("Saved typed /^(Example\\.User|String)$/", [swift.clone(), swift_use.clone(), ("lib/A.swift", text.clone())], "app/Use.swift")? == expected
+        }
+    }
+}
+
+test "rules that don't run don't make files with aliases be held" {
+    let rule: fn(str, str) -> str = { name, condition => "rule $name {\nfiled 2026-12-31\nreason \"r\"\nwhen {\n$condition\n}\ninfo at Found \"m\"\nkotlin { bad \"x\" }\n}\n" }
+    let matcher = "matcher team.text(Fun) {\nreason \"r\"\nwhen {\nFun is function\nFun contains property Saved\nSaved typed \"String\"\n}\n}\n"
+    let local = rule("team.local", "Found is function\nteam.text(Found)")
+    let away = rule("team.away", "Found is call\nFound calls team.text")
+    let calls = rule("team.calls", "Found is call\nFound calls Helper\nHelper is function")
+    let p = Program.link(parse_definitions("$matcher$local$away$calls")?)?
+    let files = [read_code(.Kotlin, "a.kt", "fun f() { val a: Id = x }\n", false), read_code(.Kotlin, "b.kt", "typealias Id = String\n", false)]
+    // The local rule uses the matcher that only the other one follows.
+    let runs: Vec<(Vec<str>, u64)> = [(["team.local", "team.away"], 1), (["team.local"], 0), (["team.calls"], 0), (["team.local", "team.away"], 1), (["team.calls"], 0)]
+    for (names, held) in runs {
+        let running = [p.find(n) ?? 0 for n in names]
+        p.run_only(running)
+        assert p.asks_for_calls() == names.contains("team.calls")
+        let glances: Vec<Glance> = []
+        for f in files {
+            let answers = Answers.new()
+            let g = p.glance(f, running, mut answers)
+            let _ = p.run_sharing(running[0], f, mut answers)
+            g.take_asked(p, f, answers)
+            glances.push(move g)
+        }
+        let _ = p.start_learning(move glances)
+        assert p.left_to_hold().len() == held
+    }
+}
+
+test "a file could declare a type only where its name comes after a word for types" {
+    let names: Set<str> = Set.new()
+    for n in ["Key", "über", "_a"] {
+        let _ = names.insert(n.clone())
+    }
+    for (code, could) in [
+        ("class Key", true), ("enum class\n  Key<T>", true), ("fun interface Key", true), ("class `Key`", true), ("class `Other`", false), ("class `My Type`", true), ("struct `a.Key`", true), ("class `+Other`", true), ("class `+`", true), ("class `Other", true), ("val a: `My Type`", false), ("class /* Other */ Key", true), ("class // a\nKey", true),
+        ("indirect enum über {", true), ("actor _a", true), ("protocol A { associatedtype Key }", true), ("object Key : Other", true), ("class A { struct Key }", true),
+        ("val a: Key", false), ("Key()", false), ("class Keys", false), ("class A(val b: Key)", false), ("subclass Key", false), ("classy Key", false), ("class", false), ("", false)
+    ] {
+        assert could_declare(code, names) == could
+    }
+    let _ = names.insert("Companion")
+    assert could_declare("class A { companion object { } }", names)
+    assert !could_declare("val a = A.Companion", names)
+}
+
+test "a file that isn't what it was can't be used again" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.with_prefix("mop")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = portable(dir.path())
+        let code = "val a: Int = 1\n"
+        for path in ["same.kt", "changed.kt", "gone.kt"] {
+            std.sys.write_text(std.path.join(root, path), code)?
+        }
+        let s = Snapshots { root: root.clone(), all: [snapshot_of(code), snapshot_of(code), snapshot_of(code)] }
+        // The same length, so only the code tells.
+        std.sys.write_text(std.path.join(root, "changed.kt"), "val b: Int = 1\n")?
+        std.sys.Fs.remove(std.path.join(root, "gone.kt"))?
+        assert [f.path.clone() for f in s.read_again([(0, "same.kt"), (1, "changed.kt"), (2, "gone.kt")])] == ["same.kt"]
+        assert s.failed.lookup(0).is_none()
+        assert s.failed.lookup(1) == .Some("the file changed during the check")
+        assert s.failed.lookup(2) == .Some("couldn't read the file again")
+    }
+}
+
+test "a large file that was searched and then changed isn't used" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.with_prefix("mop")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = portable(dir.path())
+        let full = std.path.join(root, "a.kt")
+        let names: Set<str> = Set.new()
+        let _ = names.insert("Key")
+        for is_large in [false, true] {
+            let code = "class Key\n"
+            while is_large && code.len() <= KEPT_TEXT {
+                code.push("// more\n")
+            }
+            std.sys.write_text(full, code)?
+            let .Without(f) = search(root, full, Sought { functions: [] }) else { assert false }
+            assert f.text.is_none() == is_large
+            assert types_if_named(root, f, names) is .Ok(.Some(_))
+            std.sys.write_text(full, "${code}class Other\n")?
+            // What was kept still goes with the rest.
+            assert types_if_named(root, f, names).is_err() == is_large
+            std.sys.Fs.remove(full)?
+            assert types_if_named(root, f, names).is_err() == is_large
+        }
+    }
+}
+
+test "a source can be a link to a file, but not to a device" {
+    provide { std.sys.Host, std.os.Libc } {
+        let dir = std.r#test.TempDir.with_prefix("mop")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let file = std.path.join(dir.path(), "a.kt")
+        std.sys.write_text(file, "val a = 1\n")?
+        assert read_project_file(file, "a.kt") is .Some(_)
+        assert read_project_file(dir.path(), "b.kt") is .None
+        assert read_project_file(std.path.join(dir.path(), "c.kt"), "c.kt") is .None
+        // Links need special rights on Windows.
+        if !std.os.windows() {
+            let link = std.path.join(dir.path(), "link.kt")
+            std.os.symlink(file, link)?
+            assert read_project_file(link, "link.kt") is .Some(_)
+            let endless = std.path.join(dir.path(), "endless.kt")
+            std.os.symlink("/dev/zero", endless)?
+            assert read_project_file(endless, "endless.kt") is .None
+        }
+    }
+}
+
 test "a scan follows calls through files that don't need others themselves" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
         let dir = std.r#test.TempDir.with_prefix("mop")?

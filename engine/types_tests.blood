@@ -1,0 +1,100 @@
+namespace mop
+
+/// Every step from the type of each property in the first file, as `name: step > step`. Nullable ones have a `?`, what
+/// calling it gives comes after `->`, `*` is a type parameter that nobody gave an argument, and `…` is the start of a circle.
+priv fn steps(files: Vec<SourceFile>) -> str {
+    let index = AliasIndex {}
+    for i in 0..files.len() {
+        assert files[i].error_at is .None
+        index.add(i, files[i].package, type_names(files[i]))
+        if alias_source(files[i]) is .Some(source) {
+            index.sources.insert(i, source)
+        }
+    }
+    let scopes = TypeScopes.of(files[0].with_aliases())
+    let types = Types { index, libraries: Known.new(files[0].lang), file: files[0].with_aliases(), me: 0, scopes }
+    let memo = TypeMemo {}
+    let out: Vec<str> = []
+    let (from, to) = types.file.places(PROPERTY)
+    for place in from..to {
+        let i = types.file.at_place(place)
+        let all = written_steps(types, types.file.type_at(0, types.file.part_of(i, TYPE), NONE), mut memo)
+        // What's remembered is the same.
+        assert all == written_steps(types, types.file.type_at(0, types.file.part_of(i, TYPE), NONE), mut memo)
+        out.push("${types.file.entities[i].name}: $all")
+    }
+    std.text.join(out, "\n")
+}
+
+priv fn written_steps(types: Types, first: Type, mut memo: TypeMemo) -> str {
+    let t = first.clone()
+    let out = ""
+    let circle = Circle {}
+    loop {
+        out.push("${t.name}${if t.is_nullable() { "?" } else { "" }}")
+        if types.file_at(t.file).called(t) is .Some(result) {
+            t = result
+            out.push(" -> ")
+            continue
+        }
+        match types.expand(t, mut memo) {
+            .To(next) => {
+                if circle.closes_at(next) {
+                    return "$out…"
+                }
+                t = next
+            }
+            .Argument(next) => {
+                t = next
+            }
+            .Ends => return out
+            .Open => return "$out *"
+        }
+        out.push(" > ")
+    }
+}
+
+priv fn kotlin_steps(codes: Vec<str>) -> str {
+    steps([read_code(.Kotlin, "$i.kt", codes[i].clone(), false) for i in 0..codes.len()])
+}
+
+priv fn swift_steps(codes: Vec<str>) -> str {
+    steps([read_code(.Swift, "$i.swift", codes[i].clone(), false) for i in 0..codes.len()])
+}
+
+test "a type leads to its alias and to what that's for" {
+    let aliases = "package a\ntypealias Name = Saved\ntypealias Saved = String?\ntypealias Load = () -> Name"
+    let both: Vec<Vec<str>> = [["$aliases\nval b: Name\nval c: Int?\nval d: Load"], ["package a\nval b: Name\nval c: Int?\nval d: Load", aliases.clone()]]
+    for codes in both {
+        // What's nullable on the way stays that, but a function's result has nothing to do with the function.
+        assert kotlin_steps(codes) == "b: Name > Name > Saved > Saved? > String?\nc: Int?\nd: Load > Load >  -> Name > Name > Saved > Saved? > String?"
+    }
+    // The name that an import gives isn't the alias's own.
+    assert kotlin_steps(["import a.Name as Other\nval b: Other", "package a\ntypealias Name = String"]) == "b: Other > Name > String"
+}
+
+test "a type parameter leads to the argument where the alias is used" {
+    // Each `T` is another one, and `Item` means something else in each file.
+    let api = "package a\nclass Item\ntypealias Same<T> = T\ntypealias Twice<T> = Same<Same<T>>\ntypealias Maybe<T> = T?"
+    assert kotlin_steps(["import a.Twice\nimport a.Maybe\ntypealias Item = Int\nval b: Twice<Item>\nval c: Maybe<Item>\nval d: Twice", api]) == "b: Twice > Twice > Same > Same > T > Same > Same > T > T > Item > Item > Int\nc: Maybe > Maybe? > T? > Item? > Item? > Int?\nd: Twice"
+    // The closest `T` has no argument here, and the other one doesn't take its place.
+    let box = "struct Box<T> { typealias Value = T\ntypealias Copy = Value\nstruct Part<T> { typealias Value = T }\ntypealias Wrong = Part.Value }"
+    assert swift_steps(["let a: Box<Int>.Copy\nlet b: Box<Int>.Wrong", box]) == "a: Box.Copy > Copy > Value > Value > T > Int\nb: Box.Wrong > Wrong > Part.Value > Value > T *"
+}
+
+test "aliases in a circle come to an end soon" {
+    assert kotlin_steps(["typealias A = B\ntypealias B = A\nval c: A\nval d: B"]) == "c: A > A > B > B > A > A > B > B…\nd: B > B > A > A > B > B > A > A…"
+    assert kotlin_steps(["typealias A = A?\nval c: A"]).len() < 40
+    for code in ["typealias A<T> = B<T>\ntypealias B<T> = A<T>\nval c: A<Int>", "typealias A<T> = A<A<T>>\nval c: A<Int>", "typealias A = Same<A>\ntypealias Same<T> = T\nval c: A", "typealias A<T> = B\ntypealias B = A<Int>\nval c: A<Int>"] {
+        let found = kotlin_steps([code.clone()])
+        assert found.starts_with("c: A > A > ") && found.len() < 60
+    }
+}
+
+test "a long way isn't taken for a circle" {
+    let code = ""
+    for i in 0..100 {
+        code.push("typealias A$i = A${i + 1}\n")
+    }
+    assert kotlin_steps(["${code}typealias A100 = Same<Same<Int>>\ntypealias Same<T> = T\nval a: A0"]).ends_with(" > A100 > A100 > Same > Same > T > Same > Same > T > Int")
+}

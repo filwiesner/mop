@@ -49,9 +49,9 @@ pub fn read_swift(path: str, move src: str, snippet: bool) -> Reading {
 
 pub fn read_swift_as(path: str, move src: str, as: ReadAs) -> Reading {
     let is_outline = as == .Outline
-    let t = swift_tokens(src)
+    let t = swift_tokens(move src)
     let p = SwiftParser {
-        file: Reading { path: path.clone(), lang: .Swift, snippet: as == .Example, src, error_at: t.broken_at, entities: Vec.with_capacity<Draft>(t.all.len() / (if is_outline { 32 } else { 2 })) }
+        file: Reading { path: path.clone(), lang: .Swift, snippet: as == .Example, src: std.mem.take(mut t.src), error_at: t.broken_at, entities: Vec.with_capacity<Draft>(t.all.len() / (if is_outline { 32 } else { 2 })) }
         tokens: std.mem.take(mut t.all)
         unbalanced: t.broken_at is .Some(_)
         only_declares: as is .Declarations | .Outline
@@ -76,6 +76,9 @@ pub fn read_swift_as(path: str, move src: str, as: ReadAs) -> Reading {
     }
     p.file.end_cases()
     p.file.place_comments()
+    if !p.only_declares {
+        p.file.set_aliases_aside()
+    }
     std.mem.replace(mut p.file, Reading { path: "", lang: .Swift })
 }
 
@@ -378,6 +381,9 @@ fn SwiftParser.attribute(mut p: SwiftParser, mut out: Vec<str>) {
     out.push(std.text.join(words, "."))
 }
 
+/// What `private(set)` and `nonisolated(unsafe)` can have between the brackets.
+const MODIFIER_DETAILS: str = " set unsafe safe nonsending "
+
 const SWIFT_DECLARING: str = " public private fileprivate internal package open final override static lazy weak unowned mutating nonmutating nonisolated isolated convenience required optional dynamic indirect prefix postfix infix async distributed borrowing consuming __consuming sending _const __setter_access "
 
 /// The index after the modifier at `i`, or `i` when that isn't one.
@@ -394,21 +400,26 @@ fn SwiftParser.after_modifier(p: SwiftParser, i: u64) -> u64 {
         return i
     }
     // `private(set)` and `nonisolated(unsafe)`
-    if p.kind_at(i + 1) == .OpenParen && p.is_glued(i + 1) && p.is_one_of(i + 2, " set unsafe safe nonsending ") { p.after_group(i + 1) } else { i + 1 }
+    if p.kind_at(i + 1) == .OpenParen && p.is_glued(i + 1) && p.is_one_of(i + 2, MODIFIER_DETAILS) { p.after_group(i + 1) } else { i + 1 }
 }
 
 /// Where the keyword of the declaration that starts at `i` is, after its attributes and modifiers. `NONE` when
 /// there's no declaration.
 fn SwiftParser.declared_at(p: SwiftParser, i: u64) -> u64 {
+    if p.kind_at(i) == .Name {
+        // Most statements are `a.b` or `a(b)`, which no declaration starts with.
+        let next = p.kind_at(i + 1)
+        if next is .Dot | .Assign || (next == .OpenParen && !p.is_one_of(i + 2, MODIFIER_DETAILS)) {
+            return NONE
+        }
+    }
     let k = i
     loop {
-        if p.kind_at(k) == .At {
-            k = std.num.max(k + 1, p.after_attribute(k))
-        } else if p.after_modifier(k) > k {
-            k = p.after_modifier(k)
-        } else {
+        let after = if p.kind_at(k) == .At { std.num.max(k + 1, p.after_attribute(k)) } else { p.after_modifier(k) }
+        if after == k {
             break
         }
+        k = after
     }
     let kind = p.kind_at(k)
     if kind is .Import | .Let | .Var | .Func | .Class | .Struct | .Enum | .Protocol | .Extension | .Init | .Deinit | .Subscript | .TypeAlias | .AssociatedType | .Case {
@@ -531,6 +542,7 @@ fn SwiftParser.type_part(mut p: SwiftParser, start: u64) -> TypeForm {
             p.skip(2)
         }
         t.name = "Array"
+        t.is_builtin = true
         t.arguments.push(p.type_form())
         if p.kind() == .Colon {
             p.advance()
@@ -613,6 +625,7 @@ fn SwiftParser.parenthesized_type(mut p: SwiftParser, mut t: TypeForm, parent: u
     } else {
         if items.is_empty() {
             t.name = "Void"
+            t.is_builtin = true
         } else {
             t.words.push("tuple")
         }
@@ -762,7 +775,7 @@ fn SwiftParser.declaration(mut p: SwiftParser, parent: u64, is_member: bool) -> 
     }
     let start = p.tokens[p.at].start
     let e = p.entity("", parent)
-    if k is .Init | .Deinit | .Func | .Let | .Var | .Class | .Struct | .Enum | .Protocol | .Extension | .Case || p.says(keyword, "actor") {
+    if k is .Init | .Deinit | .Func | .Let | .Var | .Class | .Struct | .Enum | .Protocol | .Extension | .TypeAlias | .Case || p.says(keyword, "actor") {
         e.doc = p.file.doc_before(start)
     } else {
         p.file.skip_doc(start)
@@ -793,8 +806,8 @@ fn SwiftParser.declaration(mut p: SwiftParser, parent: u64, is_member: bool) -> 
         .Init => p.initializer(move e)
         .Deinit => p.initializer(move e)
         .Subscript => p.subscript_of(parent)
-        .TypeAlias => p.type_alias()
-        .AssociatedType => p.type_alias()
+        .TypeAlias => p.type_alias(move e)
+        .AssociatedType => p.type_alias(move e)
         .Case => p.enum_entries(move e)
         .Hash => {
             let _ = p.expression(parent)
@@ -859,21 +872,29 @@ fn SwiftParser.import_of(mut p: SwiftParser, parent: u64) {
     p.close(me)
 }
 
-fn SwiftParser.type_alias(mut p: SwiftParser) {
+/// Reads `typealias A<B> = C where B: D` or `associatedtype A: B = C`. Rules can't see the second one,
+/// but it hides an alias with its name.
+fn SwiftParser.type_alias(mut p: SwiftParser, move e: Draft) {
+    let is_alias = p.kind() == .TypeAlias
+    e.kind = "typealias"
     p.advance()
-    let e = p.entity("", NONE)
     p.name(mut e)
-    let t = TypeForm {}
+    p.file.type_aliases.push(e.name.clone())
     p.type_parameters(mut e)
     if p.kind() == .Colon {
         p.supertypes(mut e)
     }
     if p.kind() == .Assign {
         p.advance()
-        t = p.type_form()
+        e.set_type(p.type_form())
     }
-    p.file.add_alias(e, t)
     p.constraints(mut e)
+    if is_alias {
+        let me = p.open(move e)
+        p.close(me)
+    } else if e.parent != NONE {
+        p.file.hidden_names.push(HiddenName { around: e.parent, name: e.name.clone() })
+    }
 }
 
 /// Reads `operator +++: A` or `precedencegroup A { }`.
@@ -1043,7 +1064,7 @@ fn SwiftParser.own_body(mut p: SwiftParser, e: u64, parent: u64, returns_from: u
 
 fn SwiftParser.function(mut p: SwiftParser, move e: Draft) {
     e.kind = "function"
-    e.set_type(TypeForm { name: "Void" })
+    e.set_type(TypeForm { name: "Void", is_builtin: true })
     p.advance()
     e.at = p.tokens[p.at].start
     if p.is_word(p.at) {
