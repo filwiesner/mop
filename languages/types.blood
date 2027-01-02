@@ -13,7 +13,7 @@ const NUMBER: u64 = term("number")
 const BOOLEAN: u64 = term("boolean")
 
 /// How many declarations to go through, as in `val a = b` and `val b = load()`.
-const MOST_HOPS: u64 = 5
+pub const MOST_HOPS: u64 = 5
 
 const FUNCTION_TYPE: u64 = term("function-type")
 const TUPLE: u64 = term("tuple")
@@ -35,6 +35,8 @@ pub struct Inferred {
     name: str = ""
     /// The annotation or constructor that gave the name, for its scope and type arguments, or `NONE`.
     origin: u64 = NONE
+    /// The call whose result the project can still look up when this file gives no name.
+    pending: u64 = NONE
     nullability: Nullability = .AsWritten
 }
 
@@ -64,7 +66,7 @@ pub fn SourceFile.type_of(f: SourceFile, e: u64, hops: u64) -> str {
     f.type_at_origin(e, hops).name
 }
 
-priv fn SourceFile.type_at_origin(f: SourceFile, e: u64, hops: u64) -> Inferred {
+pub fn SourceFile.type_at_origin(f: SourceFile, e: u64, hops: u64) -> Inferred {
     let one = f.entities[e]
     // The type that's written is of one of them.
     if f.has_modifier(e, "vararg") || f.has_modifier(e, "...") {
@@ -127,7 +129,7 @@ priv fn SourceFile.type_of_value(f: SourceFile, e: u64, hops: u64) -> Inferred {
     }
     if one.kind() == PROPERTY && one.inside() != NONE && f.entities[one.inside()].kind() == CONDITION {
         // `if let a = b` takes one null away. After `as?` that's the cast's own, and its target can still be nullable.
-        out.nullability = if out.nullability == .Always { .AsWritten } else { .Never }
+        out.nullability = if out.nullability == .Always && out.pending == NONE { .AsWritten } else { .Never }
     }
     out
 }
@@ -201,21 +203,38 @@ priv fn SourceFile.call_type_at(f: SourceFile, c: u64, user: u64, hops: u64) -> 
         if name.starts_with("self.") {
             name = name[5..].clone()
         } else if f.entities[f.part_of(c, RECEIVER)].name != "this" {
-            return Inferred {}
+            return if f.variable_invoked(c) != NONE { Inferred {} } else { f.pending_call(c) }
         }
     }
     if name.is_empty() || name.contains(".") {
         return Inferred {}
     }
     let (is_declared, found) = f.result_of(name, c, hops)
-    if is_declared || has_receiver {
+    if is_declared {
         return found
     }
+    if has_receiver {
+        return f.pending_call(c)
+    }
     if !is_type {
-        return Inferred { name: if f.lang == .Kotlin { library_type(name) } else { "" } }
+        let known = if f.lang == .Kotlin { library_type(name) } else { "" }
+        return if known.is_empty() { f.pending_call(c) } else { Inferred { name: known } }
     }
     // `@Composable fun Title() = Text("a")` doesn't give anyone a `Text`.
     if f.entities[user].kind() == FUNCTION && f.is_composable(user) { Inferred {} } else { Inferred { name, origin: c } }
+}
+
+pub fn SourceFile.is_safe_call(f: SourceFile, c: u64) -> bool {
+    let at = f.entities[c].at()
+    at > 1 && f.src.byte(at - 2) == '?' && f.src.byte(at - 1) == '.'
+}
+
+priv fn SourceFile.pending_call(f: SourceFile, c: u64) -> Inferred {
+    if f.entities[c].kind() == CALL && !last_segment(f.entities[c].name).is_empty() && f.may_resolve(c) {
+        Inferred { pending: c, nullability: if f.is_safe_call(c) { .Always } else { .AsWritten } }
+    } else {
+        Inferred {}
+    }
 }
 
 priv fn starts_large(name: str) -> bool {
@@ -251,9 +270,17 @@ priv fn SourceFile.result_of(f: SourceFile, name: str, c: u64, hops: u64) -> (bo
         if f.entities[d].name != name || !f.is_visible(d, c) {
             continue
         }
+        // A different overload may be in another file. Let call resolution choose.
+        if !f.takes_arguments(d, c) {
+            return (true, f.pending_call(c))
+        }
         // What an extension is called on isn't known.
-        let one = if f.has_part(d, RECEIVER) || !f.takes_arguments(d, c) || hops == 0 { Inferred {} } else { f.type_at_origin(d, hops) }
-        if one.name.is_empty() || (is_declared && one.name != result.name) {
+        let one = if f.has_part(d, RECEIVER) || hops == 0 { Inferred {} } else { f.type_at_origin(d, hops) }
+        // A pending result can pass through one expression body, never a choice of overloads.
+        if one.name.is_empty() && (one.pending == NONE || is_declared) {
+            return (true, Inferred {})
+        }
+        if is_declared && one.name != result.name {
             return (true, Inferred {})
         }
         // Once two overloads disagree, a later one can't restore the lost origin.

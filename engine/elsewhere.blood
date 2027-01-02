@@ -71,7 +71,7 @@ priv fn Program.resolved_in(p: Program, f: SourceFile, me: u64, c: u64, mut answ
 
 /// The function that call `c` in file `f`, number `me`, is to, as a match in the file that's being checked has it: `home` is
 /// that file's number. `NONE` when that isn't clear, or when its file isn't here. Then that's asked for.
-priv fn Program.target_of(p: Program, f: SourceFile, me: u64, c: u64, home: u64, mut answers: Answers) -> u64 {
+pub fn Program.target_of(p: Program, f: SourceFile, me: u64, c: u64, home: u64, mut answers: Answers) -> u64 {
     let .To(target) = p.resolved_in(f, me, c, mut answers) else { return NONE }
     if target.file() == home {
         return target.entity()
@@ -90,7 +90,7 @@ priv fn Program.target_of(p: Program, f: SourceFile, me: u64, c: u64, home: u64,
 }
 
 /// Works something out with what's known about one of `files`. Counts on from what has been tried so far.
-priv fn Answers.within<T>(mut a: Answers, place: u64, work: (mut Answers) -> T) -> T {
+pub fn Answers.within<T>(mut a: Answers, place: u64, work: (mut Answers) -> T) -> T {
     let inner = a.elsewhere.remove(place) ?? Answers.new()
     a.pass_on(mut inner)
     let out = work(mut inner)

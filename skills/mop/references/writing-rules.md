@@ -15,7 +15,7 @@
    rule instead of adding a second one, and use matchers such as `compose.composable` instead of describing it again.
    In `mop` 0.2.3, an empty rules folder blocks `list` and `show` until you add the first rule. `mop find`, `mop facts`
    and `mop verbs` still work.
-4. **Find the conditions** with `mop find`. `mop facts FILE` prints everything that `mop` sees in a file, which tells
+4. **Find the conditions** with `mop find`. `mop facts FILE` prints what `mop` sees in that file alone, which tells
    you the right words. It's long, so pipe it through `grep` for a name or a line. `mop verbs` lists all conditions.
 5. **Write the rule**, with the code from step 1 as the `bad` example. Make up names if the code is private and the
    rules aren't. [Keep it readable](#keep-it-readable). For a new project rules folder, add `rules .mop/rules` to
@@ -242,9 +242,12 @@ not {
 **`contains` and `has` need a kind**, also for a name that you have already: `Block contains call Save`, not
 `Block contains Save`.
 
-**Many types aren't known.** `mop` knows those that are written down or clear from the same file, such as
-`val state = Foo()`. `val names = repository.load()` has none, and `not Names typed "List"` is true for it. So say which
-types are wrong, not which are right. `mop facts FILE | grep inferred` shows what it worked out.
+**Many types aren't known.** `not Names typed "List"` is true even when the type is unknown. Say which types are
+wrong. `mop facts FILE | grep inferred` shows only what `mop` inferred within that file.
+
+For `val names = load()` or `fun names() = load()`, `typed` and `returns` can follow an unambiguous call into
+another project file. They use the declared result type (including aliases) or infer it from a simple Kotlin
+expression body. They follow only short chains of calls and don't substitute argument types for type parameters.
 
 **Inferred types.** Combine type comparisons with the absence of a written type:
 
@@ -365,7 +368,7 @@ Tell the person when one of these matters for the guideline. Also put it in a co
 - **Most types** that aren't written down, and the code of libraries, including its type aliases.
 - **Aliases used as qualifiers.** With `typealias Alias = Box`, mop doesn't expand `Alias` in `Alias.Value`.
   In Swift it can also miss that a value is still optional after unwrapping a nested optional once.
-- **Declarations in other files**, apart from what [type aliases](#easy-mistakes) stand for. `Param has type Type` and
+- **Declarations in other files**, apart from [type aliases and call results](#easy-mistakes). `Param has type Type` and
   `Type named Model` find a class only in the same file.
   `Call calls Helper` does go to a function in another file. `Call calls shop.some-matcher`, `used-in` and
   `used-outside` look at the whole project too, but don't give you a name for what's there.

@@ -29,6 +29,8 @@ pub struct Program {
     pub gave_up_in: Set<str> = Set.new()
     /// The languages in which a condition such as `Call calls Helper` can be about a function.
     priv called_in: Vec<Lang> = []
+    /// Languages in which a type comparison may need a call's result.
+    priv inferred_in: Vec<Lang> = []
     /// The rules that can report something in another file.
     priv reports_away: Set<u64> = Set.new()
     calls: Calls = Calls {}
@@ -223,6 +225,7 @@ pub fn Program.run_only(mut p: Program, rules: Vec<u64>) {
     }
     let follows: Vec<str> = []
     let called_in: Vec<Lang> = []
+    p.inferred_in = []
     let uses = false
     for d in p.definitions {
         if !reached.contains(d.name) {
@@ -230,6 +233,13 @@ pub fn Program.run_only(mut p: Program, rules: Vec<u64>) {
         }
         for v in d.variants {
             followed_rules(v.conditions, mut follows)
+            if d.texts.is_empty() && any_atom(v.conditions, { a => a.verb is .Typed | .Returns }) {
+                for lang in [Lang.Kotlin, Lang.Swift] {
+                    if (v.lang is .None || v.lang == .Some(lang)) && !p.inferred_in.contains(lang) {
+                        p.inferred_in.push(lang)
+                    }
+                }
+            }
         }
         called_in.append_move([lang for lang in d.follows_calls_in() if !called_in.contains(lang)])
         uses = uses || asks_for_uses(d)
@@ -695,7 +705,7 @@ pub fn Program.takes_others(p: Program, k: u64) -> bool {
     p.outlines[k] != NONE
 }
 
-/// Whether what this definition finds can change with the type aliases in other files.
+/// Whether what this definition finds can change with aliases or call results in other files.
 pub fn Program.follows_aliases(p: Program, k: u64) -> bool {
     p.comparing[k]
 }
@@ -719,6 +729,10 @@ pub struct Glance {
     renamed: Vec<str> = []
     /// By `asked_names`.
     asked: Vec<u64> = []
+    /// Function names that could settle a type comparison, and which comparisons depend on each.
+    results: Map<str, u64> = Map.new()
+    /// A comparison reached only after resolving an alias could ask about a call.
+    may_infer: bool = false
     path: str
     lang: Lang
     package: str
@@ -755,8 +769,11 @@ pub fn Program.glance(p: Program, f: SourceFile, rules: Vec<u64>, mut answers: A
     for r in rules {
         is_needed = is_needed || (p.takes_others(r) && p.could_find(r, f, mut answers))
     }
-    let out = Glance { path: f.path.clone(), lang: f.lang, package: f.package.clone(), uses: if p.asks_for_uses { uses_in(f) } else { FileUses {} }, calls: if p.called_in.contains(f.lang) { [calls_in(f)] } else { [] }, finds, unsure, is_needed }
+    let index = p.called_in.contains(f.lang) || p.inferred_in.contains(f.lang)
+    let out = Glance { path: f.path.clone(), lang: f.lang, package: f.package.clone(), uses: if p.asks_for_uses { uses_in(f) } else { FileUses {} }, calls: if index { [calls_in(f)] } else { [] }, finds, unsure, is_needed }
     if p.asks_aliases {
+        let (first, last) = f.places(CALL)
+        out.may_infer = first != last && p.inferred_in.contains(f.lang)
         out.type_names = type_names(f)
         out.renamed = [i.name.clone() for i in f.aliases]
         if alias_source(f) is .Some(source) {
@@ -770,6 +787,7 @@ pub fn Program.glance(p: Program, f: SourceFile, rules: Vec<u64>, mut answers: A
 /// Takes what's been asked about the file so far. Rules can ask more after the glance.
 pub fn Glance.take_asked(mut g: Glance, answers: Answers) {
     g.asked = answers.asked_names()
+    g.results = answers.results.clone()
 }
 
 priv fn Program.could_find(p: Program, k: u64, f: SourceFile, mut answers: Answers) -> bool {
@@ -798,7 +816,8 @@ pub fn Program.learn(mut p: Program, files: Vec<SourceFile>) {
 
 /// The same from a glance at every file, and the files that are needed.
 pub fn Program.learn_from(mut p: Program, move glances: Vec<Glance>, move files: Vec<SourceFile>) {
-    let l = p.start_learning(move glances)
+    // Rules haven't run yet, so any call could still be asked about.
+    let l = p.start_learning(move glances, true)
     // The project's files are all here, so there's nothing to read.
     for f in move files {
         p.hold(f)
@@ -823,7 +842,7 @@ pub struct Learning {
     seen: Set<(u64, u64, u64)>
 }
 
-pub fn Program.start_learning(mut p: Program, move glances: Vec<Glance>) -> Learning {
+pub fn Program.start_learning(mut p: Program, move glances: Vec<Glance>, all: bool = false) -> Learning {
     p.found = Map.new()
     p.places = Set.new()
     p.uses = together(mut glances)
@@ -839,6 +858,11 @@ pub fn Program.start_learning(mut p: Program, move glances: Vec<Glance>) -> Lear
     p.alias_questions = 0
     p.unsettled = Set.new()
     p.to_follow = Set.new()
+    for i in 0..glances.len() {
+        p.packages.push(glances[i].package.clone())
+    }
+    let need_results = glances.any({ g => !g.results.is_empty() || (g.may_infer && (all || g.is_needed || !g.asked.is_empty())) })
+    p.calls = if p.asks_for_calls() || need_results { calls_together(mut glances, p.packages) } else { Calls {} }
     if p.asks_aliases {
         p.take_aliases(mut glances)
     }
@@ -847,12 +871,10 @@ pub fn Program.start_learning(mut p: Program, move glances: Vec<Glance>) -> Lear
             p.give_up(n, glances[i].path)
         }
         p.numbers.insert(glances[i].path.clone(), i)
-        p.packages.push(glances[i].package.clone())
         for one in glances[i].finds {
             p.add_find(one, i)
         }
     }
-    p.calls = if p.asks_for_calls() { calls_together(mut glances, p.packages) } else { Calls {} }
     let left = [n.clone() for n in p.follows if p.find(n) is .Some(k) && (p.takes_others(k) || (p.comparing[k] && !p.to_follow.is_empty()))]
     Learning { left, now: [], is_circular: false, is_growing: false, seen: Set.new() }
 }
@@ -866,7 +888,7 @@ priv fn Program.take_aliases(mut p: Program, mut glances: Vec<Glance>) {
         }
         names.push(std.mem.take(mut glances[i].type_names))
     }
-    p.aliases = AliasIndex.of_project(move names, [g.package.clone() for g in glances], move renamed)
+    p.aliases = AliasIndex.of_project(move names, p.packages, move renamed)
     for i in 0..glances.len() {
         for source in move std.mem.take(mut glances[i].alias_source) {
             p.aliases.sources.insert(i, source)
@@ -877,6 +899,11 @@ priv fn Program.take_aliases(mut p: Program, mut glances: Vec<Glance>) {
     for i in 0..glances.len() {
         let asked = std.mem.take(mut glances[i].asked)
         let open = p.open_questions(i, asked, mut outlook)
+        for name in glances[i].results.keys_view() {
+            if p.calls.functions.contains("${glances[i].lang.name()} $name") {
+                open = open | (glances[i].results.lookup(name) ?? 0)
+            }
+        }
         if open == 0 {
             continue
         }
@@ -1595,6 +1622,7 @@ pub struct Answers {
     /// were taken for ordinary types are in `asked`, so if none of them is an alias, everything here is right.
     is_early: bool = false
     asked: Map<u64, u64> = Map.new()
+    results: Map<str, u64> = Map.new()
     /// From the first time that one of the file's names could be an alias.
     own_types: Vec<OwnTypes> = []
     /// What types in the file are aliases for.

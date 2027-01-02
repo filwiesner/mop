@@ -42,7 +42,7 @@ pub fn read_for(mut p: Program, place: Place, wanted: Vec<str>, asked: Set<str>,
         return Sources { paths: wanted.clone(), reads: first }
     }
     // When nothing that depends on others could be found in these files, only type aliases can still change something.
-    if running.from_afar.is_empty() && !first.any({ r => r.file is .Some(_) }) {
+    if running.from_afar.is_empty() && !first.any({ r => r.file is .Some(_) || (r.glance is .Some(g) && !g.results.is_empty()) }) {
         if learn_types(mut p, place, asked, mut first) is .Some(learning) {
             return Sources { paths: wanted.clone(), reads: first, learning: .Some(learning) }
         }
@@ -121,11 +121,13 @@ priv fn learn_types(mut p: Program, place: Place, asked: Set<str>, mut first: Ve
         }
     }
     // Without the types that could hide an alias, this can only have too many of them.
+    // A successful alias comparison can expose a later condition about a call for the first time.
+    let callers = [i for i in 0..glances.len() if glances[i].may_infer]
     let learning = p.start_learning(move glances)
     if p.unsettled.is_empty() {
         return .Some(learning)
     }
-    if !p.left_to_hold().is_empty() {
+    if !p.left_to_hold().is_empty() || callers.any({ i => p.is_unsettled(i) }) {
         // With that alias, a rule could find something that depends on all the others.
         return .None
     }

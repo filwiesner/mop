@@ -62,7 +62,7 @@ priv fn finds_everywhere(root: str, files: Vec<(str, str)>, rules: str, expected
 
 /// Compares both for each condition alone, because a file that one rule needs checked again is checked for all of them,
 /// and then for all at once. Gives the lines that each condition finds.
-priv fn same_either_way(files: Vec<(str, str)>, conditions: Vec<str>) -> Vec<str> needs { std.sys.Fs, std.sys.Env, std.tasks.Tasks } fails { Stop, Problem, BadDefinition, std.sys.IoError, std.Malformed } {
+pub fn same_either_way(files: Vec<(str, str)>, conditions: Vec<str>) -> Vec<str> needs { std.sys.Fs, std.sys.Env, std.tasks.Tasks } fails { Stop, Problem, BadDefinition, std.sys.IoError, std.Malformed } {
     let dir = std.r#test.TempDir.with_prefix("mop")?
     defer std.r#test.TempDir.close_quiet(move dir)
     let root = portable(dir.path())

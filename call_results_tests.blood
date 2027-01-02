@@ -1,0 +1,113 @@
+namespace mop
+
+test "a call behind a successful alias comparison also works in a single-file scan" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let files: Vec<(str, str)> = [
+            ("app/Use.kt", "fun show(x: Label) {\nval item = load()\n}")
+            ("lib/Types.kt", "typealias Label = String")
+            ("lib/Api.kt", "fun load(): Int = 1")
+        ]
+        let prefix = "Fun is function\nFun has parameter Param\nParam typed \"String\"\nFun contains property Found\n"
+        assert same_either_way(files, ["${prefix}Found typed \"Int\"", "${prefix}not Found typed \"Int\""])? == ["app/Use.kt:2", ""]
+    }
+}
+
+test "a local overload of another arity doesn't hide the imported result" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let files: Vec<(str, str)> = [
+            ("Use.kt", "package app\nimport api.load\nfun load(x: Int): Int = x\nval item = load()")
+            ("Api.kt", "package api\nfun load(): String = \"\"")
+        ]
+        assert same_either_way(files, ["Found is property\nFound typed \"String\""])? == ["Use.kt:4"]
+    }
+}
+
+test "a Kotlin call and its copy keep the result type from the declaring file" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let files: Vec<(str, str)> = [
+            ("app/Use.kt", "package app\nimport api.load as fetch\nimport api.make\ntypealias Label = Int\nval item = fetch()\nval copy = item\nval callback = make()\nval saved = callback")
+            ("lib/Functions.kt", "package api\nfun load(): Label = null\nfun make(): () -> Label = { null }")
+            ("lib/Types.kt", "package api\ntypealias Label = String?")
+        ]
+        check_call_results(files, "app/Use.kt:5 app/Use.kt:6", "app/Use.kt:7 app/Use.kt:8")?
+    }
+}
+
+test "a Swift call and its copy keep the result type from the declaring file" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let files: Vec<(str, str)> = [
+            ("app/Use.swift", "let item = fetch()\nlet copy = item\nlet callback = make()\nlet saved = callback")
+            ("lib/Functions.swift", "func fetch() -> Label { nil }\nfunc make() -> () -> Label { { nil } }")
+            ("lib/Types.swift", "typealias Label = String?")
+        ]
+        check_call_results(files, "app/Use.swift:1 app/Use.swift:2", "app/Use.swift:3 app/Use.swift:4")?
+    }
+}
+
+priv fn check_call_results(files: Vec<(str, str)>, values: str, callbacks: str) needs { std.sys.Fs, std.sys.Env, std.tasks.Tasks } fails { Stop, Problem, BadDefinition, std.sys.IoError, std.Malformed } {
+    let found = same_either_way(files, ["Found is property\n$c" for c in [
+        "Found typed \"Label\"", "Found typed \"String\"", "Found typed nullable", "Found typed \"Int\""
+        "Found typed function-type", "Found returns \"String\"", "Found returns nullable"
+        "not Found typed nullable", "Found is nullable", "Found has type Type"
+    ]])?
+    assert found == [
+        values.clone(), values.clone(), values.clone(), ""
+        callbacks.clone(), callbacks.clone(), callbacks.clone(), callbacks.clone(), "", ""
+    ]
+}
+
+test "Kotlin expression bodies carry listOf across files with a bounded number of calls" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let files: Vec<(str, str)> = [
+            ("app/Use.kt", "val direct = items()\nval forwarded = relay()\nval distant = eight()")
+            ("lib/Odd.kt", "fun items() = listOf(1)\nfun three() = relay()\nfun five() = four()\nfun seven() = six()")
+            ("lib/Even.kt", "fun relay() = items()\nfun four() = three()\nfun six() = five()\nfun eight() = seven()")
+        ]
+        assert same_either_way(files, [
+            "Found is property\nFound typed \"List\""
+            "Found is property\nnot Found typed \"List\""
+            "Found is function\nFound named \"relay\"\nFound returns \"List\"\nnot Found has result Result"
+        ])? == ["app/Use.kt:1 app/Use.kt:2", "app/Use.kt:3", "lib/Even.kt:1"]
+    }
+}
+
+test "a cycle across Kotlin files leaves the call result unknown" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let files: Vec<(str, str)> = [
+            ("A.kt", "fun first() = second()\nval item = first()")
+            ("B.kt", "fun second() = first()")
+        ]
+        assert same_either_way(files, ["Found is property\nFound typed /.+/", "Found is function\nFound returns /.+/"])? == ["", ""]
+    }
+}
+
+test "ambiguous, private and inapplicable functions give no project result" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        for (ext, a, b, binding) in [
+            ("kt", "fun pick(x: Int): String = \"\"\nprivate fun hidden(): String = \"\"\nfun needs(x: Int): String = \"\"", "fun pick(x: String): Int = 0", "val")
+            ("swift", "func pick(_ x: Int) -> String { \"\" }\nprivate func hidden() -> String { \"\" }\nfunc needs(_ x: Int) -> String { \"\" }", "func pick(_ x: String) -> Int { 0 }", "let")
+        ] {
+            let files: Vec<(str, str)> = [
+                ("A.$ext", a.clone()), ("B.$ext", b.clone())
+                ("Use.$ext", "$binding one = pick(unknown)\n$binding two = hidden()\n$binding three = needs()\n$binding four = other.pick(1)\n$binding five = pick(1)")
+            ]
+            assert same_either_way(files, ["Found is property\nFound typed /.+/", "Found is property\nnot Found typed \"String\""])? == [
+                "Use.$ext:5", "Use.$ext:1 Use.$ext:2 Use.$ext:3 Use.$ext:4"
+            ]
+        }
+    }
+}
+
+test "a call on a known receiver keeps optional chaining and Swift binding" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        for (ext, functions, use) in [
+            ("kt", "class Repo { fun fetch(): String = \"\" }", "fun f(repo: Repo, other: Repo?) {\nval x = repo.fetch()\nval y = other?.fetch()\n}")
+            ("swift", "struct Repo { func fetch() -> String { \"\" } }", "func f(repo: Repo, other: Repo?) {\nlet x = repo.fetch()\nlet y = other?.fetch()\nif let z = other?.fetch() {}\n}")
+        ] {
+            let files: Vec<(str, str)> = [("Use.$ext", use.clone()), ("Repo.$ext", functions.clone())]
+            assert same_either_way(files, ["Found is property\nFound typed \"String\"", "Found is property\nFound typed nullable"])? == [
+                if ext == "kt" { "Use.kt:2 Use.kt:3" } else { "Use.swift:2 Use.swift:3 Use.swift:4" }, "Use.$ext:3"
+            ]
+        }
+    }
+}

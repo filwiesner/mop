@@ -133,11 +133,11 @@ A rule about one library fits better in the [project's or team's own rules](rule
 
 ## Limits
 
-- Types are only known when they're written down or [clear from the same file](rules.md#types), and libraries' code isn't
+- Types are only known when they're written down or [clear from the project](rules.md#types), and libraries' code isn't
   read. A library's composable, for example, is assumed to draw something unless its name ends in `Effect`, `Provider`
   or the like.
-- `typed nullable` follows a `?` through [type aliases](rules.md#type-aliases), and through types that are clear from the same
-  file. It doesn't track how a value changes after a null check.
+- `typed nullable` follows a `?` through [type aliases](rules.md#type-aliases) and inferred call results.
+  It doesn't track how a value changes after a null check.
 - When it isn't clear which function a call is to, rules that [follow it](rules.md#from-a-call-to-its-function) find
   nothing there, and nothing says so.
 - A file is listed as "not fully checked" when the parser didn't understand a part of it, or a rule took too long there
