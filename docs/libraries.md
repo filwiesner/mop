@@ -57,6 +57,9 @@ library that your project uses. It doesn't know which one that is, so update the
 - Every `typealias` that your code or those functions use, also in a type, as in `Session.Owner`. It matches its own name
   and everything it stands for, both in what a call gives and where code writes it.
 
+Something `private` is only there for the file that declares it. That file's functions can return it, but your code and other
+files with declarations can't mean it, even in the same package or module.
+
 ## Where a type is from
 
 A type means what it does in the file with the declarations, whatever the code that calls the function imports. If
@@ -127,5 +130,10 @@ does that when `FILE` calls such a function or writes such an alias.
 
 - Functions that need an object, such as `store.load()`, and properties such as `Store.shared` aren't known yet.
 - Whether a function can return `null` isn't known either.
+- What's between `<` and `>` in a function's result isn't kept. With `typealias Provider<T> = () -> T`, a call to
+  `fun provider(): Provider<User>` is `typed "Provider"`, but not `returns "User"`. A property that says
+  `: Provider<User>` is both.
+- Newer Swift interfaces write `Swift::Int` for `Swift.Int`. `mop` can't read a declaration with that, and large files full of
+  them take much longer. Replace `::` with `.` in those.
 - Swift modules that come with another one, as Foundation does with UIKit, need an import of their own.
 - `Call calls Helper` never leads to a declaration, because there's no code to look at.

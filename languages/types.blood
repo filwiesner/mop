@@ -194,6 +194,10 @@ priv fn SourceFile.call_type_at(f: SourceFile, c: u64, user: u64, hops: u64, kno
         return Inferred {}
     }
     let is_type = names_of(name).all({ n => starts_large(n) })
+    if is_type && !is_init && has_receiver && name == "${f.entities[f.part_of(c, RECEIVER)].name}.${last_segment(name)}" && known.result_of(f, name, c) is .Some(type) {
+        // `Factory.Make()` looks like it creates a `Factory.Make`, but a library says that it's a function.
+        return Inferred { name: type }
+    }
     if is_type && (is_init || name.contains(".")) {
         return Inferred { name, origin: c }
     }

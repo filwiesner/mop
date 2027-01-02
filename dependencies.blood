@@ -183,8 +183,8 @@ priv fn learn_types(mut p: Program, place: Place, wanted: Vec<str>, asked: Set<s
         }
     }
     let count = glances.len()
-    // An ordinary type can hide an alias anywhere along a chain. Search for all alias and import
-    // names once; following the chain here would duplicate the resolver and require another read.
+    // An ordinary type can hide an alias anywhere along a chain, also a library's that one of the project leads to. Search for
+    // all alias and import names once; following the chain here would duplicate the resolver and require another read.
     let names: Set<str> = Set.new()
     for g in glances {
         for n in g.renamed {
@@ -195,6 +195,15 @@ priv fn learn_types(mut p: Program, place: Place, wanted: Vec<str>, asked: Set<s
                 let _ = names.insert(last_segment(t.path))
             }
         }
+        for source in g.alias_source {
+            for n in source.assumed(p.libraries.declarations.of(g.lang)) {
+                let _ = names.insert(n.clone())
+            }
+        }
+    }
+    // The first search was for these too, so no file that's left declares one.
+    for n in sought.types.items_view() {
+        let _ = names.remove(n)
     }
     // Without the types that could hide an alias, this can only have too many of them.
     let learning = p.start_learning(move glances, rivals)
@@ -204,6 +213,9 @@ priv fn learn_types(mut p: Program, place: Place, wanted: Vec<str>, asked: Set<s
     if !p.left_to_hold().is_empty() {
         // With that alias, a rule could find something that depends on all the others.
         return .None
+    }
+    if names.len() == 0 {
+        return .Some(learning)
     }
     for group in move std.tasks.for_n_bounded(groups_of(rest.len()), FILES_AT_ONCE, { g => [types_if_named(place.root, rest[i], names) for i in files_in(g, rest.len())] }) {
         for one in move group {

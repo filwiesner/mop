@@ -459,3 +459,94 @@ test "a check of one file finds the same as one of the project, and so do a sear
         }
     }
 }
+
+/// What a rule and a search with these conditions find in the first file, as names with their lines. Fails the test unless
+/// checks of that file, its folder and the project agree, also when `more` rules run.
+priv fn found_everywhere(root: str, conditions: str, more: str, libraries: Vec<(str, str)>, files: Vec<(str, str)>) -> str needs { std.sys.Fs, std.tasks.Tasks } fails { Stop, std.sys.IoError, std.Malformed, Problem, BadDefinition } {
+    if std.sys.Fs.exists(std.path.join(root, "app"))? {
+        std.sys.Fs.remove_tree(std.path.join(root, "app"))?
+    }
+    for folder in [".git", "app"] {
+        std.sys.Fs.make_dir_all(std.path.join(root, folder))?
+    }
+    for (path, text) in files {
+        std.sys.write_text(std.path.join(root, "app/$path"), text)?
+    }
+    let first = "app/${files[0].0}"
+    let declared = [DeclarationFile { file: l.0.clone(), text: l.1.clone() } for l in libraries]
+    let rule = "rule x {\nfiled 2027-01-01\nreason \"r\"\nwhen {\n$conditions\n}\ninfo at Found \"m\"\nkotlin { bad \"x\" }\n}\n"
+    let found: Vec<str> = []
+    for rules in [rule.clone(), "$rule$more"] {
+        let p = Program.link(parse_definitions(rules)?, Declarations.new(declared.clone()))?
+        for path in [first.clone(), "app", "."] {
+            let place = locate(root, path)?
+            found.push(std.text.join(["${h.name}:${h.line}" for h in scan(p.clone(), place, [], false)?.hits if h.path == first && h.rule == "x"], " "))
+            found.push(std.text.join(["${h.name}:${h.line}" for h in scan(search_program(p, conditions, "Found")?, place, [], false)?.hits if h.path == first], " "))
+        }
+    }
+    for one in found {
+        assert one == found[0]
+    }
+    found[0].clone()
+}
+
+test "a project's type hides a library's alias that another file leads to" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.with_prefix("mop")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = portable(dir.path())
+        let lib: Vec<(str, str)> = [("lib.kotlin.mop", "package lib\nclass User\ntypealias Member = User\ntypealias Make<T> = () -> T\nobject Session { typealias Owner = User }")]
+        let use = ("a.kt", "package app\nval x: Mine = TODO()")
+        for (aliases, other, is_user) in [
+            ("import lib.*\ntypealias Mine = Member", "val y = 1", true), ("import lib.*\ntypealias Mine = Member", "class Member", false), ("import lib.*\ntypealias Mine = Member", "private class Member", true),
+            ("import lib.*\ntypealias Mine = Next\ntypealias Next = Member?", "class Member", false), ("import lib.*\ntypealias Mine = Session.Owner", "val y = 1", true), ("import lib.*\ntypealias Mine = Session.Owner", "class Session", false),
+            ("import lib.Member as Other\ntypealias Mine = Other", "class Member", true), ("import lib.Member as Other\ntypealias Mine = Other", "class Other", true), ("import lib.Session as Other\ntypealias Mine = Other.Owner", "class Session", true),
+        ] {
+            let files: Vec<(str, str)> = [use.clone(), ("b.kt", "package app\n$aliases"), ("c.kt", "package app\n$other")]
+            assert found_everywhere(root, "Found is property\nFound typed \"lib.User\"", "", lib, files)? == (if is_user { "x:2" } else { "" })
+            assert found_everywhere(root, "Found is property\nnot Found typed \"lib.User\"", "", lib, files)? == (if is_user { "" } else { "x:2" })
+        }
+        // What a library's alias is given can be hidden or an alias too.
+        for (type, other, name, expected) in [("Make<Member>", "val y = 1", "lib.User", "x:3"), ("Make<Member>", "class Member", "lib.User", ""), ("Make<Id>", "typealias Id = String", "String", "x:3"), ("Make<Make<Id>>", "typealias Id = String", "String", ""), ("Make<Id>", "typealias Id = String\nclass Make<T>", "String", "")] {
+            // The last one in two files, because one without an alias is only read when something looks for its types.
+            let (one, two) = if other.contains("\n") { (other.lines()[0].clone(), other.lines()[1].clone()) } else { (other.clone(), "val z = 1") }
+            let files: Vec<(str, str)> = [("a.kt", "package app\nimport lib.*\nval x: $type = TODO()"), ("c.kt", "package app\n$one"), ("d.kt", "package app\n$two")]
+            assert found_everywhere(root, "Found is property\nFound returns \"$name\"", "", lib, files)? == expected
+        }
+        // Once the project's own `Session` hides the library's, an import can suggest another full name.
+        for (other, expected) in [("val y = 1", ""), ("class Session", "x:2")] {
+            assert found_everywhere(root, "Found is property\nFound typed \"more.Session.Owner\"", "", lib, [use.clone(), ("b.kt", "package app\nimport lib.*\nimport more.*\ntypealias Mine = Session.Owner"), ("c.kt", "package app\n$other")])? == expected
+        }
+        let swift: Vec<(str, str)> = [("Lib.swift.mop", "struct User {}\ntypealias Member = User")]
+        for (other, expected) in [("let y = 1", "x:1"), ("struct Member {}", "")] {
+            assert found_everywhere(root, "Found is property\nFound typed \"Lib.User\"", "", swift, [("a.swift", "let x: Mine = y"), ("b.swift", "import Lib\ntypealias Mine = Member"), ("c.swift", other.clone())])? == expected
+        }
+    }
+}
+
+test "which function a call is to doesn't depend on what other rules ask" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.with_prefix("mop")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = portable(dir.path())
+        let api: Vec<(str, str)> = [("api.kotlin.mop", "package api\nfun currentUser(): String")]
+        let calls = "Found calls Helper\nHelper contains call Inner\nInner calls \"textPath\""
+        let dates = rule_about("dates", "Date", "kotlin { bad \"x\" }")
+        let helpers = ("c.kt", "package app\nfun textPath() {}\nfun intPath() {}\nfun save(a: String) { textPath() }\nfun save(a: Int) { intPath() }\nfun String.go() { textPath() }")
+        for (code, name) in [("val x = me(); save(x)", "save"), ("me().go()", "me.go")] {
+            let item = ("a.kt", "package app\nimport api.currentUser as me\nclass Item : Base() { fun work() { $code } }")
+            // Without another `me`, it's clear.
+            for (base, is_clear) in [("fun other(): Int = 1", true), ("fun me(): Int = 1", false)] {
+                let found = found_everywhere(root, calls, dates, api, [item.clone(), ("b.kt", "package app\nopen class Base { $base }"), helpers.clone()])?
+                assert found.is_empty() == !is_clear
+                assert !is_clear || found.ends_with(":3")
+            }
+        }
+        // A type that's only asked about once an alias in another file is known.
+        let later = "Found is function\nFound contains property Key\nKey typed \"String\"\nFound contains property Saved\nSaved typed \"api.User\""
+        let users: Vec<(str, str)> = [("api.kotlin.mop", "package api\nclass User\nfun currentUser(): User")]
+        for (base, expected) in [("fun other(): Int = 1", "work:3"), ("fun me(): Int = 1", "")] {
+            assert found_everywhere(root, later, dates, users, [("a.kt", "package app\nimport api.currentUser as me\nclass Item : Base() { fun work() { val a: Id = b; val c = me() } }"), ("b.kt", "package app\nopen class Base { $base }\ntypealias Id = String")])? == expected
+        }
+    }
+}

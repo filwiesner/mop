@@ -56,6 +56,22 @@ pub fn alias_source(seen: SourceFile) -> Option<AliasSource> {
     .Some(AliasSource { file, numbers, scopes })
 }
 
+/// What the project can declare so that these aliases don't lead to one of a library after all.
+pub fn AliasSource.assumed(s: AliasSource, k: Known) -> Vec<str> {
+    let out: Vec<str> = []
+    for e in s.file.entities {
+        if TYPE_FORMS.has(e.kind()) && !e.name.is_empty() && k.could_be(s.file, e.name) {
+            out.append_move(s.file.names_hiding(e.name))
+        }
+    }
+    out
+}
+
+/// The names of types that can hide a library's `written`.
+priv fn SourceFile.names_hiding(f: SourceFile, written: str) -> Vec<str> {
+    [head_of(written), last_segment(written), f.declared_name(written)]
+}
+
 pub struct AliasIndex {
     names: TypeIndex = TypeIndex {}
     aliases: Set<str> = Set.new()
@@ -219,6 +235,7 @@ priv fn Program.fitting_questions(p: Program, i: u64, bits: u64, mut outlook: Ou
     if p.aliases.sources.get_view(n.file) is .Some(source) {
         let types = Types { index: p.aliases, libraries: p.libraries.declarations.of(n.lang), file: source.file, me: NONE, scopes: source.scopes }
         let answers = Answers.new()
+        answers.is_outlook = true
         let memo = TypeMemo {}
         let alias = types.alias_at(n, mut memo)
         for q in p.questions {
@@ -278,13 +295,29 @@ pub fn AliasIndex.of_project(move all: Vec<Vec<TypeName>>, packages: Vec<str>, m
 pub fn AliasIndex.forget_repeats(mut index: AliasIndex) {
     for name in index.names.by_name.keys_view().to_vec() {
         let all = index.names.by_name.lookup(name) ?? []
-        if all.len() > 1 && all.all({ i => index.says_the_same(all[0], i) }) {
+        if all.len() > 1 && all.all({ i => index.says_the_same(all[0], i, PRIVATE_HOPS) }) {
             index.names.by_name.insert(name.clone(), [all[0]])
         }
     }
 }
 
-priv fn AliasIndex.says_the_same(index: AliasIndex, a: u64, b: u64) -> bool {
+/// How many private aliases to follow when two files with declarations are compared.
+const PRIVATE_HOPS: u64 = 3
+
+/// Whether two `full_name`s are of the same type. What's private has another one in each file, but two sources can declare one
+/// library.
+pub fn AliasIndex.is_same_type(index: AliasIndex, a: str, b: str, hops: u64) -> bool {
+    if a == b {
+        return true
+    }
+    if hops == 0 || !a.starts_with(PRIVATE) || !b.starts_with(PRIVATE) || readable_type(a) != readable_type(b) {
+        return false
+    }
+    let (x, y) = (index.names.only_one(a[1..]), index.names.only_one(b[1..]))
+    x != NONE && y != NONE && ((!index.names.at(x).alias && !index.names.at(y).alias) || index.says_the_same(x, y, hops - 1))
+}
+
+priv fn AliasIndex.says_the_same(index: AliasIndex, a: u64, b: u64, hops: u64) -> bool {
     let (x, y) = (index.names.at(a), index.names.at(b))
     if !x.alias || !y.alias {
         return false
@@ -300,7 +333,7 @@ priv fn AliasIndex.says_the_same(index: AliasIndex, a: u64, b: u64) -> bool {
     for i in 0..count {
         let e = one.file.entities[from + i]
         let g = other.file.entities[to + i]
-        if e.name != g.name || e.marks != g.marks || e.next() - from != g.next() - to {
+        if !index.is_same_type(e.name, g.name, hops) || e.marks != g.marks || e.next() - from != g.next() - to {
             return false
         }
     }
@@ -381,7 +414,7 @@ priv fn SourceFile.has_alias_named(f: SourceFile, e: u64, wanted: str) -> bool {
 /// Remembers that what `a` says in this file is only right if the project declares nothing that `written` could be to, because
 /// it was taken for an alias of a library.
 priv fn Answers.assume_library(mut answers: Answers, a: Atom, f: SourceFile, written: str) {
-    for name in [head_of(written), last_segment(written), f.declared_name(written)] {
+    for name in f.names_hiding(written) {
         answers.assumed.insert(name.clone(), (answers.assumed.lookup(name) ?? 0) | a.question_bit())
     }
 }
@@ -419,8 +452,9 @@ priv fn Program.fits(p: Program, a: Atom, types: Types, move first: Type, wants_
             } else if a.has_full_name(f.lang) && f.entities[t.at].kind() == TYPE_ALIAS {
                 f.has_alias_named(t.at, a.text)
             } else if a.has_full_name(f.lang) && step is .To(_) {
-                // The alias that comes next knows its full name. Imports and the package only suggest one.
-                t.name == a.text
+                // The alias that comes next knows its full name. Imports and the package only suggest one, and that only counts
+                // when something hides the alias.
+                t.name == a.text || (answers.is_outlook && p.describes(a, f, t, mut answers))
             } else {
                 p.describes(a, f, t, mut answers)
             }
@@ -518,6 +552,21 @@ priv fn Program.type_fits(p: Program, a: Atom, f: SourceFile, found: Inferred, g
     let is_settled = is_true && (!a.has_full_name(f.lang) || t.name == a.text)
     if answers.is_early && !is_settled && !answers.gave_up && !t.name.is_empty() {
         answers.ask_alias(a, f, t.name)
+        if is_library && p.libraries.declarations.of(f.lang).alias_called(whole, t.name) != NONE {
+            // A library's alias can lead to what it's given, as in `Provider<Member>`.
+            for g in whole.parts_in(t.at, TYPE_ARGUMENT) {
+                answers.assume_library(a, f, t.name)
+                for i in g..whole.entities[g].next() {
+                    let given = whole.entities[i].name.clone()
+                    if TYPE_FORMS.has(whole.entities[i].kind()) && !given.is_empty() {
+                        answers.ask_alias(a, f, given)
+                        if p.libraries.declarations.of(f.lang).could_be(whole, given) {
+                            answers.assume_library(a, f, given)
+                        }
+                    }
+                }
+            }
+        }
     }
     if is_library && p.leads_to(a, f, NONE, t, wants_result, mut answers) != is_true {
         // Few projects have a type with such a name, so most files don't have to be checked again.

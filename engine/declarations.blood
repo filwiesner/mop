@@ -47,6 +47,8 @@ struct Known {
     alias_paths: Map<str, Vec<str>> = Map.new()
     /// Types that couldn't be read.
     unread_types: Set<str> = Set.new()
+    /// The files with something private, by their numbers as `DeclaredIn` has them.
+    with_private: Set<u64> = Set.new()
     /// The names of aliases in types, with their package or module. Another type can inherit them.
     inherited_aliases: Set<str> = Set.new()
     /// Types that have a supertype.
@@ -285,7 +287,7 @@ fn DeclarationOutline.add(mut out: DeclarationOutline, f: SourceFile, above: u64
         out.package = f.package.clone()
     }
     out.imports.append_move(f.imports.clone())
-    let names = [n for n in move type_names(f) if n.local == NONE && (n.alias || !n.hidden)]
+    let names = [n for n in move type_names(f) if n.local == NONE]
     if !names.is_empty() {
         out.types.push(OutlinedTypes { names, aliases: alias_source(f) })
     }
@@ -587,11 +589,22 @@ priv fn Known.add(mut k: Known, move all: Vec<(DeclaredIn, Vec<DeclarationOutlin
     }
 }
 
+/// What something private with this full name is called in `Known.types`, where no other file can mean it.
+priv fn DeclaredIn.private_name(o: DeclaredIn, path: str) -> str {
+    joined("@${o.file}", path)
+}
+
+/// What the type with this full name is called in `Known.types` when this file means it. Something private goes first.
+priv fn Known.name_in(k: Known, o: DeclaredIn, path: str) -> str {
+    if k.with_private.contains(o.file) && k.types.names.has(o.private_name(path)) { o.private_name(path) } else { path.clone() }
+}
+
 /// Gives these types the next file number.
 priv fn Known.add_types(mut k: Known, o: DeclaredIn, some: OutlinedTypes) {
-    let names: Vec<TypeName> = []
+    // What's private is only there for its own file, which can have been cut in pieces.
+    let (names, private): (Vec<TypeName>, Vec<TypeName>) = ([], [])
     for n in some.names {
-        if (n.alias || n.associated) && !path_around(n.path).is_empty() {
+        if (n.alias || n.associated) && !n.hidden && !path_around(n.path).is_empty() {
             let _ = k.inherited_aliases.insert(joined(o.package, last_segment(n.path)))
         }
         let one = n.clone()
@@ -602,11 +615,15 @@ priv fn Known.add_types(mut k: Known, o: DeclaredIn, some: OutlinedTypes) {
             // `extension Foundation.URL` in Foundation itself is about `URL`.
             let short = one.clone()
             short.path = n.path[o.package.len() + 1..].clone()
-            names.push(short)
+            if n.hidden { private.push(short) } else { names.push(short) }
         }
-        names.push(one)
+        if n.hidden { private.push(one) } else { names.push(one) }
     }
     k.types.add(k.next_file, o.package, names)
+    if !private.is_empty() {
+        let _ = k.with_private.insert(o.file)
+        k.types.add(k.next_file, o.private_name(o.package), private)
+    }
     k.next_file += 1
 }
 
@@ -684,10 +701,10 @@ priv fn Known.full_name(k: Known, o: DeclaredIn, written: str, scope: str) -> st
     let around = scope.clone()
     while !around.is_empty() {
         let type = joined(o.package, around)
-        let path = "$type.$head"
+        let path = k.name_in(o, "$type.$head")
         if k.types.names.has(path) {
             // An associated type is up to what follows the protocol.
-            return if k.types.names.is_associated(path) { unplaced } else { ".$path$rest" }
+            return if k.types.names.is_associated(path) { unplaced } else { ".${k.name_in(o, "$type.$written")}" }
         }
         // It could inherit an alias from a supertype, and one that isn't known here could have any.
         if k.inherited_aliases.contains(here) && (k.extending.contains(type) || !k.types.names.has(type)) {
@@ -699,14 +716,14 @@ priv fn Known.full_name(k: Known, o: DeclaredIn, written: str, scope: str) -> st
     let imported = ""
     for i in o.imports {
         if imported.is_empty() && (if o.lang == .Kotlin { i.name == head } else { i.path.ends_with(".$head") }) {
-            imported = ".${i.path}$rest"
+            imported = ".${k.name_in(o, "${i.path}$rest")}"
         }
     }
     if o.lang == .Kotlin && !imported.is_empty() {
         return imported
     }
-    if k.types.names.has(here) {
-        return ".$here$rest"
+    if k.types.names.has(k.name_in(o, here)) {
+        return ".${k.name_in(o, "$here$rest")}"
     }
     if k.unread_types.contains(here) {
         return unplaced
@@ -717,12 +734,12 @@ priv fn Known.full_name(k: Known, o: DeclaredIn, written: str, scope: str) -> st
     let found: Vec<str> = []
     for i in o.imports {
         let path = joined(i.path, head)
-        if i.name.is_empty() && k.types.names.has(path) && !found.contains(path) {
+        if i.name.is_empty() && k.types.names.has(k.name_in(o, path)) && !found.contains(path) {
             found.push(path)
         }
     }
     if !found.is_empty() {
-        return if found.len() == 1 { ".${found[0]}$rest" } else { "" }
+        return if found.len() == 1 { ".${k.name_in(o, "${found[0]}$rest")}" } else { "" }
     }
     let always = always_imported(o.lang)
     for around in always {
@@ -732,14 +749,21 @@ priv fn Known.full_name(k: Known, o: DeclaredIn, written: str, scope: str) -> st
     }
     // `java.util.UUID`, or `Foundation.URL` with an import of `Foundation`.
     let is_full = !rest.is_empty() && (if o.lang == .Kotlin { !starts_large(head) } else { head == o.package || always.contains(head) || o.imports.any({ i => head_of(i.path) == head }) })
-    if is_full { ".$written" } else { unplaced }
+    if is_full { ".${k.name_in(o, written)}" } else { unplaced }
 }
 
 /// What a type's name starts with when it's not known where the type is from. No name in code can have this.
 const UNPLACED: str = ".?."
 
+/// What it starts with when only one file with declarations can mean it. The number of that comes next, as in
+/// `.@3.example.User`.
+pub const PRIVATE: str = ".@"
+
 /// A type as people read it: without what `full_name` puts in front.
 pub fn readable_type(type: str) -> str {
+    if type.starts_with(PRIVATE) {
+        return type[(type.find_from(".", 1) ?? 0) + 1..].clone()
+    }
     (std.text.strip_prefix(type, UNPLACED) ?? std.text.strip_prefix(type, ".") ?? type).clone()
 }
 
@@ -784,7 +808,7 @@ pub fn Libraries.result_of(l: Libraries, f: SourceFile, name: str, c: u64) -> Op
         if !(if f.lang == .Kotlin { given.fits_kotlin(one.takes) } else { given.fits_swift(one.takes) }) {
             continue
         }
-        if one.result.is_empty() || (!result.is_empty() && one.result != result) {
+        if one.result.is_empty() || (!result.is_empty() && !k.types.is_same_type(one.result, result, PRIVATE_HOPS)) {
             return .Some("")
         }
         result = one.result.clone()
@@ -797,11 +821,16 @@ pub fn Libraries.result_of(l: Libraries, f: SourceFile, name: str, c: u64) -> Op
 
 /// What the project could declare that would change the type of a call in this file, as in `in_project`. Few projects
 /// declare any of it, so a file can be checked before the others are read, and again when one does.
-pub fn Libraries.doubts(l: Libraries, f: SourceFile) -> Vec<(Lang, str)> {
+///
+/// `has_calls` says that something asks which functions calls are to. That also depends on what they're on.
+pub fn Libraries.doubts(l: Libraries, f: SourceFile, has_calls: bool) -> Vec<(Lang, str)> {
     let out: Set<str> = Set.new()
     let k = l.declarations.of(f.lang)
-    // Nothing else gets a type from a call. What a call is on only matters once all files are known.
-    for (kind, type) in [(PROPERTY, TYPE), (FUNCTION, RESULT)] {
+    // Nothing else gets a type from a call.
+    for (kind, type) in [(PROPERTY, TYPE), (FUNCTION, RESULT), (RECEIVER, TYPE)] {
+        if kind == RECEIVER && !has_calls {
+            continue
+        }
         let (from, to) = f.places(kind)
         for place in from..to {
             let e = f.at_place(place)
@@ -1130,7 +1159,7 @@ pub fn Declarations.unused(d: Declarations) -> Vec<Unused> {
                     let key = "${joined(o.package, f.path)}(${std.text.join(["${t.label}: ${t.type}" for t in f.takes], ", ")})"
                     if first.lookup(key) is .Some((file, line, other)) {
                         // Overloads in one file can differ in what this leaves out, such as constraints.
-                        if file != o.file && other != result {
+                        if file != o.file && !known.types.is_same_type(other, result, PRIVATE_HOPS) {
                             for (i, at) in [(file, line), (o.file, f.line)] {
                                 out.push(Unused { file: d.files[i].full_path(), line: at, why: "another file says that `${joined(o.package, f.path)}` returns something else, so mop doesn't know" })
                             }

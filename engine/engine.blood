@@ -729,9 +729,9 @@ pub struct LibraryNames {
     others: Option<NameFilter> = .None
 }
 
-/// `is_asked` says whether anything asks for the types in the file.
+/// `is_asked` says whether anything asks for the types in the file, and for nothing else.
 pub fn Libraries.names_of(l: Libraries, f: SourceFile, is_asked: bool) -> LibraryNames {
-    LibraryNames { declares: l.declarations.declared_like(f), doubts: if is_asked { l.doubts(f) } else { [] }, others: .Some(f.declared.clone()) }
+    LibraryNames { declares: l.declarations.declared_like(f), doubts: if is_asked { l.doubts(f, false) } else { [] }, others: .Some(f.declared.clone()) }
 }
 
 /// Whether the file could declare one of these, which are for one language. `others` doesn't know which one that is.
@@ -765,6 +765,8 @@ pub struct Glance {
     asked: Vec<u64> = []
     /// From `Answers`.
     assumed: Vec<(str, u64)> = []
+    /// Whether anything found so far can depend on an inferred type.
+    has_inferred: bool = false
     /// Empty when no rule asks for types.
     library: LibraryNames = LibraryNames {}
     path: str
@@ -821,10 +823,14 @@ pub fn Program.glance(p: Program, f: SourceFile, rules: Vec<u64>, mut answers: A
 /// Takes what's been asked about the file so far. Rules can ask more after the glance.
 pub fn Glance.take_asked(mut g: Glance, p: Program, f: SourceFile, answers: Answers) {
     g.asked = answers.asked_names()
+    g.has_inferred = answers.inferred.len() > 0
     g.assumed = [(name.clone(), answers.assumed.lookup(name) ?? 0) for name in answers.assumed.keys_view()]
-    // Rules often don't get to where they'd ask for an inferred type.
-    if p.asks_for_types && answers.inferred.len() > 0 {
-        g.library.doubts = p.libraries.doubts(f)
+    // Rules often don't get to where they'd ask for an inferred type. They still can once aliases, calls or other files are
+    // known. Every file is read for the last two, and then only names from imports have to be searched for.
+    let has_calls = p.called_in.contains(f.lang)
+    let can_ask = g.has_inferred || !g.asked.is_empty() || !g.assumed.is_empty() || (!f.aliases.is_empty() && (has_calls || g.is_needed))
+    if p.asks_for_types && can_ask {
+        g.library.doubts = p.libraries.doubts(f, has_calls)
     }
 }
 
@@ -854,12 +860,26 @@ pub fn Program.learn(mut p: Program, files: Vec<SourceFile>) {
         let answers = Answers.new()
         glances.push(p.glance(f, [], mut answers))
     }
-    p.learn_from(move glances, files.clone())
+    let rivals: Vec<(Lang, str)> = []
+    if p.asks_for_types {
+        let doubts: Vec<(Lang, str)> = []
+        for f in files {
+            doubts.append_move(p.libraries.doubts(f, p.called_in.contains(f.lang)))
+        }
+        for (lang, renamed) in p.libraries.declarations.doubted_names(doubts, true) {
+            for f in files {
+                if f.lang == lang {
+                    rivals.append_move(f.declared_as(renamed))
+                }
+            }
+        }
+    }
+    p.learn_from(move glances, files.clone(), move rivals)
 }
 
-/// The same from a glance at every file, and the files that are needed.
-pub fn Program.learn_from(mut p: Program, move glances: Vec<Glance>, move files: Vec<SourceFile>) {
-    let l = p.start_learning(move glances)
+/// The same from a glance at every file, and the files that are needed. `others` is for `start_learning`.
+pub fn Program.learn_from(mut p: Program, move glances: Vec<Glance>, move files: Vec<SourceFile>, move others: Vec<(Lang, str)> = []) {
+    let l = p.start_learning(move glances, move others)
     // The project's files are all here, so there's nothing to read.
     for f in move files {
         p.hold(f)
@@ -937,6 +957,11 @@ priv fn Program.take_aliases(mut p: Program, mut glances: Vec<Glance>) {
         for (name, _) in g.assumed {
             let _ = assumed.insert(name.clone())
         }
+        for source in g.alias_source {
+            for name in source.assumed(p.libraries.declarations.of(g.lang)) {
+                let _ = assumed.insert(name.clone())
+            }
+        }
     }
     // The types with those names that other files can see.
     let declared: Set<str> = Set.new()
@@ -963,7 +988,7 @@ priv fn Program.take_aliases(mut p: Program, mut glances: Vec<Glance>) {
                 open = open | bits
             }
         }
-        if p.libraries.has_any(glances[i].library.doubts) {
+        if glances[i].has_inferred && p.libraries.has_any(glances[i].library.doubts) {
             // What was taken for a library's function is one of the project, and any comparison could be about its type.
             open = NONE
         }
@@ -1685,6 +1710,8 @@ pub struct Answers {
     /// were taken for ordinary types are in `asked`, so if none of them is an alias, everything here is right.
     is_early: bool = false
     asked: Map<u64, u64> = Map.new()
+    /// Whether this is only to tell what an alias could make true. Types that hide another one may not be known yet.
+    is_outlook: bool = false
     /// The names that were taken for a library's aliases, and the bits of what that changed. If the project declares none of
     /// them, that's right too.
     assumed: Map<str, u64> = Map.new()

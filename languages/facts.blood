@@ -836,7 +836,7 @@ pub fn SourceFile.names(f: SourceFile, written: str, wanted: str) -> bool {
         return true
     }
     if written.starts_with(".") {
-        return written[1..] == wanted
+        return readable_type(written) == wanted
     }
     let dot = written.find(".") ?? written.len()
     let head: view str = written[..dot]

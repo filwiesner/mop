@@ -688,6 +688,56 @@ test "the same for Swift" {
     assert_typed([("\"User\"", "")], files, [("a.swift", "import Foundation\nlet a: Member\nlet b: Example.Member")])?
 }
 
+test "something private in a library is only there for its own file" {
+    let one = ("one/a.kotlin.mop", "package api\nclass User\nprivate typealias String = User\nfun fromHere(): String\nobject Session { private typealias Key = User\nfun key(): Key }")
+    let other = ("two/a.kotlin.mop", "package api\nfun username(): String\ntypealias Label = String\nfun key(): Session.Key")
+    let code: Vec<(str, str)> = [("a.kt", "import api.*\nval a = fromHere()\nval b = username()\nval c: Label\nval d = Session.key()\nval e: String")]
+    // In any order.
+    for files in [[one.clone(), other.clone()], [other.clone(), one.clone()]] {
+        assert_typed([("\"api.User\"", "a d"), ("\"kotlin.String\"", "b c e"), ("\"String\"", "a b c e"), ("/^api\\.String$/", "a")], files.to_vec(), code)?
+        assert types_with(files.to_vec(), .Kotlin, code[0].1) == "a: api.String, b: kotlin.String, d: api.Session.Key"
+    }
+    let swift: Vec<(str, str)> = [("one/API.swift.mop", "struct User {}\nprivate typealias String = User\nfileprivate typealias Bool = User\nfunc fromHere() -> String\nfunc also() -> Bool"), ("two/API.swift.mop", "func username() -> String\ntypealias Label = String\nfunc isOn() -> Bool")]
+    assert_typed([("\"API.User\"", "a e"), ("\"Swift.String\"", "b c"), ("\"Swift.Bool\"", "d")], swift, [("a.swift", "import API\nlet a = fromHere()\nlet b = username()\nlet c: Label\nlet d = isOn()\nlet e = also()")])?
+    // What a project can't see doesn't make another library's unclear.
+    let secrets: Vec<(str, str)> = [("api.kotlin.mop", "package api\nclass User\nprivate typealias Secret = User"), ("unrelated.kotlin.mop", "package unrelated\ntypealias Secret = Boolean")]
+    assert_typed([("\"Boolean\"", "a"), ("\"api.User\"", "")], secrets, [("a.kt", "import api.*\nimport unrelated.*\nval a: Secret")])?
+    let modules: Vec<(str, str)> = [("API.swift.mop", "struct User {}\nprivate typealias Secret = User"), ("Unrelated.swift.mop", "typealias Secret = Bool")]
+    assert_typed([("\"Bool\"", "a"), ("\"API.User\"", "")], modules, [("a.swift", "import API\nimport Unrelated\nlet a: Secret")])?
+    // Nor does it for another file with declarations.
+    secrets.push(("third.kotlin.mop", "package third\nimport api.*\nimport unrelated.*\nfun load(): Secret"))
+    assert_typed([("\"Boolean\"", "a"), ("\"api.User\"", "")], secrets, [("a.kt", "import third.load\nval a = load()")])?
+    // Two sources can declare the same, but not something else.
+    let twice = "package api\nclass User\nprivate typealias Key = User\nprivate typealias Secret = Key\nfun load(): Secret"
+    for (text, expected) in [("$twice\nfun more(): Int", "a"), (twice.replace("Key = User", "Key = Int"), "")] {
+        assert_typed([("\"User\"", expected.clone())], [("one/a.kotlin.mop", twice.clone()), ("two/a.kotlin.mop", text.clone())], [("a.kt", "import api.*\nval a = load()")])?
+    }
+}
+
+test "something private is there for all pieces of its file" {
+    for lang in [Lang.Kotlin, Lang.Swift] {
+        let (fun, arrow, name) = if lang == .Kotlin { ("fun", ":", "a.kotlin.mop") } else { ("func", " ->", "API.swift.mop") }
+        let more = std.text.join(["$fun load$i()$arrow String" for i in 0..20], "\n")
+        let text = "${if lang == .Kotlin { "package API\n" } else { "" }}$more\nclass User {\n}\nprivate typealias String = User\n$more\n$fun last()$arrow String\n"
+        let files = declared([(name.clone(), text), ("more/$name", "${if lang == .Kotlin { "package API\n" } else { "" }}$fun other()$arrow String\n")])
+        let (pieces, outlines) = provide { std.tasks.Tasks.Deterministic } { read_outlines(files, lang, false, 40) }
+        assert pieces.len() > 5
+        let known = Known.new(lang)
+        known.add_files(files, pieces, outlines)
+        for (path, is_user) in [("API.load3", true), ("API.last", true), ("API.other", false)] {
+            let result = (known.functions.lookup(path) ?? [])[0].result.clone()
+            assert readable_type(result) == (if is_user { "API.String" } else if lang == .Kotlin { "kotlin.String" } else { "Swift.String" })
+            assert (known.alias_named(result) != NONE) == is_user
+        }
+    }
+}
+
+test "a library's function can have a name like a type's" {
+    let swift: Vec<(str, str)> = [("API.swift.mop", "struct User {}\nenum Factory { struct Made {}\nstatic func Make() -> User }")]
+    assert types_with(swift, .Swift, "import API\nlet a = Factory.Make()\nlet b = Factory.Made()\nlet c = Factory.Make.init()\nlet d = Other.Make()") == "a: API.User, b: Factory.Made, c: Factory.Make, d: Other.Make"
+    assert types_with([("a.kotlin.mop", "package api\nclass User\nobject Factory { fun Make(): User }")], .Kotlin, "import api.*\nval a = Factory.Make()\nval b = Factory.Made()") == "a: api.User, b: Factory.Made"
+}
+
 test "an alias that could be several says nothing more than its name" {
     let code: Vec<(str, str)> = [("a.kt", "import a.*\nimport b.*\nval a: Member = x()\nval b = a.load()\nval c = load()")]
     let one = ("a.kotlin.mop", "package a\nclass User\ntypealias Member = User\nfun load(): Member")
