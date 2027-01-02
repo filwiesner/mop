@@ -80,7 +80,7 @@ def compare_inherited(folder, binaries, runs):
             print(case, n, *values, sep=",", flush=True)
 
 
-def compare(folder, binaries, runs):
+def compare(folder, binaries, runs, cases):
     rules = folder / ".mop/rules"
     rules.mkdir(parents=True)
     (folder / ".mop/config").write_text("rules .mop/rules\n")
@@ -97,8 +97,8 @@ def compare(folder, binaries, runs):
 }
 """)
     print("case,types," + ",".join(map(str, binaries)))
-    for case, counts in CASES.items():
-        for n in counts:
+    for case in cases:
+        for n in CASES[case]:
             source = folder / ("Uses.kt" if case.startswith("kotlin") else "Uses.swift")
             source.write_text("".join(fixture(n, case)))
             # The line of each alias use, and the column of its name.
@@ -129,7 +129,12 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binaries", type=Path, nargs="+")
     parser.add_argument("--runs", type=int, default=5)
+    parser.add_argument("--cases", nargs="+", default=list(CASES), choices=list(CASES), metavar="CASE", help="only these: " + ", ".join(CASES))
     parser.add_argument("--inherited", action="store_true", help="measure inherited aliases instead (macOS)")
     args = parser.parse_args()
     with TemporaryDirectory() as temp:
-        (compare_inherited if args.inherited else compare)(Path(temp), [p.resolve() for p in args.binaries], args.runs)
+        binaries = [p.resolve() for p in args.binaries]
+        if args.inherited:
+            compare_inherited(Path(temp), binaries, args.runs)
+        else:
+            compare(Path(temp), binaries, args.runs, args.cases)

@@ -18,13 +18,25 @@ import org.jetbrains.kotlin.ir.visitors.IrVisitor;
  * looks at the result.
  */
 public class Calls extends CompilerPluginRegistrar {
-  /** Usage: Calls PLUGIN_FOLDER CLASS_PATH OUT_FOLDER, and then the files */
-  public static void main(String[] args) {
-    var all = new ArrayList<>(List.of("-Xplugin=" + args[0], "-no-stdlib", "-no-reflect", "-nowarn", "-cp", args[1], "-d", args[2]));
-    all.addAll(Arrays.asList(args).subList(3, args.length));
-    var code = new K2JVMCompiler().exec(System.err, all.toArray(new String[0]));
-    System.out.flush();
-    System.exit(code == ExitCode.OK ? 0 : 1);
+  /** Usage: Calls PLUGIN_FOLDER CLASS_PATH OUT_FOLDER FOLDER... Writes NAME.official for each folder, which is compiled on its own. */
+  public static void main(String[] args) throws IOException {
+    var out = Path.of(args[2]);
+    for (var folder : Arrays.asList(args).subList(3, args.length)) {
+      var name = Path.of(folder).getFileName().toString();
+      var all = new ArrayList<>(List.of("-Xplugin=" + args[0], "-no-stdlib", "-no-reflect", "-nowarn", "-cp", args[1], "-d", out.resolve("classes").resolve(name).toString()));
+      try (var files = Files.list(Path.of(folder))) {
+        files.map(Path::toString).filter(f -> f.endsWith(".kt")).sorted().forEach(all::add);
+      }
+      // The compiler loads this class again as a plugin, which prints to the same place.
+      try (var official = new PrintStream(out.resolve(name + ".official").toFile(), "UTF-8")) {
+        System.setOut(official);
+        if (new K2JVMCompiler().exec(System.err, all.toArray(new String[0])) != ExitCode.OK) {
+          System.err.println(name + " doesn't compile");
+          System.exit(1);
+        }
+      }
+    }
+    System.exit(0);
   }
 
   @Override public String getPluginId() { return "mop.calls"; }

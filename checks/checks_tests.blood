@@ -1,0 +1,94 @@
+namespace mop.checks
+
+/// A copy of the fixtures in a folder of its own, and the answers of a made up compiler.
+priv fn example(root: str) -> Language needs { std.sys.Fs } fails { std.sys.IoError } {
+    let l = Language { name: "swift", compare: root.clone(), tools: ["calls.sh"] }
+    for (path, text) in [("calls.sh", "swiftc"), ("calls/one/a.swift", "func a() {}"), ("calls/two/b.swift", "func b() {}")] {
+        let full = std.path.join(root, path)
+        std.sys.Fs.make_dir_all(std.path.parent(full) ?? root)?
+        std.sys.Fs.write_atomic(full, std.bytes.of_str(text))?
+    }
+    l
+}
+
+/// Why answers that were saved for `example` are stale after `path` has this text, and another compiler if it's given.
+priv fn stale_after(path: str, text: str, compiler: str = "Swift 1") -> str needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
+    let dir = std.r#test.TempDir.with_prefix("mop")?
+    defer std.r#test.TempDir.close_quiet(move dir)
+    let l = example(dir.path())?
+    let saved = Saved { compiler: "Swift 1", tools: digest(l.compare, l.tools)? }
+    for name in l.folders()? {
+        saved.folders.push(SavedFolder { name: name.clone(), code: l.code_digest(name)? })
+    }
+    assert l.stale(saved, "Swift 1")?.is_empty()
+    if !path.is_empty() {
+        let full = std.path.join(dir.path(), path)
+        std.sys.Fs.make_dir_all(std.path.parent(full) ?? "")?
+        std.sys.Fs.write_atomic(full, std.bytes.of_str(text))?
+    }
+    std.text.join(["$name: $why" for (name, why) in l.stale(saved, compiler)?], "; ")
+}
+
+test "saved answers aren't used once anything they're made from changes" {
+    provide { std.sys.Host } {
+        assert stale_after("", "")? == ""
+        assert stale_after("calls/one/a.swift", "func a() { }")? == "one: its code changed"
+        assert stale_after("calls/one/more.swift", "")? == "one: its code changed"
+        assert stale_after("calls/three/a.swift", "")? == "three: it's new"
+        assert stale_after("calls.sh", "swiftc -v")? == "one: the scripts that ask the compiler changed; two: the scripts that ask the compiler changed"
+        assert stale_after("", "", "Swift 2")? == "one: the compiler is Swift 2 and was Swift 1; two: the compiler is Swift 2 and was Swift 1"
+        // Without a compiler there's nothing to compare the version with.
+        assert stale_after("", "", "")? == ""
+    }
+}
+
+test "saved answers are about the code that's there" {
+    provide { std.sys.Host } {
+        for l in languages(".") {
+            assert l.stale(l.saved()?, "")?.is_empty()
+        }
+    }
+}
+
+/// Compares one file where `load` is to `to`, as mop says.
+priv fn compared_to(to: str) -> Compared {
+    compare_calls(FACTS, "x/a.kt\t5:1\tload\t$to\nx/a.kt\t6:1\tother\tunknown\nx/a.kt\t7:1\tprintln\tunknown", official())
+}
+
+const FACTS: str = "x/a.kt\t1:5\tfunction\tload\nx/a.kt\t2:5\tfunction\tload\nx/a.kt\t3:5\tproperty\tother"
+
+priv fn official() -> Vec<str> {
+    ["a.kt:5:1\tload\ta.kt 1:5", "a.kt:6:1\tother\ta.kt 3:5", "a.kt:7:1\tprintln\toutside"]
+}
+
+test "a call to another function is wrong, and one that isn't resolved is listed" {
+    let right = compared_to("x/a.kt 1:5")
+    assert right.right == 1 && right.wrong.is_empty() && right.unresolved.is_empty()
+    let wrong = compared_to("x/a.kt 2:5")
+    assert wrong.right == 0 && wrong.wrong == ["a.kt:5:1 load: it is to a.kt 1:5, and mop says a.kt 2:5"]
+    let unresolved = compared_to("ambiguous")
+    assert unresolved.wrong.is_empty() && unresolved.unresolved == ["a.kt:5:1 load: it is to a.kt 1:5, and mop says ambiguous"]
+    // The compiler says that it's in a library.
+    assert compare_calls(FACTS, "x/a.kt\t7:1\tprintln\tx/a.kt 1:5", official()).wrong.len() == 1
+}
+
+test "differences count what's there more than once" {
+    assert differences(["a", "b"], ["b", "a"], "gone", "new").is_empty()
+    assert differences(["a", "a"], ["b", "a"], "gone", "new") == ["  gone: a", "  new: b"]
+}
+
+test "options of the checks" {
+    let a = read_asked(["quick", "--cases", "hit,opens", "--seed", "3"])?
+    assert a.words == ["quick"] && a.list("--cases") == ["hit", "opens"] && a.number("--seed", 0)? == 3
+    for wrong in ["--nope", "--seed", "--seed x"] {
+        let refused = try { read_asked(wrong.split(" "))?.words.is_empty() && false } catch { Failed { .. } => true }
+        assert refused
+    }
+}
+
+test "timings show one file and the whole project apart" {
+    let said = benchmark_tables("case,files,a_ms,mb,found,b_ms,mb,found\nhit,0,1.0,5.0,1,1.0,5.0,1\nhit,100,10.0,5.0,1,11.0,5.1,1\nfull-calls,100,20.0,6.0,1,19.0,6.0,1\nsuccessive,100,a,1.0")
+    assert said.detail == "3 rows, and the same findings"
+    assert said.notes.contains("| One file | Base ms / MB | Now ms / MB | Time |\n|---|---:|---:|---:|\n| hit | 10.0 / 5.0 | 11.0 / 5.1 | +10% |\n\n| Whole")
+    assert said.notes.ends_with("| full-calls | 20.0 / 6.0 | 19.0 / 6.0 | -5% |")
+}

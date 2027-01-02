@@ -1,0 +1,452 @@
+namespace mop.checks
+
+const USAGE: str = """
+    Checks a change to mop. See "Checking a change" in docs/development.md.
+
+      blood run mop.checks.main -- quick      while editing
+      blood run mop.checks.main -- standard   before a review
+      blood run mop.checks.main -- full       before merging
+
+        --base COMMIT    compare with this, instead of where the branch left origin/main
+        --only CHECK,..  run only these checks
+        --skip CHECK,..  leave these out
+        --tests TEXT     the tests that `quick` runs, instead of the changed files with tests
+        --seed N         the first generated project
+        --count N        how many generated projects
+        --cases CASE,..  benchmark only these; docs/speed/README.md says how to list them
+        --sizes N,..     how many unrelated files there are in the benchmark
+        --runs N         how often the benchmark measures each
+
+      blood run mop.checks.main -- setup [--small]
+                         download the projects that `full` uses, or only those for `standard`
+      blood run mop.checks.main -- calls [kotlin|swift [FOLDER ...]] [--refresh] [--fresh] [--accept]
+                         compare which function calls are to with the compilers
+        --refresh        ask the compilers about what changed, and save that
+        --fresh          ask the compilers about everything, and compare that with what's saved
+        --accept         save which calls mop doesn't resolve
+
+    """
+
+const RELEASES: str = "https://github.com/filwiesner/mop/releases"
+
+/// These cover a file that needs nothing else, looking for aliases, each way to follow a call, and whole projects.
+const SOME_CASES: str = "literal,opens,hit,hit-in-class,local-private,swift-hit,full-literal,full-calls"
+
+pub struct Said {
+    detail: str
+    /// What there is to show after the table.
+    notes: str = ""
+}
+
+struct Row {
+    name: str
+    result: str
+    ms: u64 = 0
+    notes: str = ""
+}
+
+struct Asked {
+    words: Vec<str> = []
+    options: Map<str, str> = Map.new()
+    /// The full path of `./mop`.
+    mop: str = ""
+    cache: str = ""
+    base: str = ""
+}
+
+fn read_asked(raw: Vec<str>) -> Asked fails { Failed } {
+    let out = Asked {}
+    let i: u64 = 0
+    while i < raw.len() {
+        let word = raw[i].clone()
+        i += 1
+        if ["--small", "--refresh", "--fresh", "--accept"].any({ o => o == word }) {
+            out.options.insert(word, "yes")
+        } else if ["--base", "--only", "--skip", "--tests", "--seed", "--count", "--cases", "--sizes", "--runs"].any({ o => o == word }) {
+            if i == raw.len() {
+                fail Failed { why: "$word needs a value" }
+            }
+            out.options.insert(word, raw[i].clone())
+            i += 1
+        } else if word.starts_with("-") {
+            fail Failed { why: "There's no option $word" }
+        } else {
+            out.words.push(word)
+        }
+    }
+    for name in ["--seed", "--count", "--runs"] {
+        let _ = out.number(name, 0)?
+    }
+    out
+}
+
+fn Asked.list(a: Asked, name: str) -> Vec<str> {
+    [x.clone() for x in (a.options.lookup(name) ?? "").split(",") if !x.is_empty()]
+}
+
+fn Asked.number(a: Asked, name: str, otherwise: u64) -> u64 fails { Failed } {
+    let .Some(text) = a.options.lookup(name) else { return otherwise }
+    std.num.parse_u64(text) catch { std.Malformed { .. } | std.Overflow { .. } => fail Failed { why: "$name needs a number" } }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        try {
+            start(read_asked(std.os.args())?)?
+        } catch {
+            Failed { why } | Skipped { why } => complain(why)
+            std.sys.IoError { path, .. } => complain("can't read or write $path")
+            std.Malformed { .. } => complain("a file isn't valid UTF-8")
+        }
+    }
+}
+
+priv fn complain(why: str) -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln(why)
+    1
+}
+
+priv fn say(line: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out("$line\n")?
+}
+
+priv fn start(move a: Asked) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Clock } fails { Failed, Skipped, std.sys.IoError, std.Malformed } {
+    let command: str = if a.words.is_empty() { "" } else { a.words[0].clone() }
+    if !["quick", "standard", "full", "setup", "calls"].any({ c => c == command }) {
+        say(USAGE)?
+        return 1
+    }
+    if !std.sys.Fs.exists("checks/main.blood")? {
+        fail Failed { why: "Run this in mop's own folder" }
+    }
+    a.mop = "${run(["git", "rev-parse", "--show-toplevel"])?.trim()}/mop"
+    a.cache = std.sys.Env.var("MOP_CHECKS_CACHE") ?? "${std.sys.Env.var("HOME") ?? "."}/.cache/mop-checks"
+    std.sys.Fs.make_dir_all(OUT)?
+    std.sys.Fs.make_dir_all(a.cache)?
+    if command == "setup" {
+        for p in projects(a.options.contains("--small")) {
+            say(p.download(a.cache)?)?
+        }
+        return 0
+    }
+    if command == "calls" {
+        return answer(a)?
+    }
+    check_change(move a, command)?
+}
+
+priv fn answer(a: Asked) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Failed, Skipped, std.sys.IoError, std.Malformed } {
+    let is_known: bool = false
+    for l in languages(".") {
+        if a.words.len() > 1 && a.words[1] != l.name {
+            continue
+        }
+        is_known = true
+        if a.options.contains("--refresh") {
+            say(l.refresh()?)?
+        }
+        if a.options.contains("--fresh") {
+            say(l.ask_again()?)?
+        }
+        let said = l.check(a.mop, [a.words[i].clone() for i in 2..std.num.max(a.words.len(), 2)], a.options.contains("--accept"))?
+        say(said.detail)?
+        if !said.notes.is_empty() {
+            say(said.notes)?
+        }
+    }
+    if !is_known {
+        fail Failed { why: "The languages are kotlin and swift" }
+    }
+    0
+}
+
+/// The checks of a profile, in order. The benchmark is last, so that it has the computer to itself.
+fn checks_of(profile: str, has_cases: bool) -> Vec<str> {
+    let out: Vec<str> = match profile {
+        "quick" => ["check", "tests", "calls", "generated"]
+        "standard" => ["check", "lint", "tests", "rules", "calls", "generated", "projects", "benchmark"]
+        _ => ["check", "lint", "tests", "rules", "calls", "generated", "projects", "compilers", "release", "parsers", "changes", "benchmark"]
+    }
+    if profile == "quick" && has_cases {
+        out.push("benchmark")
+    }
+    out
+}
+
+priv fn check_change(move a: Asked, profile: str) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock } fails { Failed, Skipped, std.sys.IoError } {
+    let checks = checks_of(profile, a.options.contains("--cases"))
+    let (only, skip) = (a.list("--only"), a.list("--skip"))
+    for name in ["--only", "--skip"] {
+        for c in a.list(name) {
+            if !checks.contains(c) {
+                fail Failed { why: "$profile has no `$c`. It has: ${std.text.join(checks, " ")}" }
+            }
+        }
+    }
+    a.base = if a.options.lookup("--base") is .Some(b) { run(["git", "rev-parse", "--verify", "$b^{commit}"])? } else { run(["git", "merge-base", "HEAD", "origin/main"])? }.trim().clone()
+    let dirty = if run(["git", "status", "--porcelain"])?.is_empty() { "" } else { " with uncommitted changes" }
+    say("`$profile` of ${run(["git", "rev-parse", "--short", "HEAD"])?.trim()}$dirty, compared with ${a.base[..7]}")?
+    say("${run(["blood", "--version"])?.trim()}, ${run(["uname", "-srm"])?.trim()}, ${run(["getconf", "_NPROCESSORS_ONLN"])?.trim()} cores\n")?
+    say("| Check | Result | Seconds | |\n|---|---|---:|---|")?
+    let rows: Vec<Row> = [report(a, profile, "build")?]
+    if checks.contains("benchmark") || checks.contains("changes") {
+        rows.push(report(a, profile, "build base")?)
+    }
+    let setup = total_ms(rows)
+    let is_built = rows.all({ r => r.result == "pass" })
+    let lock = "${a.cache}/lock"
+    for name in if is_built { checks } else { [] } {
+        if skip.contains(name) || (!only.is_empty() && !only.contains(name)) {
+            say("| $name | skip | | not asked for |")?
+            rows.push(Row { name: name.clone(), result: "skip" })
+            continue
+        }
+        // Runs in other worktrees wait for a benchmark, and a benchmark waits for them.
+        rows.push(std.sys.Fs.with_lock(lock, if name == "benchmark" { .Exclusive } else { .Shared }) { report(a, profile, name)? }?)
+    }
+    say("\n${seconds(total_ms(rows) - setup)} s, and ${seconds(setup)} s of setup")?
+    for r in rows {
+        if !r.notes.is_empty() {
+            say("\n${r.name}:\n\n${r.notes}")?
+        }
+    }
+    let failed = [r.name.clone() for r in rows if r.result == "**fail**" || (r.result == "skip" && r.name.starts_with("build"))]
+    let missing = [r.name.clone() for r in rows if r.result == "skip" && !r.name.starts_with("build")]
+    if !failed.is_empty() {
+        say("\nFailed: ${std.text.join(failed, ", ")}")?
+    }
+    if !missing.is_empty() {
+        say("\nDidn't run: ${std.text.join(missing, ", ")}")?
+    }
+    // Before merging, everything has to run, apart from what someone decided to leave out.
+    let is_complete = profile != "full" || !only.is_empty() || missing.all({ m => skip.contains(m) })
+    if failed.is_empty() && is_complete { 0 } else { 1 }
+}
+
+priv fn total_ms(rows: Vec<Row>) -> u64 {
+    let out: u64 = 0
+    for r in rows {
+        out += r.ms
+    }
+    out
+}
+
+priv fn seconds(ms: u64) -> str {
+    "${ms / 1000}.${ms % 1000 / 100}"
+}
+
+/// Runs one check and prints its row.
+priv fn report(a: Asked, profile: str, name: str) -> Row needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock } fails { std.sys.IoError } {
+    let timer = std.time.Timer.start()
+    let row = Row { name: name.clone(), result: "pass" }
+    let detail = ""
+    try {
+        let said = check_one(a, profile, name)?
+        detail = said.detail.clone()
+        row.notes = said.notes.clone()
+    } catch {
+        Failed { why } => {
+            row.result = "**fail**"
+            row.notes = why.clone()
+            detail = "see below"
+        }
+        Skipped { why } => {
+            row.result = "skip"
+            detail = why.clone()
+        }
+        std.sys.IoError { path, .. } => {
+            row.result = "**fail**"
+            detail = "can't read or write $path"
+        }
+        std.Malformed { .. } => {
+            row.result = "**fail**"
+            detail = "a file isn't valid UTF-8"
+        }
+    }
+    row.ms = timer.elapsed_ns() / 1_000_000
+    say("| $name${if name.starts_with("build") { " (setup)" } else { "" }} | ${row.result} | ${seconds(row.ms)} | $detail |")?
+    row
+}
+
+priv fn check_one(a: Asked, profile: str, name: str) -> Said needs { std.sys.Fs, std.sys.Process } fails { Failed, Skipped, std.sys.IoError, std.Malformed } {
+    let is_full = profile == "full"
+    let real = projects(!is_full)
+    let parts: Vec<str> = []
+    match name {
+        "build" => {
+            let _ = run(["blood", "build", "mop.main", "-o", "./mop"])?
+            parts.push(run([a.mop.clone(), "--version"])?.trim().clone())
+        }
+        "build base" => {
+            let _ = base_binary(a)?
+            parts.push(a.base[..7].clone())
+        }
+        "check" | "lint" => parts.push(last_line(run(["blood", name.clone()])?))
+        "tests" => parts.push(if profile == "quick" { focused_tests(a)? } else { tests([])? })
+        "rules" => for folder in ["mop-rules", "skills/mop/examples"] {
+            parts.push(last_line(run([a.mop.clone(), "test", folder.clone()])?))
+        }
+        "calls" => {
+            let out = Said { detail: "" }
+            for l in languages(".") {
+                let said = l.check(a.mop, [], false)?
+                parts.push(said.detail.clone())
+                out.notes.push(said.notes)
+            }
+            out.detail = std.text.join(parts, "; ")
+            return out
+        }
+        "generated" => {
+            let count = a.number("--count", if is_full { 1000 } else if profile == "quick" { 20 } else { 100 })?
+            let seed = a.number("--seed", 0)?
+            let said = run(["blood", "test", "-k", "generated projects", "--release", "--seeds", "$seed:$count"])?
+            if count == 0 || !said.contains("cases=$count\n") {
+                fail Failed { why: "Not every project was checked:\n$said" }
+            }
+            parts.push("seeds $seed to ${seed + count - 1}")
+        }
+        "projects" => for p in real {
+            parts.push(p.check_places(a.cache, a.mop, if is_full { 40 } else { 12 }, if is_full { 10 } else { 4 })?)
+        }
+        "compilers" => for l in languages(".") {
+            parts.push(l.ask_again()?)
+        }
+        "release" => parts.push(rules_with_release(a.cache)?)
+        "parsers" => for p in real {
+            if p.is_read_the_same {
+                parts.push(p.check_parser(a.cache)?)
+            }
+        }
+        "changes" => for p in real {
+            parts.push(p.changes_since(a.cache, base_binary(a)?, a.mop)?)
+        }
+        _ => return benchmark(a, profile)?
+    }
+    Said { detail: std.text.join(parts, "; ") }
+}
+
+/// Builds the base the same way as this, unless that was done before.
+priv fn base_binary(a: Asked) -> str needs { std.sys.Fs, std.sys.Process } fails { Failed, Skipped, std.sys.IoError } {
+    let folder = "${a.cache}/base/${a.base}"
+    let binary = "$folder/mop"
+    if !std.sys.Fs.exists(binary)? {
+        std.sys.Fs.make_dir_all(folder)?
+        let _ = run(["git", "archive", "-o", "$folder/source.tar", a.base.clone()])?
+        let _ = run(["tar", "-xf", "source.tar"], folder)?
+        let _ = run(["blood", "build", "mop.main", "-o", "./mop.part"], folder)?
+        std.sys.Fs.rename("$folder/mop.part", binary)?
+    }
+    binary
+}
+
+/// The Blood files that are different from the base, also when that's not committed.
+priv fn changed_blood(base: str) -> Vec<str> needs { std.sys.Process } fails { Failed, Skipped } {
+    let out = run(["git", "diff", "--name-only", "--diff-filter=d", base.clone(), "--", "*.blood"])?.lines()
+    out.append_move(run(["git", "ls-files", "-o", "--exclude-standard", "--", "*.blood"])?.lines())
+    out
+}
+
+priv fn tests(which: Vec<str>) -> str needs { std.sys.Process } fails { Failed, Skipped } {
+    let argv: Vec<str> = ["blood", "test"]
+    argv.append_move(which.clone())
+    argv.append_move(["--skip-tag", "generated"])
+    let said = last_line(run(argv)?)
+    if !said.contains(" failed=0 skipped=0 refused=0") || said.contains(" passed=0 ") {
+        fail Failed { why: "Not every test ran: $said" }
+    }
+    "${said[(said.find("passed=") ?? 0) + 7..said.find(" failed=") ?? said.len()]} passed"
+}
+
+priv fn focused_tests(a: Asked) -> str needs { std.sys.Process } fails { Failed, Skipped } {
+    if a.options.lookup("--tests") is .Some(text) {
+        return tests(["-k", text.clone()])?
+    }
+    let files = [f for f in move changed_blood(a.base)? if f.ends_with("_tests.blood") && f != "generated_tests.blood"]
+    if files.is_empty() {
+        fail Skipped { why: "no file with tests changed; `--tests TEXT` runs those with this in their name" }
+    }
+    tests(files)?
+}
+
+/// mop-rules are published by merging them, so people use them with the newest release.
+priv fn rules_with_release(cache: str) -> str needs { std.sys.Fs, std.sys.Process } fails { Failed, Skipped, std.sys.IoError } {
+    let name = match run(["uname", "-sm"])?.trim() {
+        "Darwin arm64" => "mop-macos-arm64"
+        "Linux x86_64" => "mop-linux-x86_64"
+        _ => fail Skipped { why: "there's no release for this system that this can use" }
+    }
+    let address = run(["curl", "-fsSLI", "-o", "/dev/null", "-w", "%{url_effective}", "$RELEASES/latest"]) catch {
+        Failed { .. } | Skipped { .. } => fail Skipped { why: "GitHub can't be reached to see which release is the newest" }
+    }
+    let tag = file_name(address.trim())
+    let folder = "$cache/release/$tag"
+    if !std.sys.Fs.exists(folder)? {
+        let part = "$folder.part"
+        std.sys.Fs.remove_tree(part)?
+        std.sys.Fs.make_dir_all(part)?
+        for file in ["$name.tar.gz", "SHA256SUMS.txt"] {
+            let _ = run(["curl", "-fsSL", "-o", file.clone(), "$RELEASES/download/$tag/$file"], part)?
+        }
+        let sums = run(["grep", "$name.tar.gz", "SHA256SUMS.txt"], part)?
+        std.sys.write_text("$part/sum.txt", sums)?
+        let _ = run(["shasum", "-a", "256", "-c", "sum.txt"], part)?
+        let _ = run(["tar", "-xzf", "$name.tar.gz"], part)?
+        std.sys.Fs.rename(part, folder)?
+    }
+    let binary = run(["find", folder.clone(), "-type", "f", "-name", "mop"])?.trim().clone()
+    "$tag: ${last_line(run([binary, "test", "mop-rules"])?)}"
+}
+
+/// Times the base and this, which take turns.
+priv fn benchmark(a: Asked, profile: str) -> Said needs { std.sys.Fs, std.sys.Process } fails { Failed, Skipped, std.sys.IoError } {
+    let is_full = profile == "full"
+    let cases = a.list("--cases")
+    if cases.is_empty() && !changed_blood(a.base)?.any({ f => !f.ends_with("_tests.blood") && !f.starts_with("checks/") }) {
+        return Said { detail: "nothing to compare: mop's own code is the same as the base's" }
+    }
+    let base = base_binary(a)?
+    let sizes = a.list("--sizes")
+    let argv: Vec<str> = ["python3", "docs/speed/call_results.py", base.clone(), a.mop.clone(), "--runs", "${a.number("--runs", if is_full { 15 } else { 5 })?}", "--sizes"]
+    argv.append_move(if !sizes.is_empty() { sizes } else if is_full { ["0", "100", "1000"] } else { ["1000"] })
+    if !cases.is_empty() || !is_full {
+        argv.push("--cases")
+        argv.append_move(if cases.is_empty() { SOME_CASES.split(",") } else { cases.clone() })
+    }
+    let done = std.sys.Process.run_status(capturing(argv, ""))?
+    let out = benchmark_tables(printed(argv, done)?)
+    std.sys.write_text("$OUT/benchmark.csv", done.stdout)?
+    if !done.stderr.trim().is_empty() {
+        out.detail = out.detail.replace("the same findings", "different findings to explain first")
+        out.notes.push("\n\n${done.stderr.trim()}")
+    }
+    if is_full && cases.is_empty() {
+        std.sys.write_text("$OUT/types.csv", run(["python3", "docs/speed/type_resolution.py", base, a.mop.clone()])?)?
+        out.notes.push("\n\nTimings of aliases are in $OUT/types.csv.")
+    }
+    out
+}
+
+/// Shows the rows with the most files, apart for one file and for the whole project.
+fn benchmark_tables(csv: str) -> Said {
+    let rows: Vec<Vec<str>> = []
+    let most: u64 = 0
+    for line in csv.lines() {
+        let row = line.split(",")
+        if row.len() == 8 && row[0] != "case" {
+            most = std.num.max(most, std.num.parse_u64(row[1]) ?? 0)
+            rows.push(row)
+        }
+    }
+    let notes = "Medians with $most unrelated files. The other sizes are in $OUT/benchmark.csv."
+    for (title, is_project) in [("One file", false), ("Whole project", true)] {
+        let shown = [r.clone() for r in rows if r[1] == "$most" && r[0].starts_with("full-") == is_project]
+        if !shown.is_empty() {
+            notes.push("\n\n| $title | Base ms / MB | Now ms / MB | Time |\n|---|---:|---:|---:|")
+        }
+        for r in shown {
+            let change = 100.0 * ((std.num.parse_f64(r[5]) ?? 0.0) / (std.num.parse_f64(r[2]) ?? 1.0) - 1.0)
+            notes.push("\n| ${r[0]} | ${r[2]} / ${r[3]} | ${r[5]} / ${r[6]} | ${if change < 0.0 { "" } else { "+" }}${std.text.fmt_f64_fixed(change, 0)}% |")
+        }
+    }
+    Said { detail: "${rows.len()} rows, and the same findings", notes }
+}

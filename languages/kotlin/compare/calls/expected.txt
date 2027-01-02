@@ -1,0 +1,444 @@
+# What the compiler says each call is to. `blood run mop.checks.main -- calls --refresh` writes this.
+compiler	Kotlin 2.3.21
+tools	08063db8e3245148
+folder	aliases	ff3455ecca67286d
+a.kt:14:9	edit	a.kt 12:9
+a.kt:15:14	edit	a.kt 12:9
+a.kt:16:9	put	b.kt 7:5
+a.kt:17:9	put	c.kt 3:5
+a.kt:22:19	edit	a.kt 26:9
+a.kt:30:19	edit	outside
+a.kt:38:19	edit	b.kt 5:5
+a.kt:42:11	edit	a.kt 12:9
+a.kt:43:12	keep	b.kt 6:12
+a.kt:44:11	edit	a.kt 26:9
+a.kt:45:5	edit	b.kt 5:5
+a.kt:46:5	shut	d.kt 3:5
+a.kt:47:5	open	d.kt 4:5
+a.kt:52:5	edit	a.kt 51:9
+e.kt:19:23	edit	e.kt 6:9
+e.kt:20:21	edit	e.kt 6:9
+e.kt:21:22	edit	e.kt 6:9
+e.kt:22:22	edit	e.kt 6:9
+e.kt:23:22	edit	e.kt 6:9
+e.kt:24:29	edit	e.kt 27:5
+e.kt:25:23	edit	e.kt 27:5
+e.kt:30:7	edit	e.kt 6:9
+e.kt:31:7	edit	e.kt 6:9
+e.kt:32:7	edit	e.kt 6:9
+e.kt:33:7	edit	e.kt 6:9
+e.kt:34:7	edit	e.kt 6:9
+e.kt:35:11	first	e.kt 18:12
+e.kt:36:7	second	e.kt 19:12
+e.kt:37:12	eighth	e.kt 25:12
+folder	basics	9ceb653a56a37107
+a.kt:31:13	make	b.kt 9:5
+a.kt:32:5	convert	a.kt 8:5
+a.kt:33:5	convert	a.kt 6:5
+a.kt:34:13	long	b.kt 11:5
+a.kt:35:5	own	a.kt 10:5
+a.kt:36:5	own	a.kt 12:5
+a.kt:37:5	plain	a.kt 14:5
+a.kt:38:5	plain	a.kt 16:5
+a.kt:39:5	imported	a.kt 18:5
+a.kt:40:5	imported	a.kt 20:5
+a.kt:41:5	renamed	a.kt 22:5
+a.kt:42:5	renamed	a.kt 24:5
+a.kt:43:5	aliased	a.kt 26:5
+a.kt:44:5	aliased	a.kt 28:5
+b.kt:9:23	TODO	outside
+b.kt:11:20	TODO	outside
+b.kt:13:32	TODO	outside
+c.kt:10:25	pick	c.kt 12:9
+c.kt:22:26	take	c.kt 25:5
+d.kt:12:24	pick	d.kt 10:9
+d.kt:19:9	made	b.kt 13:5
+d.kt:21:20	turn	d.kt 17:5
+folder	defaults	4b71c6df6373691b
+a.kt:17:9	edit	a.kt 12:18
+a.kt:18:9	edit	a.kt 12:18
+a.kt:19:14	edit	a.kt 12:18
+a.kt:20:9	two	a.kt 13:18
+a.kt:21:9	kept	a.kt 6:14
+a.kt:22:9	other	a.kt 14:18
+a.kt:23:9	other	a.kt 8:14
+a.kt:24:9	other	a.kt 14:18
+a.kt:34:17	edit	a.kt 33:18
+a.kt:38:17	edit	a.kt 29:18
+a.kt:50:9	change	a.kt 47:18
+a.kt:51:9	done	a.kt 48:18
+a.kt:62:9	take	a.kt 60:18
+a.kt:63:9	take	a.kt 60:18
+a.kt:69:9	subList	outside
+a.kt:70:9	add	a.kt 72:9
+a.kt:84:21	edit	a.kt 83:22
+a.kt:91:11	edit	a.kt 12:18
+a.kt:92:11	edit	a.kt 12:18
+a.kt:93:11	two	a.kt 13:18
+a.kt:94:10	edit	a.kt 4:14
+a.kt:95:12	change	a.kt 47:18
+a.kt:96:13	change	a.kt 42:9
+a.kt:97:12	done	a.kt 48:18
+a.kt:98:11	edit	a.kt 33:18
+a.kt:99:11	take	a.kt 60:18
+b.kt:26:9	run2	b.kt 17:18
+b.kt:27:9	run2	b.kt 17:18
+b.kt:28:9	named	b.kt 18:18
+b.kt:29:9	named	b.kt 18:18
+b.kt:30:9	many	b.kt 19:18
+b.kt:31:9	many	b.kt 19:18
+b.kt:32:9	both	b.kt 23:9
+b.kt:33:9	both	b.kt 20:18
+b.kt:34:13	member	b.kt 21:25
+b.kt:35:9	kept	b.kt 22:25
+b.kt:40:17	both	b.kt 13:9
+b.kt:46:21	edit	b.kt 45:22
+b.kt:50:18	edit	b.kt 49:14
+b.kt:56:21	named	b.kt 55:22
+b.kt:58:10	named	b.kt 55:22
+b.kt:62:10	named	b.kt 5:14
+b.kt:63:11	kept	b.kt 22:25
+b.kt:64:11	both	b.kt 23:9
+b.kt:68:31	block	outside
+folder	extensions	c3a7fcaf3661f43c
+a.kt:10:9	edit	a.kt 8:9
+a.kt:11:9	style	a.kt 30:9
+a.kt:12:9	plain	a.kt 33:9
+a.kt:13:9	shared	a.kt 32:9
+a.kt:23:9	style	a.kt 31:10
+a.kt:24:14	style	a.kt 31:10
+a.kt:25:9	plain	a.kt 33:9
+a.kt:44:5	edit	a.kt 8:9
+a.kt:45:5	style	a.kt 30:9
+a.kt:46:5	plain	a.kt 33:9
+a.kt:47:5	draw	a.kt 9:9
+a.kt:51:9	edit	a.kt 8:9
+a.kt:52:9	style	a.kt 30:9
+a.kt:53:10	style	a.kt 31:10
+a.kt:54:9	plain	a.kt 33:9
+a.kt:55:5	plain	a.kt 34:5
+a.kt:56:9	anything	a.kt 35:11
+a.kt:57:9	loose	a.kt 36:9
+a.kt:58:10	maybe	a.kt 37:10
+a.kt:59:11	style	a.kt 30:9
+a.kt:60:12	outside	b.kt 5:12
+a.kt:61:12	inside	b.kt 8:16
+a.kt:62:11	total	a.kt 38:15
+a.kt:63:10	shout	a.kt 40:12
+a.kt:64:10	trim	outside
+a.kt:65:7	shout	a.kt 41:9
+folder	inheritance	cb657c7aeba36aea
+a.kt:10:9	show	b.kt 6:9
+a.kt:11:9	show	a.kt 4:9
+a.kt:12:14	show	b.kt 6:9
+a.kt:13:9	fits	b.kt 7:9
+a.kt:14:9	open	a.kt 6:18
+a.kt:15:15	open	b.kt 8:14
+a.kt:16:9	inherited	b.kt 9:9
+a.kt:17:9	far	b.kt 18:9
+a.kt:18:9	shown	a.kt 7:18
+a.kt:19:9	defaulted	b.kt 23:9
+a.kt:20:9	create	b.kt 13:13
+a.kt:21:9	hidden	a.kt 48:5
+a.kt:22:9	take	a.kt 49:5
+a.kt:26:22	create	b.kt 13:13
+a.kt:31:13	inherited	a.kt 38:9
+a.kt:32:13	open	a.kt 6:18
+a.kt:44:9	take	a.kt 42:18
+a.kt:52:11	show	b.kt 6:9
+a.kt:53:11	open	a.kt 6:18
+a.kt:54:11	inherited	b.kt 9:9
+a.kt:55:11	shown	a.kt 7:18
+a.kt:56:10	open	b.kt 8:14
+a.kt:57:13	shown	b.kt 22:9
+a.kt:58:13	defaulted	b.kt 23:9
+a.kt:59:13	far	b.kt 18:9
+c.kt:21:9	show	c.kt 4:9
+c.kt:22:9	show	c.kt 16:18
+c.kt:23:9	both	c.kt 5:14
+c.kt:24:9	both	c.kt 17:18
+c.kt:25:9	early	c.kt 6:9
+c.kt:26:9	early	c.kt 18:18
+c.kt:35:9	both	c.kt 31:18
+c.kt:36:9	both	c.kt 32:18
+c.kt:50:18	take	c.kt 49:18
+c.kt:66:9	add	c.kt 60:9
+c.kt:71:11	show	c.kt 4:9
+c.kt:72:11	show	c.kt 16:18
+c.kt:73:10	both	c.kt 31:18
+c.kt:74:10	take	c.kt 49:18
+c.kt:75:11	add	c.kt 60:9
+c.kt:90:34	ride	c.kt 89:18
+folder	lambdas	fc9583237d995fc0
+a.kt:4:37	draw	a.kt 39:9
+a.kt:5:31	draw	a.kt 9:9
+a.kt:6:36	draw	a.kt 9:9
+a.kt:6:47	draw	a.kt 39:9
+a.kt:13:9	with	outside
+a.kt:13:23	draw	a.kt 39:9
+a.kt:13:31	only	a.kt 10:9
+a.kt:14:15	apply	outside
+a.kt:14:23	draw	a.kt 39:9
+a.kt:14:31	only	a.kt 10:9
+a.kt:14:50	draw	a.kt 9:9
+a.kt:15:15	let	outside
+a.kt:15:21	draw	a.kt 9:9
+a.kt:15:32	draw	a.kt 39:9
+a.kt:16:15	also	outside
+a.kt:16:22	draw	a.kt 9:9
+a.kt:17:15	run	outside
+a.kt:17:21	draw	a.kt 39:9
+a.kt:18:9	run	outside
+a.kt:18:15	draw	a.kt 9:9
+a.kt:19:9	paint	b.kt 3:5
+a.kt:19:17	draw	a.kt 39:9
+a.kt:20:9	simply	b.kt 4:5
+a.kt:20:18	draw	a.kt 9:9
+a.kt:21:9	build	b.kt 5:12
+a.kt:21:20	draw	a.kt 39:9
+a.kt:22:15	paint2	a.kt 48:9
+a.kt:22:24	draw	a.kt 39:9
+a.kt:23:9	listOf	outside
+a.kt:23:19	forEach	outside
+a.kt:23:29	draw	a.kt 9:9
+a.kt:24:9	listOf	outside
+a.kt:24:19	map	outside
+a.kt:24:25	only	a.kt 10:9
+a.kt:25:9	with	outside
+a.kt:25:29	draw	a.kt 44:9
+a.kt:26:9	with	outside
+a.kt:26:23	simply	b.kt 4:5
+a.kt:26:32	draw	a.kt 9:9
+a.kt:27:9	simply	b.kt 4:5
+a.kt:27:18	with	outside
+a.kt:27:32	draw	a.kt 39:9
+a.kt:28:35	draw	a.kt 39:9
+a.kt:30:9	late	outside
+a.kt:31:9	named	outside
+a.kt:32:9	buildString	outside
+a.kt:32:23	append	outside
+a.kt:32:36	only	a.kt 10:9
+a.kt:48:51	block	outside
+b.kt:3:46	block	outside
+b.kt:4:33	block	outside
+b.kt:5:64	block	outside
+folder	nesting	752ef6b6eeab4fe0
+a.kt:14:13	edit	a.kt 62:17
+a.kt:15:13	act	a.kt 7:9
+a.kt:16:13	above	a.kt 69:9
+a.kt:17:13	wide	a.kt 8:9
+a.kt:18:13	wide	a.kt 12:13
+a.kt:24:13	above	a.kt 64:5
+a.kt:25:13	act	a.kt 74:13
+a.kt:31:20	act	a.kt 30:13
+a.kt:36:20	act	a.kt 35:13
+a.kt:42:24	act	a.kt 41:26
+a.kt:46:21	act	a.kt 45:18
+a.kt:51:9	local	a.kt 50:13
+a.kt:52:9	local	a.kt 9:9
+a.kt:53:16	act	a.kt 30:13
+a.kt:54:18	act	a.kt 45:18
+a.kt:55:9	inPackage	a.kt 65:5
+a.kt:56:9	starred	b.kt 4:5
+a.kt:57:9	overloaded	a.kt 66:5
+a.kt:58:9	overloaded	b.kt 5:5
+folder	nullable	d9c1675ddc3e3378
+a.kt:9:14	edit	a.kt 14:10
+a.kt:10:15	edit	a.kt 4:9
+a.kt:17:9	edit	a.kt 4:9
+a.kt:18:10	edit	a.kt 14:10
+a.kt:19:11	edit	a.kt 4:9
+a.kt:20:12	edit	a.kt 4:9
+a.kt:21:9	make	a.kt 5:9
+a.kt:21:16	edit	a.kt 14:10
+a.kt:22:9	make	a.kt 5:9
+a.kt:22:17	edit	a.kt 4:9
+a.kt:24:10	edit	a.kt 4:9
+a.kt:26:11	edit	a.kt 14:10
+a.kt:30:28	edit	a.kt 4:9
+a.kt:32:10	edit	a.kt 4:9
+a.kt:36:5	requireNotNull	outside
+a.kt:37:10	edit	a.kt 4:9
+a.kt:41:9	edit	a.kt 14:10
+folder	overloads	04a8d092da1da1f3
+a.kt:25:5	show	a.kt 3:5
+a.kt:26:5	show	a.kt 4:5
+a.kt:27:5	show	a.kt 5:5
+a.kt:28:5	show	a.kt 5:5
+a.kt:29:5	show	a.kt 4:5
+a.kt:30:5	show	a.kt 6:5
+a.kt:31:5	show	a.kt 6:5
+a.kt:32:5	show	a.kt 7:5
+a.kt:33:5	show	a.kt 8:5
+a.kt:34:5	show	a.kt 8:5
+a.kt:35:5	show	a.kt 9:5
+a.kt:36:5	show	a.kt 8:5
+a.kt:37:5	wide	a.kt 12:5
+a.kt:38:5	wide	a.kt 13:5
+a.kt:39:5	wide	a.kt 11:5
+a.kt:40:5	optional	a.kt 16:5
+a.kt:41:5	optional	a.kt 15:5
+a.kt:42:5	named	a.kt 18:5
+a.kt:43:5	named	a.kt 18:5
+a.kt:44:5	named	a.kt 19:5
+a.kt:45:5	any	a.kt 22:5
+a.kt:46:5	any	a.kt 21:9
+folder	receivers	65eef51c80e3c041
+a.kt:12:16	load	b.kt 3:10
+a.kt:13:17	own	a.kt 5:13
+a.kt:16:9	load	b.kt 3:10
+a.kt:19:16	load	b.kt 3:10
+a.kt:22:20	load	a.kt 3:13
+a.kt:26:20	load	a.kt 3:13
+a.kt:30:29	load	a.kt 3:13
+a.kt:32:16	load	a.kt 31:9
+a.kt:35:28	load	a.kt 3:13
+a.kt:35:45	lazy	outside
+a.kt:35:60	load	a.kt 3:13
+a.kt:37:20	load	a.kt 3:13
+a.kt:41:24	load	a.kt 8:9
+a.kt:44:12	load	b.kt 3:10
+a.kt:47:20	load	b.kt 3:10
+a.kt:49:14	load	a.kt 3:13
+a.kt:52:5	take	b.kt 9:5
+a.kt:54:13	load	a.kt 8:9
+a.kt:57:5	take	b.kt 9:5
+a.kt:58:17	load	a.kt 8:9
+a.kt:59:18	lazy	outside
+a.kt:59:25	load	a.kt 8:9
+a.kt:61:5	take	b.kt 9:5
+a.kt:62:17	own	a.kt 5:13
+a.kt:64:5	load	a.kt 3:13
+a.kt:69:17	load	a.kt 8:9
+c.kt:11:28	lazy	outside
+c.kt:15:26	load	c.kt 11:5
+c.kt:15:26	load	outside
+c.kt:17:28	load	c.kt 11:5
+c.kt:19:32	alone	c.kt 13:5
+d.kt:12:16	message	d.kt 9:5
+d.kt:13:33	log	d.kt 7:12
+d.kt:14:34	log	d.kt 7:12
+d.kt:15:33	log	d.kt 7:12
+d.kt:15:37	message	d.kt 9:5
+d.kt:20:24	load	d.kt 30:10
+d.kt:21:16	message	d.kt 9:5
+d.kt:22:25	load	d.kt 30:10
+d.kt:26:28	load	d.kt 30:10
+folder	settled	f0192ebaa4525b8d
+a.kt:19:9	send	a.kt 16:9
+a.kt:20:9	edit	a.kt 5:13
+a.kt:21:9	pick	b.kt 3:5
+a.kt:22:9	load	b.kt 5:5
+a.kt:27:13	edit	a.kt 5:13
+a.kt:28:13	share	c.kt 5:5
+a.kt:35:9	send	a.kt 12:9
+a.kt:36:9	edit	a.kt 5:13
+a.kt:40:14	pick	b.kt 3:5
+a.kt:43:13	pick	b.kt 3:5
+a.kt:44:5	convert	b.kt 13:5
+a.kt:45:13	make	a.kt 40:5
+a.kt:46:5	convert	b.kt 13:5
+a.kt:47:13	load	b.kt 5:5
+a.kt:48:5	convert	b.kt 13:5
+a.kt:49:5	edit	a.kt 5:13
+a.kt:50:5	share	c.kt 5:5
+a.kt:52:5	edit	a.kt 51:9
+folder	shadowing	80fde4495facbdfe
+a.kt:12:9	edit	a.kt 8:9
+a.kt:13:9	act	outside
+a.kt:14:9	next	outside
+a.kt:15:15	edit	a.kt 37:9
+a.kt:19:9	edit	a.kt 8:9
+a.kt:21:9	edit	a.kt 20:13
+a.kt:22:9	run	outside
+a.kt:22:15	edit	a.kt 20:13
+a.kt:26:20	edit	a.kt 68:9
+a.kt:30:20	edit	a.kt 68:9
+a.kt:32:21	act	a.kt 31:13
+a.kt:42:16	edit	a.kt 41:9
+a.kt:46:11	edit	a.kt 8:9
+a.kt:48:12	edit	a.kt 8:9
+a.kt:51:15	edit	a.kt 37:9
+a.kt:53:5	listOf	outside
+a.kt:53:21	forEach	outside
+a.kt:53:46	edit	a.kt 37:9
+a.kt:54:19	listOf	outside
+a.kt:55:15	edit	a.kt 37:9
+a.kt:57:5	edit	a.kt 3:5
+a.kt:58:12	edit	a.kt 41:9
+a.kt:60:29	edit	a.kt 37:9
+a.kt:63:20	edit	a.kt 62:13
+a.kt:65:15	edit	a.kt 62:13
+folder	types	a3d090d424786bd0
+a.kt:34:15	edit	a.kt 17:13
+a.kt:35:14	edit	a.kt 29:9
+a.kt:36:13	edit	a.kt 44:13
+a.kt:38:14	edit	a.kt 17:13
+a.kt:39:21	make	a.kt 19:9
+a.kt:40:15	edit	a.kt 17:13
+a.kt:61:11	edit	a.kt 8:9
+a.kt:62:9	edit	b.kt 8:9
+a.kt:63:14	edit	b.kt 4:9
+a.kt:64:13	edit	a.kt 53:9
+a.kt:65:10	edit	c.kt 8:9
+a.kt:66:9	edit	a.kt 44:13
+a.kt:67:10	edit	a.kt 17:13
+a.kt:71:11	edit	a.kt 12:9
+a.kt:77:20	edit	a.kt 76:13
+a.kt:79:12	edit	a.kt 76:13
+a.kt:81:9	edit	a.kt 76:13
+a.kt:85:22	edit	a.kt 12:9
+a.kt:88:26	edit	a.kt 17:13
+a.kt:91:9	edit	a.kt 49:9
+d.kt:11:17	change	d.kt 4:9
+d.kt:15:17	change	d.kt 20:13
+d.kt:23:21	change	d.kt 20:13
+d.kt:29:21	change	d.kt 20:13
+d.kt:31:32	change	d.kt 20:13
+d.kt:37:11	change	d.kt 4:9
+d.kt:38:12	change	d.kt 20:13
+d.kt:39:11	change	d.kt 20:13
+d.kt:40:12	change	d.kt 20:13
+d.kt:60:14	change	d.kt 45:13
+d.kt:61:15	change	d.kt 55:9
+e.kt:7:32	change	d.kt 45:13
+folder	unicode	272d4c28f803c6d8
+a.kt:7:9	éditer	a.kt 5:9
+a.kt:8:14	éditer	a.kt 5:9
+a.kt:9:18	edit	a.kt 4:9
+a.kt:16:15	edit	a.kt 4:9
+a.kt:17:20	edit	a.kt 4:9
+a.kt:18:13	edit	a.kt 4:9
+a.kt:19:14	éditer	a.kt 5:9
+a.kt:20:9	ouvrir	a.kt 26:9
+a.kt:21:9	ouvrir	a.kt 27:9
+a.kt:36:11	edit	a.kt 4:9
+a.kt:37:12	edit	a.kt 4:9
+a.kt:38:9	edit	a.kt 4:9
+a.kt:39:9	étendu	a.kt 30:13
+a.kt:40:11	edit	a.kt 4:9
+a.kt:41:5	a é	a.kt 31:5
+a.kt:42:5	日本	a.kt 32:5
+a.kt:43:32	edit	a.kt 4:9
+a.kt:44:11	forEach	outside
+a.kt:44:30	edit	a.kt 4:9
+a.kt:45:26	edit	a.kt 4:9
+a.kt:47:27	edit	a.kt 4:9
+a.kt:48:34	edit	a.kt 4:9
+a.kt:49:5	run	outside
+a.kt:49:17	edit	a.kt 4:9
+folder	visibility	38459f481acae681
+a.kt:13:9	own	a.kt 11:17
+a.kt:14:9	secret	a.kt 39:5
+a.kt:15:9	guarded	a2.kt 7:19
+a.kt:16:9	mine	a.kt 7:13
+a.kt:17:9	open	a.kt 8:5
+a.kt:18:9	make	a.kt 22:21
+a.kt:26:20	own	a.kt 11:17
+a.kt:35:16	close	a.kt 38:5
+a.kt:42:12	edit	c.kt 4:9
+a.kt:43:5	both	b.kt 3:5
+a.kt:44:5	pick	c.kt 12:5
+a.kt:45:12	create	c.kt 7:13
+a.kt:46:11	run2	b.kt 8:9
+a2.kt:10:15	mine	a2.kt 3:13

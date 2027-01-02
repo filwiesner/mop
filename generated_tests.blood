@@ -1,0 +1,259 @@
+namespace mop
+
+// Small projects made of random declarations and calls. `same_either_way` compares what rules find in them for the
+// project, each directory, each file and with everything known. Most of them don't compile, and they don't have to: this
+// is about finding the same from everywhere, and the compilers' answers are in `languages/*/compare/calls`.
+//
+// Drawing 0 gives the simplest choice everywhere, so that Blood can make a project that fails smaller.
+
+const CLASSES: [str; 7] = ["K0", "K1", "K2", "K3", "K4", "K5", "K6"]
+
+const FUNCTIONS: [str; 5] = ["f0", "f1", "f2", "f3", "f4"]
+
+/// What the projects can use of a library. Some names are the project's too.
+priv fn generated_library() -> Vec<DeclarationFile> {
+    let kotlin = """
+    package lib
+    class User
+    class K1
+    typealias Label = User
+    typealias K2 = User
+    fun f0(): User
+    fun f1(): Label
+    fun f2(x: Int): kotlin.String
+    fun f3(): K2
+    object K3 { fun f4(): User }
+    object K5 { typealias K1 = User
+    fun f0(): K1 }
+    """
+    let swift = """
+    struct User {}
+    struct K1 {}
+    typealias Label = User
+    typealias K2 = User
+    func f0() -> User
+    func f1() -> Label
+    func f2(_ x: Int) -> String
+    func f3() -> K2
+    struct K3 { static func f4() -> User }
+    """
+    [DeclarationFile { file: "lib.kotlin.mop", text: kotlin }, DeclarationFile { file: "Lib.swift.mop", text: swift }]
+}
+
+/// Draws the parts of one project.
+@derive(Copy)
+priv struct Maker {
+    is_kotlin: bool
+    properties: u64 = 0
+}
+
+priv fn one_of(mut t: std.Tape, choices: [str]) -> str {
+    choices[t.pick(choices.len())].clone()
+}
+
+/// True `percent` of the time.
+priv fn rarely(mut t: std.Tape, percent: u64) -> bool {
+    t.pick(100) >= 100 - percent
+}
+
+/// A function with this head, such as `f0(x: Int)`, that gives `type`.
+priv fn Maker.returning(m: Maker, head: str, type: str) -> str {
+    if m.is_kotlin { "fun $head: $type = x" } else { "func $head -> $type { x }" }
+}
+
+priv fn result(mut t: std.Tape) -> str {
+    one_of(mut t, ["String", "Int", "Label", "String?", "K1", "K2", "Decimal", "Long"])
+}
+
+priv fn Maker.call(m: Maker, mut t: std.Tape) -> str {
+    let call = "${one_of(mut t, FUNCTIONS)}(${one_of(mut t, ["", "1", "\"x\"", "other"])})"
+    match t.pick(20) {
+        12 | 13 => "repo.$call"
+        14 => "repo?.$call"
+        15 | 16 => "${one_of(mut t, CLASSES)}.$call"
+        17 => "${one_of(mut t, CLASSES)}().$call"
+        18 | 19 => "${if m.is_kotlin { "this" } else { "self" }}.$call"
+        _ => call
+    }
+}
+
+priv fn Maker.function(m: Maker, mut t: std.Tape, name: str) -> str {
+    let parameter = one_of(mut t, ["", "", "", "x: Int", "x: String"])
+    let head = "$name(${if m.is_kotlin || parameter.is_empty() { "" } else { "_ " }}$parameter)"
+    let hidden = if rarely(mut t, 8) { "private " } else { "" }
+    if m.is_kotlin && rarely(mut t, 40) {
+        return "${hidden}fun $head = ${m.call(mut t)}"
+    }
+    "$hidden${m.returning(head, result(mut t))}"
+}
+
+priv fn Maker.any_function(m: Maker, mut t: std.Tape) -> str {
+    let name = one_of(mut t, FUNCTIONS)
+    m.function(mut t, name)
+}
+
+/// One property from a call, or two where the second one's call takes the first.
+priv fn Maker.property(mut m: Maker, mut t: std.Tape) -> str {
+    let word = if m.is_kotlin { "val" } else { "let" }
+    m.properties += 1
+    let first = "$word v${m.properties} = ${m.call(mut t)}"
+    if !rarely(mut t, 35) {
+        return first
+    }
+    "$first\n$word w${m.properties} = ${one_of(mut t, FUNCTIONS)}(v${m.properties})"
+}
+
+/// A file that has a property whose type depends on others.
+priv fn Maker.caller(mut m: Maker, mut t: std.Tape) -> str {
+    let p = m.property(mut t)
+    let class = one_of(mut t, CLASSES)
+    let code = if m.is_kotlin {
+        match t.pick(13) {
+            1 => "class Use(val repo: $class) : ${one_of(mut t, CLASSES)}() {\n$p\n}"
+            2 => "class Use(val repo: $class) : ${one_of(mut t, CLASSES)}() {\nfun go() { ${one_of(mut t, ["scope0", "scope1", "apply", "let"])} {\n$p\n} }\n}"
+            3 => "fun $class.go(repo: ${one_of(mut t, CLASSES)}) {\n$p\n}"
+            4 => "fun go(repo: $class) {\n${one_of(mut t, ["scope0", "scope1", "with(repo)"])} {\n$p\n}\n}"
+            5 => "class $class {\n$p\n}"
+            6 => "fun go(x: Label) {\n$p\n}"
+            7 => "val $class.more: Int get() {\n$p\nreturn 1 }"
+            8 => "val o = object : $class() {\ninit {\n$p\n}\n}"
+            9 => "val o = object : $class() {\n$p\n}"
+            10 => "class Use(val x: Any = lazy {\n$p\n}) {\n${m.any_function(mut t)}\n}"
+            11 => "class Use {\n${m.any_function(mut t)}\nfun go(x: Label) {\n$p\n}\n}"
+            12 => "class K8 : K9() {\nfun go(x: Int) {\n$p\n}\n}"
+            _ => p
+        }
+    } else {
+        match t.pick(6) {
+            1 => "class Use: $class {\nlet repo: ${one_of(mut t, CLASSES)}\nfunc go() {\n$p\n}\n}"
+            2 => "extension $class {\nfunc go(repo: ${one_of(mut t, CLASSES)}) {\n$p\n}\n}"
+            3 => "class Use {\nfunc go(x: Label) {\n$p\n}\n}"
+            4 => "func go(x: Label) {\n$p\n}"
+            5 => "func go(repo: $class?) {\nif let found = ${m.call(mut t)} {\n$p\n}\n}"
+            _ => p
+        }
+    }
+    if rarely(mut t, 50) {
+        code.push("\n${m.any_function(mut t)}")
+    }
+    code
+}
+
+priv fn Maker.class(m: Maker, mut t: std.Tape, name: str) -> str {
+    let member = if rarely(mut t, 45) { m.any_function(mut t) } else { "" }
+    let above = if rarely(mut t, 60) { one_of(mut t, ["K0", "K1", "K2", "K3", "K4", "K5", "K6", "Lib"]) } else { "" }
+    if !m.is_kotlin {
+        return "${one_of(mut t, ["class", "struct", "protocol"])} $name${if above.is_empty() { "" } else { ": $above" }} {\n$member\n}"
+    }
+    let over = if above.is_empty() { "" } else { " : $above()" }
+    match t.pick(10) {
+        7 => "class $name {\ncompanion object$over {\n$member\n}\n}"
+        8 => "class $name {\ncompanion object Named$over {\n$member\n}\n}"
+        9 => "object $name$over {\n$member\n}"
+        _ => "open class $name$over {\n$member\n}"
+    }
+}
+
+/// What's declared for the callers, in any file.
+priv fn Maker.declarations(m: Maker, mut t: std.Tape) -> Vec<str> {
+    let out: Vec<str> = []
+    for c in CLASSES {
+        if rarely(mut t, 75) {
+            out.push(m.class(mut t, c))
+        }
+    }
+    for f in FUNCTIONS {
+        if rarely(mut t, 45) {
+            out.push(m.function(mut t, f))
+        }
+    }
+    for _ in 0..t.pick(3) {
+        let on = one_of(mut t, ["K0", "K1", "K2", "K3", "K4", "K5", "K6", "Lib", "Any"])
+        if m.is_kotlin {
+            out.push("fun $on${one_of(mut t, [".", "\n  ."])}${one_of(mut t, FUNCTIONS)}(): ${result(mut t)} = x")
+        } else {
+            out.push("extension $on${if rarely(mut t, 40) { ": ${one_of(mut t, CLASSES)}" } else { "" }} {\n${m.any_function(mut t)}\n}")
+        }
+    }
+    if m.is_kotlin {
+        for i in 0..t.pick(3) {
+            out.push("fun scope$i(block: ${if rarely(mut t, 60) { "${one_of(mut t, CLASSES)}." } else { "" }}() -> Unit) {}")
+        }
+    }
+    // Overloads that only differ in what they take.
+    for _ in 0..t.pick(3) {
+        let name = one_of(mut t, FUNCTIONS)
+        let label = if m.is_kotlin { "" } else { "_ " }
+        let one = m.returning("$name(${label}x: ${one_of(mut t, ["Int", "Long", "Int = 0"])})", result(mut t))
+        out.push("$one\n${m.returning("$name(${label}x: ${one_of(mut t, ["String", "Decimal"])})", result(mut t))}")
+    }
+    if rarely(mut t, 80) {
+        out.push("typealias Label = ${one_of(mut t, ["String", "Int", "String?"])}")
+    }
+    // Types of the project can have the names of the language's own.
+    if rarely(mut t, 30) {
+        let kotlin: [str; 8] = ["class Int", "class String", "class Decimal", "private class Int", "typealias Long = String", "typealias Int = K1", "open class K9 { class Int }", "class f1"]
+        let swift: [str; 6] = ["struct Int {}", "struct String {}", "struct Decimal {}", "typealias Long = String", "class K9 { struct Int {} }", "struct f1 {}"]
+        out.push(if m.is_kotlin { one_of(mut t, kotlin) } else { one_of(mut t, swift) })
+    }
+    out
+}
+
+priv fn Maker.imports(m: Maker, mut t: std.Tape) -> str {
+    let kotlin: [str; 5] = ["", "import lib.*\n", "import lib.f0 as f3\n", "import lib.Label\nimport lib.f0\n", "import lib.K2 as K4\nimport lib.f1\n"]
+    if m.is_kotlin { one_of(mut t, kotlin) } else { one_of(mut t, ["", "import Lib\n"]) }
+}
+
+priv fn generated_project(mut t: std.Tape) -> Vec<(str, str)> {
+    let m = Maker { is_kotlin: t.pick(3) < 2 }
+    let ending = if m.is_kotlin { "kt" } else { "swift" }
+    let out: Vec<(str, str)> = []
+    for i in 0..1 + t.pick(3) {
+        let code = m.caller(mut t)
+        out.push(("use/U$i.$ending", "${m.imports(mut t)}$code\n"))
+    }
+    // Some files have several.
+    let shared = ""
+    let at: u64 = 0
+    for d in m.declarations(mut t) {
+        shared.push("$d\n")
+        if rarely(mut t, 35) {
+            continue
+        }
+        out.push(("${one_of(mut t, ["lib", "use"])}/D$at.$ending", "${m.imports(mut t)}$shared"))
+        shared = ""
+        at += 1
+    }
+    if !shared.is_empty() {
+        out.push(("lib/D$at.$ending", shared))
+    }
+    out
+}
+
+// `--seeds 200` checks 200 projects, and `--seed 20` the same one again. One that fails is made smaller first.
+@tag("generated")
+test "generated projects find the same from everywhere" (seed: u64) {
+    let conditions: Vec<str> = ["Found is function\nFound returns \"User\"", "Found is function\nnot Found returns \"User\""]
+    for c in ["typed \"String\"", "typed \"User\"", "typed \"Label\"", "typed nullable"] {
+        conditions.push("Found is property\nFound $c")
+        conditions.push("Found is property\nnot Found $c")
+    }
+    for not in ["", "not "] {
+        conditions.push("Fun is function\nFun has parameter Param\nParam typed \"String\"\nFun contains property Found\n${not}Found typed \"String\"")
+    }
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        verify.property(.{ seed, trials: 1, shrink_replays: 2000 }) { mut t =>
+            let files = generated_project(mut t)
+            for (path, code) in files {
+                t.show(path, code)
+            }
+            let different: Option<str> = try { both_ways(files, conditions, generated_library())?.1 } catch {
+                Stop { .. } | Problem { .. } | BadDefinition { .. } | std.sys.IoError { .. } | std.Malformed { .. } => .Some("it can't be checked")
+            }
+            if different is .Some(d) {
+                t.show("difference", d)
+            }
+            different is .None
+        }
+    }
+}

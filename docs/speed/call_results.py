@@ -94,6 +94,9 @@ FULL = [
     ("full-calls", lambda i: f"val called{i} = load()", lambda n: n),
     ("full-members", lambda i: f"fun f{i}(c: Class{i}) {{ val called = c.method1(1) }}", lambda n: 0),
 ]
+# A different file with another question each time.
+SUCCESSIVE = "successive"
+NAMES = [c[0] for c in CASES] + [SUCCESSIVE] + [c[0] for c in FULL]
 
 
 def unrelated(i, ending):
@@ -128,11 +131,14 @@ def measure(case, count, binaries, root, path, wanted, runs):
             k = (i + j) % len(binaries)
             samples[k].append(check(binaries[k], root, path))
     print(case, count, *(f"{median(x[0] for x in s[1:]):.2f},{median(x[1] for x in s[1:]):.1f},{s[0][2]}" for s in samples), sep=",", flush=True)
-    if samples[-1][0][2] != wanted:
-        raise SystemExit(f"The last binary found {samples[-1][0][2]} in {case} and not {wanted}")
+    found = [{x[2] for x in s} for s in samples]
+    if found[-1] != {wanted}:
+        raise SystemExit(f"The last binary found {found[-1]} in {case} and not {wanted}")
+    if any(f != found[-1] for f in found):
+        print(f"{case} with {count} files: the binaries find {found}, so they don't do the same work", file=sys.stderr)
 
 
-def compare(root, binaries, sizes, runs):
+def compare(root, binaries, sizes, runs, cases):
     (root / ".mop").mkdir()
     for ending, code in API.items():
         (root / f"Api.{ending}").write_text(code)
@@ -145,21 +151,24 @@ def compare(root, binaries, sizes, runs):
                 (root / f"Class{i}.{ending}").write_text(unrelated(i, ending))
         previous = count
         for case, ending, code, wanted in CASES:
+            if case not in cases:
+                continue
             path = root / f"Use.{ending}"
             path.write_text(code)
             measure(case, count, binaries, root, path.name, wanted, runs)
             path.unlink()
-        # A different file with another question each time.
-        for k, binary in enumerate(binaries):
+        for binary in binaries if SUCCESSIVE in cases else []:
             times = []
             for i in range(runs + 1):
                 path = root / f"Next{i}.kt"
                 path.write_text(f"class Next{i} {{ val item = missing{i}(); fun other() {{ println({i}) }} }}")
                 times.append(check(binary, root, path.name)[0])
                 path.unlink()
-            print("successive", count, f"{binary.parent.name}/{binary.name}", f"{median(times[1:]):.2f}", sep=",", flush=True)
+            print(SUCCESSIVE, count, f"{binary.parent.name}/{binary.name}", f"{median(times[1:]):.2f}", sep=",", flush=True)
         (root / "more").mkdir()
         for case, code, wanted in FULL:
+            if case not in cases:
+                continue
             for i in range(count):
                 (root / "more" / f"More{i}.kt").write_text(code(i))
             measure(case, count, binaries, root, ".", wanted(count), runs)
@@ -173,6 +182,7 @@ if __name__ == "__main__":
     parser.add_argument("binaries", type=Path, nargs="+")
     parser.add_argument("--runs", type=int, default=15)
     parser.add_argument("--sizes", type=int, nargs="+", default=[0, 100, 1000])
+    parser.add_argument("--cases", nargs="+", default=NAMES, choices=NAMES, metavar="CASE", help="only these: " + ", ".join(NAMES))
     args = parser.parse_args()
     with TemporaryDirectory() as folder:
-        compare(Path(folder), [b.resolve() for b in args.binaries], args.sizes, args.runs)
+        compare(Path(folder), [b.resolve() for b in args.binaries], sorted(args.sizes), args.runs, args.cases)
