@@ -395,12 +395,10 @@ priv fn read_both_ways(file: str, text: str, length: u64) -> (Vec<str>, Vec<str>
     let .Some(lang) = declaration_lang(file) else { return ([], ["no declarations"]) }
     let files = declared([(file.clone(), text.clone())])
     let (short, whole) = (Known { lang }, Known { lang })
-    provide { std.tasks.Tasks.Deterministic } {
-        let (pieces, outlines) = read_outlines(files, lang, false, length)
-        short.add_files(files, pieces, outlines)
-        let (one, all) = read_outlines(files, lang, true, text.len() + 1)
-        whole.add_files(files, one, all)
-    }
+    let (pieces, outlines) = read_outlines_alone(files, lang, false, length)
+    short.add_files(files, pieces, outlines)
+    let (one, all) = read_outlines_alone(files, lang, true, text.len() + 1)
+    whole.add_files(files, one, all)
     (contents_of(short), contents_of(whole))
 }
 
@@ -708,7 +706,7 @@ test "something private is there for all pieces of its file" {
         let more = std.text.join(["$fun load$i()$arrow String" for i in 0..20], "\n")
         let text = "${if lang == .Kotlin { "package API\n" } else { "" }}$more\nclass User {\n}\nprivate typealias String = User\n$more\n$fun last()$arrow String\n"
         let files = declared([(name.clone(), text), ("more/$name", "${if lang == .Kotlin { "package API\n" } else { "" }}$fun other()$arrow String\n")])
-        let (pieces, outlines) = provide { std.tasks.Tasks.Deterministic } { read_outlines(files, lang, false, 40) }
+        let (pieces, outlines) = read_outlines_alone(files, lang, false, 40)
         assert pieces.len() > 5
         let known = Known.new(lang)
         known.add_files(files, pieces, outlines)

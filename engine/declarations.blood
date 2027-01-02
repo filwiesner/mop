@@ -221,6 +221,22 @@ fn read_outlines(files: Vec<DeclarationFile>, lang: Lang, lists_unused: bool, le
         pieces.append_move(some)
     }
     let outlines = std.tasks.for_n_bounded(pieces.len(), PIECES_AT_ONCE, { i => pieces[i].read(files, lang, lists_unused) })
+    read_broken_whole(files, lang, lists_unused, move pieces, move outlines)
+}
+
+/// The same without threads.
+fn read_outlines_alone(files: Vec<DeclarationFile>, lang: Lang, lists_unused: bool, length: u64) -> (Vec<DeclarationPiece>, Vec<DeclarationOutline>) {
+    let pieces: Vec<DeclarationPiece> = []
+    for i in 0..files.len() {
+        if declaration_lang(files[i].file) == .Some(lang) {
+            pieces.append_move(files[i].pieces(i, length))
+        }
+    }
+    let outlines = [p.read(files, lang, lists_unused) for p in pieces]
+    read_broken_whole(files, lang, lists_unused, move pieces, move outlines)
+}
+
+priv fn read_broken_whole(files: Vec<DeclarationFile>, lang: Lang, lists_unused: bool, move pieces: Vec<DeclarationPiece>, move outlines: Vec<DeclarationOutline>) -> (Vec<DeclarationPiece>, Vec<DeclarationOutline>) {
     // The parser may not understand a piece because of where the file was cut, so that file is read again in one piece.
     let wrong: Set<u64> = Set.new()
     for i in 0..pieces.len() {
@@ -452,14 +468,7 @@ pub fn Declarations.read(mut d: Declarations, langs: Vec<Lang>) needs { std.task
             continue
         }
         let (pieces, outlines) = read_outlines(d.files, lang, false, PIECE_LENGTH)
-        if pieces.is_empty() {
-            continue
-        }
-        if lang == .Kotlin {
-            d.kotlin.add_files(d.files, pieces, move outlines)
-        } else {
-            d.swift.add_files(d.files, pieces, move outlines)
-        }
+        d.take_in(lang, pieces, move outlines)
     }
 }
 
@@ -467,8 +476,23 @@ const PIECES_AT_ONCE: u64 = 16
 
 /// The same without threads.
 pub fn Declarations.read_alone(mut d: Declarations, langs: Vec<Lang>) {
-    provide { std.tasks.Tasks.Deterministic } {
-        d.read(langs)
+    for lang in langs {
+        if d.of(lang).has_files {
+            continue
+        }
+        let (pieces, outlines) = read_outlines_alone(d.files, lang, false, PIECE_LENGTH)
+        d.take_in(lang, pieces, move outlines)
+    }
+}
+
+priv fn Declarations.take_in(mut d: Declarations, lang: Lang, pieces: Vec<DeclarationPiece>, move outlines: Vec<DeclarationOutline>) {
+    if pieces.is_empty() {
+        return
+    }
+    if lang == .Kotlin {
+        d.kotlin.add_files(d.files, pieces, move outlines)
+    } else {
+        d.swift.add_files(d.files, pieces, move outlines)
     }
 }
 
@@ -1169,7 +1193,7 @@ priv fn DeclarationFile.full_path(d: DeclarationFile) -> str {
 pub fn Declarations.unused(d: Declarations) -> Vec<Unused> {
     let out: Vec<Unused> = []
     for lang in [Lang.Kotlin, Lang.Swift] {
-        let (pieces, outlines) = provide { std.tasks.Tasks.Deterministic } { read_outlines(d.files, lang, true, PIECE_LENGTH) }
+        let (pieces, outlines) = read_outlines_alone(d.files, lang, true, PIECE_LENGTH)
         let known = Known.new(lang)
         known.add_files(d.files, pieces, outlines.clone())
         for i in 0..pieces.len() {

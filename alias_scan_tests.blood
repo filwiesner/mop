@@ -13,8 +13,8 @@ pub fn rules_for(conditions: Vec<str>) -> str {
 }
 
 /// What a scan finds, as `path:line rule`, sorted.
-priv fn scanned(root: str, place: str, rules: str) -> Vec<str> needs { std.sys.Fs, std.tasks.Tasks } fails { Stop, Problem, BadDefinition, std.sys.IoError, std.Malformed } {
-    let s = scan(Program.link(parse_definitions(rules)?)?, locate(root, place)?, [], false)?
+priv fn scanned(root: str, place: str, rules: str, library: Vec<DeclarationFile> = []) -> Vec<str> needs { std.sys.Fs, std.tasks.Tasks } fails { Stop, Problem, BadDefinition, std.sys.IoError, std.Malformed } {
+    let s = scan(Program.link(parse_definitions(rules)?, Declarations.new(library.clone()))?, locate(root, place)?, [], false)?
     assert s.partial.is_empty()
     let out = ["${h.path}:${h.line} ${h.rule}" for h in s.hits]
     out.sort()
@@ -22,8 +22,8 @@ priv fn scanned(root: str, place: str, rules: str) -> Vec<str> needs { std.sys.F
 }
 
 /// The same from running every rule on every file after everything is known.
-priv fn resolved_fully(files: Vec<(str, str)>, rules: str) -> Vec<str> fails { Problem, BadDefinition } {
-    let p = Program.link(parse_definitions(rules)?)?
+priv fn resolved_fully(files: Vec<(str, str)>, rules: str, library: Vec<DeclarationFile> = []) -> Vec<str> fails { Problem, BadDefinition } {
+    let p = Program.link(parse_definitions(rules)?, Declarations.new(library.clone()))?
     let running = [i for i in 0..p.definitions.len() if p.definitions[i].report is .Some(_)]
     p.run_only(running)
     let read = [read_code(Lang.from_path(path) ?? .Kotlin, path, code.clone(), false) for (path, code) in files]
@@ -40,8 +40,8 @@ priv fn resolved_fully(files: Vec<(str, str)>, rules: str) -> Vec<str> fails { P
     out
 }
 
-/// Checks that scans of the project, and of each directory and file in it, find their part of `expected`.
-priv fn finds_everywhere(root: str, files: Vec<(str, str)>, rules: str, expected: Vec<str>) needs { std.sys.Fs, std.tasks.Tasks } fails { Stop, Problem, BadDefinition, std.sys.IoError, std.Malformed } {
+/// How what a scan of the project, or of a directory or file in it, finds isn't its part of `expected`.
+priv fn difference(root: str, files: Vec<(str, str)>, rules: str, library: Vec<DeclarationFile>, expected: Vec<str>) -> Option<str> needs { std.sys.Fs, std.tasks.Tasks } fails { Stop, Problem, BadDefinition, std.sys.IoError, std.Malformed } {
     let places: Vec<str> = ["."]
     for (path, _) in files {
         places.push(path.clone())
@@ -51,18 +51,18 @@ priv fn finds_everywhere(root: str, files: Vec<(str, str)>, rules: str, expected
         }
     }
     for place in places {
-        let found = scanned(root, place, rules)?
+        let found = scanned(root, place, rules, library)?
         let part = [h.clone() for h in expected if place == "." || h.starts_with("$place:") || h.starts_with("$place/")]
         if found != part {
-            let _ = dbg("$place\n$rules\nfound ${std.text.join(found, ", ")}\nexpected ${std.text.join(part, ", ")}")
+            return .Some("$place\n${rules}found ${std.text.join(found, ", ")}\nexpected ${std.text.join(part, ", ")}")
         }
-        assert found == part
     }
+    .None
 }
 
 /// Compares both for each condition alone, because a file that one rule needs checked again is checked for all of them,
-/// and then for all at once. Gives the lines that each condition finds.
-pub fn same_either_way(files: Vec<(str, str)>, conditions: Vec<str>) -> Vec<str> needs { std.sys.Fs, std.sys.Env, std.tasks.Tasks } fails { Stop, Problem, BadDefinition, std.sys.IoError, std.Malformed } {
+/// and then for all at once. Gives the lines that each condition finds, and the first difference.
+pub fn both_ways(files: Vec<(str, str)>, conditions: Vec<str>, library: Vec<DeclarationFile>) -> (Vec<str>, Option<str>) needs { std.sys.Fs, std.sys.Env, std.tasks.Tasks } fails { Stop, Problem, BadDefinition, std.sys.IoError, std.Malformed } {
     let dir = std.r#test.TempDir.with_prefix("mop")?
     defer std.r#test.TempDir.close_quiet(move dir)
     let root = portable(dir.path())
@@ -70,18 +70,27 @@ pub fn same_either_way(files: Vec<(str, str)>, conditions: Vec<str>) -> Vec<str>
     for (path, code) in files {
         let full = std.path.join(root, path)
         std.sys.Fs.make_dir_all(std.path.parent(full) ?? root)?
-        std.sys.write_text(full, code)?
+        std.sys.Fs.write_atomic(full, std.bytes.of_str(code))?
     }
     let out: Vec<str> = []
     for c in conditions {
         let rules = rules_for([c.clone()])
-        let expected = resolved_fully(files, rules)?
-        finds_everywhere(root, files, rules, expected)?
+        let expected = resolved_fully(files, rules, library)?
+        if difference(root, files, rules, library, expected)? is .Some(d) {
+            return (out, .Some(d))
+        }
         out.push(std.text.join([h.replace(" team.r0", "") for h in expected], " "))
     }
     let rules = rules_for(conditions)
-    finds_everywhere(root, files, rules, resolved_fully(files, rules)?)?
-    out
+    let all = difference(root, files, rules, library, resolved_fully(files, rules, library)?)?
+    (out, all)
+}
+
+/// The lines that each condition finds, which have to be the same both ways.
+pub fn same_either_way(files: Vec<(str, str)>, conditions: Vec<str>) -> Vec<str> needs { std.sys.Fs, std.sys.Env, std.tasks.Tasks } fails { Stop, Problem, BadDefinition, std.sys.IoError, std.Malformed } {
+    let (found, different) = both_ways(files, conditions, [])?
+    assert (different ?? "") == ""
+    found
 }
 
 /// How many conditions `comparisons` gives for each operand.
