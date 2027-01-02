@@ -130,11 +130,11 @@ priv fn read_source(p: Program, root: str, full: str, rules: Vec<u64>, anchored:
         out.error_line = 1
         out.error = TOO_MANY
     }
-    glance.take_asked(answers)
+    glance.take_asked(p, f, answers)
     if glance.is_needed {
         f.keep_less()
         out.file = .Some(f)
-    } else if p.asks_for_calls() || !glance.asked.is_empty() {
+    } else if p.asks_for_calls() || !glance.asked.is_empty() || !glance.assumed.is_empty() || !glance.library.doubts.is_empty() {
         // Nothing else can need it again.
         out.snapshot = snapshot_of(f.src)
     }
@@ -250,9 +250,18 @@ priv fn read_project_file(full: str, path: str) -> Option<SourceFile> needs { st
     .Some(read_code(lang, path, code.to_str() catch { std.Malformed { .. } => return .None }, false))
 }
 
+priv fn languages_of(paths: Vec<str>) -> Vec<Lang> {
+    [lang for lang in [Lang.Kotlin, Lang.Swift] if paths.any({ f => Lang.from_path(f) == .Some(lang) })]
+}
+
 /// Everything that the rules find. `use_too` turns on more of them, by name or the first part of it. With `is_saved`,
 /// it's for `.mop/ignore`, which needs anchors.
 pub fn scan(move p: Program, place: Place, use_too: Vec<str>, is_saved: bool) -> Scan needs { std.sys.Fs, std.tasks.Tasks } fails { Stop, std.sys.IoError, std.Malformed } {
+    scan_listed(move p, place, source_paths(place), use_too, is_saved)?
+}
+
+/// The same when the `source_paths` of the place are already known.
+pub fn scan_listed(move p: Program, place: Place, wanted: Vec<str>, use_too: Vec<str>, is_saved: bool) -> Scan needs { std.sys.Fs, std.tasks.Tasks } fails { Stop, std.sys.IoError, std.Malformed } {
     let ignores = read_ignores(place.root)?
     let config = project_config(place.root)?
     let useless = config.useless(p)
@@ -276,10 +285,12 @@ pub fn scan(move p: Program, place: Place, use_too: Vec<str>, is_saved: bool) ->
             let _ = anchored.insert(r)
         }
     }
-    let wanted = source_paths(place)
     let asked: Set<str> = Set.new()
     for w in wanted {
         let _ = asked.insert(w.clone())
+    }
+    if p.asks_for_types {
+        p.libraries.declarations.read(languages_of(wanted))
     }
     // Those that can find something in the files that were asked about while they check another one.
     let from_afar = [r for r in running if p.reports_elsewhere(r)]
@@ -336,7 +347,7 @@ pub fn scan(move p: Program, place: Place, use_too: Vec<str>, is_saved: bool) ->
         }
         found.push(r.hits)
     }
-    let learning = sources.learning ?? p.start_learning(move glances)
+    let learning = sources.learning ?? p.start_learning(move glances, move sources.rivals)
     for f in move files {
         p.hold(f)
     }
@@ -367,7 +378,8 @@ pub fn scan(move p: Program, place: Place, use_too: Vec<str>, is_saved: bool) ->
             let _ = skipped.insert(p.definitions[i].name.clone())
         }
     }
-    // Whatever asked about a name that's an alias is checked again. Most files with those don't have to be held for it.
+    // Whatever asked about a name that's an alias, or took something of the project for a library's, is checked again. Most
+    // files with those don't have to be held for it.
     let again: Set<u64> = Set.new()
     // The numbers of those files, by their places.
     let unheld: Map<u64, u64> = Map.new()

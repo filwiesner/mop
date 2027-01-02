@@ -25,8 +25,9 @@ repositories, and maybe a folder of its own. Agents draft rules, and a person ap
 5. Check again until nothing is left. Don't commit with `--no-verify` unless a person agrees.
 
 - Only fix what your change is about, unless you're asked to clean up.
-- `mop` only knows types that are written down or clear from the same file, and what the project's type aliases stand
-  for. It doesn't read libraries' code, so it can be wrong.
+- `mop` only knows types that are written down, clear from the same file or [declared for a
+  library](https://github.com/filwiesner/mop/blob/main/docs/libraries.md), and what the type aliases of the project and of
+  those declarations stand for. It doesn't read libraries' code, so it can be wrong.
 - "Not fully checked" means that `mop` couldn't read a part of the file, or that a rule took too long there. It isn't
   about your code's quality.
 - If it can't write to its cache, you're in a sandbox. Ask the person to run `mop update` once outside of it.

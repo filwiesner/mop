@@ -242,7 +242,9 @@ not {
 
 **Many types aren't known.** `mop` knows those that are written down or clear from the same file, such as
 `val state = Foo()`. `val names = repository.load()` has none, and `not Names typed "List"` is true for it. So say which
-types are wrong, not which are right. `mop facts FILE | grep inferred` shows what it worked out.
+types are wrong, not which are right. `mop facts FILE | grep inferred` shows what it worked out. When a rule needs what a
+library's function returns, [declare it](https://github.com/filwiesner/mop/blob/main/docs/libraries.md) in a `.kotlin.mop` or
+`.swift.mop` file next to the rule. Import or declare the types in there too, or only their short names match.
 
 **Inferred types.** Combine type comparisons with the absence of a written type:
 
@@ -360,7 +362,8 @@ Tell the person when one of these matters for the guideline. Also put it in a co
   `val (a, b) = pair`. Only the code that uses them is there, as a `reference`. There's no `property` or `parameter` for
   them.
 - **When a lambda runs**, or whether it does, and what an earlier round of a loop did.
-- **Most types** that aren't written down, and the code of libraries, including its type aliases.
+- **Most types** that aren't written down, and the code of libraries, including its type aliases. You can
+  [declare](https://github.com/filwiesner/mop/blob/main/docs/libraries.md) the aliases and what functions return.
 - **Aliases used as qualifiers.** With `typealias Alias = Box`, mop doesn't expand `Alias` in `Alias.Value`.
   In Swift it can also miss that a value is still optional after unwrapping a nested optional once.
 - **Declarations in other files**, apart from what [type aliases](#easy-mistakes) stand for. `Param has type Type` and

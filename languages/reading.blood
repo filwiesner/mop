@@ -141,6 +141,18 @@ pub struct Before {
     pub value: u64
 }
 
+/// What some code is read for.
+@derive(Copy, Eq)
+pub enum ReadAs {
+    File
+    /// The example of a rule.
+    Example
+    /// What a library has.
+    Declarations
+    /// The same without members that need an object. That's nearly everything in a library, and making entities of it takes long.
+    Outline
+}
+
 /// Everything that was read from one file.
 pub struct Reading {
     pub path: str
@@ -532,9 +544,13 @@ pub fn Reading.finish(move r: Reading) -> SourceFile {
     // Most entities have none, and the others share a few.
     let modifiers: Vec<Vec<str>> = [[]]
     let of_kind: Vec<Vec<u32>> = [[] for _ in 0..KIND_COUNT]
+    let declared: Vec<u64> = []
     for i in 0..r.entities.len() {
         let e = r.entities[i]
         let kind = known_term(mut terms, e.kind)
+        if kind == PROPERTY || kind == PARAMETER || kind == FUNCTION || TYPE_MARKS.has(kind) {
+            declared.push(i)
+        }
         let marks = NO_MARKS.with(kind)
         if TYPE_MARKS.has(kind) {
             marks = marks.with(TYPE_DECLARATION)
@@ -588,6 +604,10 @@ pub fn Reading.finish(move r: Reading) -> SourceFile {
         entities[i].name = std.mem.take(mut r.entities[i].name)
     }
     let (by_kind, starts) = by_kind_in_order(of_kind)
+    let names = NameFilter.new(declared.len())
+    for i in declared {
+        names.add(entities[i].name)
+    }
     SourceFile {
         aliases: [i.clone() for i in r.imports if !i.name.is_empty() && last_segment(i.path) != i.name]
         path: std.mem.take(mut r.path)
@@ -606,6 +626,7 @@ pub fn Reading.finish(move r: Reading) -> SourceFile {
         src: std.mem.take(mut r.src)
         by_kind
         starts
+        declared: names
         whole: [(move one).finish() for one in move std.mem.take(mut r.whole)]
         numbers: std.mem.take(mut r.numbers)
     }

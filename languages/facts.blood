@@ -238,6 +238,7 @@ pub struct SourceFile {
     /// All entities, one kind after the other, and where each kind starts.
     by_kind: Vec<u32>
     starts: Vec<u32>
+    declared: NameFilter
     /// The same file with its type aliases, if it has any, and which number each entity has there.
     whole: Vec<SourceFile>
     numbers: Vec<u64>
@@ -296,7 +297,7 @@ pub fn SourceFile.only(f: SourceFile, numbers: Vec<u64>, scopes: TypeScopes) -> 
     SourceFile {
         path: f.path.clone(), lang: f.lang, package: f.package.clone(), imports: f.imports.clone(), entities, links: []
         modifiers: f.modifiers.clone(), aliases: f.aliases.clone(), type_aliases: f.type_aliases.clone(), hidden_names, mentions: [], arms: []
-        snippet: f.snippet, error_at: f.error_at, src: "", by_kind, starts, whole: [], numbers: []
+        snippet: f.snippet, error_at: f.error_at, src: "", by_kind, starts, declared: NameFilter.new(0), whole: [], numbers: []
     }
 }
 
@@ -311,6 +312,42 @@ pub fn by_kind_in_order(of_kind: Vec<Vec<u32>>) -> (Vec<u32>, Vec<u32>) {
         starts.push(by_kind.len().to_u32())
     }
     (by_kind, starts)
+}
+
+/// Says that a name isn't among some others without comparing it to each. It can be wrong about one that it says is there.
+pub struct NameFilter {
+    bits: Vec<u64>
+}
+
+pub fn NameFilter.new(count: u64) -> NameFilter {
+    // With 16 bits for each name and 2 of them set, it's wrong about 1 in 70.
+    NameFilter { bits: Vec.filled(count / 4 + 1, 0) }
+}
+
+pub fn NameFilter.add(mut n: NameFilter, name: str) {
+    let (word, both) = n.place(name)
+    n.bits[word] = n.bits[word] | both
+}
+
+pub fn NameFilter.could_have(n: NameFilter, name: str) -> bool {
+    let (word, both) = n.place(name)
+    n.bits[word] & both == both
+}
+
+priv fn NameFilter.place(n: NameFilter, name: str) -> (u64, u64) {
+    let hash = name_hash(name)
+    let one: u64 = 1
+    ((hash >> 12) % n.bits.len(), (one << (hash & 63)) | (one << ((hash >> 6) & 63)))
+}
+
+@overflow(wrap)
+priv fn name_hash(name: str) -> u64 {
+    let bytes: [u8] = name
+    let hash: u64 = 14695981039346656037
+    for b in bytes {
+        hash = (hash ^ b.to_u64()) * 1099511628211
+    }
+    hash ^ (hash >> 32)
 }
 
 /// Gives back memory in a file that stays around after the first look at it. `mentions` are only for that look, and a
@@ -787,6 +824,7 @@ fn is_member(around: str, name: str, whole: str) -> bool {
 
 /// Whether `written`, as it appears in this file, names `wanted`.
 /// A `wanted` without a dot matches any type or function with that name.
+/// A library's type starts with a dot and means the same in every file, so it has nothing to do with the imports.
 pub fn SourceFile.names(f: SourceFile, written: str, wanted: str) -> bool {
     if written.is_empty() {
         return false
@@ -796,6 +834,9 @@ pub fn SourceFile.names(f: SourceFile, written: str, wanted: str) -> bool {
     }
     if written == wanted {
         return true
+    }
+    if written.starts_with(".") {
+        return readable_type(written) == wanted
     }
     let dot = written.find(".") ?? written.len()
     let head: view str = written[..dot]

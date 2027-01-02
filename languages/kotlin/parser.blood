@@ -15,6 +15,10 @@ pub struct KotlinParser {
     returns_from: u64 = NONE
     /// Brackets don't pair up, so declarations at the start of a line are trusted over braces.
     unbalanced: bool
+    /// Nothing but declarations belongs at the top level. A function in the braces of anything else isn't one of the file's.
+    only_declares: bool = false
+    /// Leave out members that need an object. See `ReadAs`.
+    is_outline: bool = false
     /// The branch being read has returned or thrown.
     leaves: bool = false
     /// How many `throw`s there were so far.
@@ -41,12 +45,19 @@ pub struct KotlinParser {
 const MAX_DEPTH: u64 = 500
 
 pub fn read_kotlin(path: str, move src: str, snippet: bool) -> Reading {
+    read_kotlin_as(path, move src, if snippet { .Example } else { .File })
+}
+
+pub fn read_kotlin_as(path: str, move src: str, as: ReadAs) -> Reading {
+    let is_outline = as == .Outline
     let t = kotlin_tokens(move src)
     let p = KotlinParser {
-        file: Reading { path: path.clone(), lang: .Kotlin, snippet, src: std.mem.take(mut t.src), error_at: t.broken_at, entities: Vec.with_capacity<Draft>(t.all.len() / 2) }
+        file: Reading { path: path.clone(), lang: .Kotlin, snippet: as == .Example, src: std.mem.take(mut t.src), error_at: t.broken_at, entities: Vec.with_capacity<Draft>(t.all.len() / (if is_outline { 32 } else { 2 })) }
         tokens: std.mem.take(mut t.all)
         at: 0
         unbalanced: t.broken_at is .Some(_)
+        only_declares: as is .Declarations | .Outline
+        is_outline
     }
     for (from, to) in t.comments {
         p.file.add_comment(from, to)
@@ -65,7 +76,9 @@ pub fn read_kotlin(path: str, move src: str, snippet: bool) -> Reading {
         p.file.error_at = p.gave_up_at
     }
     p.file.place_comments()
-    p.file.set_aliases_aside()
+    if !p.only_declares {
+        p.file.set_aliases_aside()
+    }
     std.mem.replace(mut p.file, Reading { path: "", lang: .Kotlin })
 }
 
@@ -518,6 +531,10 @@ priv fn KotlinParser.type_itself(mut p: KotlinParser) -> TypeForm {
                 p.skip(2)
                 t.arguments.append_move(p.type_arguments())
             }
+            if p.only_declares && p.file.src[p.tokens[p.at - 1].start..p.tokens[p.at - 1].end] is "private" | "internal" {
+                // The type is missing, and this is for what comes next. A type can have this name in backticks.
+                p.trouble()
+            }
         } else {
             p.trouble()
             return t
@@ -663,6 +680,9 @@ priv fn KotlinParser.declaration(mut p: KotlinParser, parent: u64, is_member: bo
     e.doc = p.file.doc_before(p.tokens[p.at].start)
     p.context = NONE
     p.modifiers(mut e)
+    if p.is_outline && is_member && p.skip_member(parent) {
+        return true
+    }
     let is_companion = e.modifiers.contains("companion")
     match p.kind() {
         .Fun => if p.is_named_function() { p.function(move e, parent, is_member) } else { return p.back_to(start, error) }
@@ -674,6 +694,39 @@ priv fn KotlinParser.declaration(mut p: KotlinParser, parent: u64, is_member: bo
         .TypeAlias => p.type_alias(move e, parent, is_member)
         _ => return p.back_to(start, error)
     }
+    true
+}
+
+/// Skips the declaration with the keyword that comes next when it's a property, or a function that's called on an object of
+/// `parent`. When it isn't clear where that ends, it's read like any other.
+priv fn KotlinParser.skip_member(mut p: KotlinParser, parent: u64) -> bool {
+    let is_needed = match p.kind() {
+        .Val | .Var => false
+        // Without a parent it's in something that isn't a declaration, such as `object { }` on its own.
+        .Fun => parent == NONE || p.file.entities[parent].kind == "object" || !p.is_named_function()
+        _ => true
+    }
+    if is_needed {
+        return false
+    }
+    let k = p.at + 1
+    while !(p.tokens[k].kind is .CloseBrace | .Semicolon) {
+        let t = p.tokens[k]
+        if t.kind is .End | .Val | .Var | .TypeAlias && !t.newline {
+            return false
+        }
+        if t.newline {
+            if starts_declaration(t.kind) || t.kind == .At || (t.kind == .Name && (is_modifier(p.text(k)) || p.text(k) is "init" | "constructor")) {
+                break
+            }
+            // Nothing else that starts a line surely belongs to what's above it.
+            if !(t.kind is .Colon | .Assign | .OpenBrace | .Dot | .SafeDot) && !(t.kind == .Name && p.text(k) is "get" | "set" | "by" | "where") {
+                return false
+            }
+        }
+        k = if t.close != NONE { t.close + 1 } else { k + 1 }
+    }
+    p.at = k
     true
 }
 
@@ -1194,7 +1247,7 @@ priv fn KotlinParser.all_statements(mut p: KotlinParser, parent: u64) {
         is_leaving = p.kind() is .Return | .Throw | .Break | .Continue
         let leaves = p.leaves || p.kind() is .Return | .Throw
         if !p.declaration(parent, false) {
-            if parent == NONE && p.file.path.ends_with(".kt") && !p.file.snippet {
+            if parent == NONE && (p.only_declares || (p.file.path.ends_with(".kt") && !p.file.snippet)) {
                 // Only scripts have statements at the top level.
                 p.trouble()
             }

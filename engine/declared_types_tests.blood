@@ -14,7 +14,7 @@ priv fn declarations(files: Vec<SourceFile>) -> str {
     for place in from..to {
         let i = f.at_place(place)
         let t = f.part_of(i, TYPE)
-        let found = index.lookup(f, 0, t, t, f.entities[t].name, scopes)
+        let found = index.lookup(f, 0, t, t, f.entities[t].name, scopes) ?? NONE
         if found != NONE {
             let n = index.at(found)
             let home = if n.package.is_empty() { "" } else { "${n.package}." }

@@ -32,6 +32,11 @@ pub struct Program {
     /// The rules that can report something in another file.
     priv reports_away: Set<u64> = Set.new()
     calls: Calls = Calls {}
+    /// What functions of libraries return, and their type aliases. Every program has at least what mop knows itself.
+    pub libraries: Libraries
+    /// Whether rules came with declarations, and something that runs depends on the types in them. A function elsewhere in the
+    /// project can be what's called instead of a library's.
+    asks_for_types: bool = false
     /// Whether any of the rules that run compares types, and which definitions do, themselves or through others.
     asks_aliases: bool = false
     priv comparing: Vec<bool> = []
@@ -42,8 +47,8 @@ pub struct Program {
     aliases: AliasIndex = AliasIndex {}
     /// By `questions_about_aliases`.
     alias_questions: u64 = 0
-    /// The numbers of files that asked about a name that turned out to be an alias that could fit. What was found in them
-    /// before that was known can be wrong.
+    /// The numbers of files that asked about a name that turned out to be an alias that could fit, or that took something of
+    /// the project for a library's. What was found in them before that was known can be wrong.
     priv unsettled: Set<u64> = Set.new()
     /// Those where it matters to `followed_questions`.
     priv to_follow: Set<u64> = Set.new()
@@ -138,7 +143,7 @@ pub struct BadDefinition {
     pub problem: Problem
 }
 
-pub fn Program.link(move definitions: Vec<Definition>) -> Program fails { BadDefinition } {
+pub fn Program.link(move definitions: Vec<Definition>, move declarations: Declarations = Declarations.new([])) -> Program fails { BadDefinition } {
     let originals = definitions.clone()
     definitions.append_move(own_words())
     fill_in(mut definitions)?
@@ -176,7 +181,7 @@ pub fn Program.link(move definitions: Vec<Definition>) -> Program fails { BadDef
         by_name.insert(definitions[i].name.clone(), i)
     }
     let outlines = [by_name.lookup(outline_of(d.name)) ?? NONE for d in definitions]
-    let p = Program { definitions, originals, patterns, by_name, outlines, reports_away, questions }
+    let p = Program { definitions, originals, patterns, by_name, outlines, reports_away, questions, libraries: Libraries.new(declarations) }
     p.comparing = [p.behind(d.name).any({ n => p.find(n) is .Some(k) && p.definitions[k].compares_types() }) for d in p.definitions]
     p.run_only([i for i in 0..p.definitions.len()])
     for d in p.definitions {
@@ -237,6 +242,8 @@ pub fn Program.run_only(mut p: Program, rules: Vec<u64>) {
     p.follows = follows
     p.called_in = called_in
     p.asks_for_uses = uses
+    // Which function a call is to can depend on the type of what it's on.
+    p.asks_for_types = !p.libraries.declarations.files.is_empty() && (p.asks_aliases || p.asks_for_calls())
     p.followed_questions = 0
     for n in reached.items_view() {
         let .Some(k) = p.find(n) else { continue }
@@ -695,6 +702,43 @@ pub fn Program.takes_others(p: Program, k: u64) -> bool {
     p.outlines[k] != NONE
 }
 
+/// The languages of the examples that can depend on what functions of libraries return, from definition `from` on.
+pub fn Program.types_in_examples(p: Program, from: u64) -> Vec<Lang> {
+    let out: Vec<Lang> = []
+    for i in from..p.originals.len() {
+        if p.depends_on_types(i) {
+            out.append_move([e.lang for e in p.definitions[i].examples if !out.contains(e.lang)])
+        }
+    }
+    out
+}
+
+/// Whether what a definition finds can depend on the type that a call gives, also to know which function another call is to.
+pub fn Program.depends_on_types(p: Program, i: u64) -> bool {
+    p.comparing[i] || p.behind(p.definitions[i].name).any({ n => p.find(n) is .Some(k) && !p.definitions[k].follows_calls_in().is_empty() })
+}
+
+/// What a file has to do with the functions of libraries.
+@derive(std.Default)
+pub struct LibraryNames {
+    /// What it declares with the name of something in a library.
+    declares: Vec<(Lang, str)> = []
+    /// What others could declare that changes a type in this one.
+    doubts: Vec<(Lang, str)> = []
+    /// Everything else it could declare. Imports can give a library's function any name.
+    others: Option<NameFilter> = .None
+}
+
+/// `is_asked` says whether anything asks for the types in the file, and for nothing else.
+pub fn Libraries.names_of(l: Libraries, f: SourceFile, is_asked: bool) -> LibraryNames {
+    LibraryNames { declares: l.declarations.declared_like(f), doubts: if is_asked { l.doubts(f, false) } else { [] }, others: .Some(f.declared.clone()) }
+}
+
+/// Whether the file could declare one of these, which are for one language. `others` doesn't know which one that is.
+pub fn LibraryNames.could_declare(l: LibraryNames, names: Set<str>) -> bool {
+    l.others is .Some(all) && names.items_view().any({ n => all.could_have(n) })
+}
+
 /// Whether what this definition finds can change with the type aliases in other files.
 pub fn Program.follows_aliases(p: Program, k: u64) -> bool {
     p.comparing[k]
@@ -719,6 +763,12 @@ pub struct Glance {
     renamed: Vec<str> = []
     /// By `asked_names`.
     asked: Vec<u64> = []
+    /// From `Answers`.
+    assumed: Vec<(str, u64)> = []
+    /// Whether anything found so far can depend on an inferred type.
+    has_inferred: bool = false
+    /// Empty when no rule asks for types.
+    library: LibraryNames = LibraryNames {}
     path: str
     lang: Lang
     package: str
@@ -762,14 +812,26 @@ pub fn Program.glance(p: Program, f: SourceFile, rules: Vec<u64>, mut answers: A
         if alias_source(f) is .Some(source) {
             out.alias_source.push(source)
         }
-        out.take_asked(answers)
     }
+    if p.asks_for_types {
+        out.library = p.libraries.names_of(f, false)
+    }
+    out.take_asked(p, f, answers)
     out
 }
 
 /// Takes what's been asked about the file so far. Rules can ask more after the glance.
-pub fn Glance.take_asked(mut g: Glance, answers: Answers) {
+pub fn Glance.take_asked(mut g: Glance, p: Program, f: SourceFile, answers: Answers) {
     g.asked = answers.asked_names()
+    g.has_inferred = answers.inferred.len() > 0
+    g.assumed = [(name.clone(), answers.assumed.lookup(name) ?? 0) for name in answers.assumed.keys_view()]
+    // Rules often don't get to where they'd ask for an inferred type. They still can once aliases, calls or other files are
+    // known. Every file is read for the last two, and then only names from imports have to be searched for.
+    let has_calls = p.called_in.contains(f.lang)
+    let can_ask = g.has_inferred || !g.asked.is_empty() || !g.assumed.is_empty() || (!f.aliases.is_empty() && (has_calls || g.is_needed))
+    if p.asks_for_types && can_ask {
+        g.library.doubts = p.libraries.doubts(f, has_calls)
+    }
 }
 
 priv fn Program.could_find(p: Program, k: u64, f: SourceFile, mut answers: Answers) -> bool {
@@ -788,17 +850,36 @@ pub fn Program.needs_project(p: Program) -> bool {
 
 /// Works out what `calls` refers to in a project.
 pub fn Program.learn(mut p: Program, files: Vec<SourceFile>) {
+    if p.asks_for_types {
+        p.libraries.declarations.read_alone([lang for lang in [Lang.Kotlin, Lang.Swift] if files.any({ f => f.lang == lang })])
+    }
+    // The glances don't depend on what another project had.
+    p.libraries.learn([])
     let glances: Vec<Glance> = []
     for f in files {
         let answers = Answers.new()
         glances.push(p.glance(f, [], mut answers))
     }
-    p.learn_from(move glances, files.clone())
+    let rivals: Vec<(Lang, str)> = []
+    if p.asks_for_types {
+        let doubts: Vec<(Lang, str)> = []
+        for f in files {
+            doubts.append_move(p.libraries.doubts(f, p.called_in.contains(f.lang)))
+        }
+        for (lang, renamed) in p.libraries.declarations.doubted_names(doubts, true) {
+            for f in files {
+                if f.lang == lang {
+                    rivals.append_move(f.declared_as(renamed))
+                }
+            }
+        }
+    }
+    p.learn_from(move glances, files.clone(), move rivals)
 }
 
-/// The same from a glance at every file, and the files that are needed.
-pub fn Program.learn_from(mut p: Program, move glances: Vec<Glance>, move files: Vec<SourceFile>) {
-    let l = p.start_learning(move glances)
+/// The same from a glance at every file, and the files that are needed. `others` is for `start_learning`.
+pub fn Program.learn_from(mut p: Program, move glances: Vec<Glance>, move files: Vec<SourceFile>, move others: Vec<(Lang, str)> = []) {
+    let l = p.start_learning(move glances, move others)
     // The project's files are all here, so there's nothing to read.
     for f in move files {
         p.hold(f)
@@ -823,7 +904,12 @@ pub struct Learning {
     seen: Set<(u64, u64, u64)>
 }
 
-pub fn Program.start_learning(mut p: Program, move glances: Vec<Glance>) -> Learning {
+/// `others` is what the project declares that the glances don't say. See `renamed_rivals`.
+pub fn Program.start_learning(mut p: Program, move glances: Vec<Glance>, move others: Vec<(Lang, str)> = []) -> Learning {
+    for g in glances {
+        others.append_move(g.library.declares.clone())
+    }
+    p.libraries.learn(others)
     p.found = Map.new()
     p.places = Set.new()
     p.uses = together(mut glances)
@@ -866,7 +952,27 @@ priv fn Program.take_aliases(mut p: Program, mut glances: Vec<Glance>) {
         }
         names.push(std.mem.take(mut glances[i].type_names))
     }
-    p.aliases = AliasIndex.of_project(move names, [g.package.clone() for g in glances], move renamed)
+    let assumed: Set<str> = Set.new()
+    for g in glances {
+        for (name, _) in g.assumed {
+            let _ = assumed.insert(name.clone())
+        }
+        for source in g.alias_source {
+            for name in source.assumed(p.libraries.declarations.of(g.lang)) {
+                let _ = assumed.insert(name.clone())
+            }
+        }
+    }
+    // The types with those names that other files can see.
+    let declared: Set<str> = Set.new()
+    for all in names {
+        for n in all {
+            if !n.hidden && n.local == NONE && assumed.contains(last_segment(n.path)) {
+                let _ = declared.insert("${n.lang.name()} ${last_segment(n.path)}")
+            }
+        }
+    }
+    p.aliases = AliasIndex.of_project(move names, [g.package.clone() for g in glances], move renamed, p.libraries.declarations, assumed)
     for i in 0..glances.len() {
         for source in move std.mem.take(mut glances[i].alias_source) {
             p.aliases.sources.insert(i, source)
@@ -877,6 +983,15 @@ priv fn Program.take_aliases(mut p: Program, mut glances: Vec<Glance>) {
     for i in 0..glances.len() {
         let asked = std.mem.take(mut glances[i].asked)
         let open = p.open_questions(i, asked, mut outlook)
+        for (name, bits) in glances[i].assumed {
+            if declared.contains("${glances[i].lang.name()} $name") {
+                open = open | bits
+            }
+        }
+        if glances[i].has_inferred && p.libraries.has_any(glances[i].library.doubts) {
+            // What was taken for a library's function is one of the project, and any comparison could be about its type.
+            open = NONE
+        }
         if open == 0 {
             continue
         }
@@ -1309,7 +1424,7 @@ priv fn Program.calls_a(p: Program, name: str, f: SourceFile, c: u64) -> bool {
 }
 
 pub fn Program.empty() -> Program {
-    Program {}
+    Program { libraries: Libraries.new(Declarations.new([])) }
 }
 
 pub fn Program.find(p: Program, name: str) -> Option<u64> {
@@ -1595,6 +1710,11 @@ pub struct Answers {
     /// were taken for ordinary types are in `asked`, so if none of them is an alias, everything here is right.
     is_early: bool = false
     asked: Map<u64, u64> = Map.new()
+    /// Whether this is only to tell what an alias could make true. Types that hide another one may not be known yet.
+    is_outlook: bool = false
+    /// The names that were taken for a library's aliases, and the bits of what that changed. If the project declares none of
+    /// them, that's right too.
+    assumed: Map<str, u64> = Map.new()
     /// From the first time that one of the file's names could be an alias.
     own_types: Vec<OwnTypes> = []
     /// What types in the file are aliases for.
@@ -2155,10 +2275,11 @@ priv fn Program.file_holds(p: Program, a: Atom, f: SourceFile, mut answers: Answ
 
 /// Whether a type or function written in the code is the one the condition names. What a regex
 /// matches can start at any part of the name, but has to reach the last one: in `A.B`, `^B` and `^A.B` do, but not `^A`.
-pub fn Program.is_named(p: Program, a: Atom, f: SourceFile, written: str, mut answers: Answers) -> bool {
+pub fn Program.is_named(p: Program, a: Atom, f: SourceFile, name: str, mut answers: Answers) -> bool {
     if a.pattern == NONE {
-        return f.names(written, a.text)
+        return f.names(name, a.text)
     }
+    let written = readable_type(name)
     if written.is_empty() {
         return false
     }

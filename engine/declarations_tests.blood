@@ -1,0 +1,783 @@
+namespace mop
+
+priv fn declared(files: Vec<(str, str)>) -> Vec<DeclarationFile> {
+    [DeclarationFile { file: f.0.clone(), text: f.1.clone() } for f in files]
+}
+
+priv fn known_from(files: Vec<(str, str)>) -> Libraries {
+    let out = Declarations.new(declared(files))
+    out.read_alone([.Kotlin, .Swift])
+    Libraries.new(out)
+}
+
+/// The inferred types of everything in some code, as `name: type`.
+priv fn types_with(files: Vec<(str, str)>, lang: Lang, code: str) -> str {
+    let known = known_from(files)
+    let f = read_code(lang, "a", code.clone(), false)
+    let out: Vec<str> = []
+    for i in 0..f.entities.len() {
+        let type = readable_type(f.inferred_type(i, known))
+        if !type.is_empty() {
+            out.push("${f.entities[i].name}: $type")
+        }
+    }
+    std.text.join(out, ", ")
+}
+
+/// The properties in the first file that fit a condition, when a whole project is checked with these declarations.
+priv fn properties_that(condition: str, files: Vec<(str, str)>, project: Vec<(str, str)>) -> str fails { Problem, BadDefinition } {
+    let text = "rule x {\nfiled 2027-01-01\nreason \"r\"\nwhen {\nFound is property\n$condition\n}\ninfo at Found \"m\"\nkotlin { bad \"x\" }\n}"
+    let p = Program.link(parse_definitions(text)?, Declarations.new(declared(files)))?
+    p.run_only([0])
+    p.libraries.declarations.read_alone([.Kotlin, .Swift])
+    let read: Vec<SourceFile> = []
+    for (path, code) in project {
+        if Lang.from_path(path) is .Some(lang) {
+            read.push(read_code(lang, path, code.clone(), false))
+        }
+    }
+    let early = names_found(p, read[0])
+    p.learn_from(move [glance_after_rules(p, f) for f in read], read.clone())
+    let out = names_found(p, read[0])
+    // A scan only looks again at unsettled files.
+    assert p.is_unsettled(0) || early == out
+    out
+}
+
+/// What a scan keeps of a file after it ran the first rule on it.
+priv fn glance_after_rules(p: Program, f: SourceFile) -> Glance {
+    let answers = Answers.new()
+    let out = p.glance(f, [0], mut answers)
+    let _ = p.run_sharing(0, f, mut answers)
+    out.take_asked(p, f, answers)
+    out
+}
+
+priv fn names_found(p: Program, f: SourceFile) -> str {
+    let answers = Answers.new()
+    answers.is_early = p.numbers.is_empty()
+    std.text.join([f.entities[h.entity].name.clone() for h in p.run_sharing(0, f, mut answers)], " ")
+}
+
+const USERS: str = """
+    package example
+    import other.Token
+    import kotlinx.coroutines.flow.Flow as Stream
+
+    class User
+    object Session {
+        class Key
+        fun current(): User = TODO()
+        fun key(): Key
+    }
+    class Store {
+        fun inStore(): User
+        companion object { fun open(name: String): Store }
+    }
+    typealias Login = User
+    typealias Member = Login
+    typealias Done = (User) -> Unit
+
+    fun currentUser(): User
+    fun maybeUser(): User?
+    fun users(): List<User>
+    fun token(): Token
+    fun stream(): Stream<User>
+    fun undeclared(): Elsewhere
+    fun full(): java.util.UUID
+    fun login(): Member
+    fun done(): Done
+    fun callback(): (User) -> Unit
+    fun Json(): JsonObject
+    private fun hidden(): User
+    fun <T> any(): T
+    fun Store.extension(): User
+    """
+
+test "a Kotlin declaration says what a call to a library gives" {
+    let files: Vec<(str, str)> = [("users.kotlin.mop", USERS.clone())]
+    assert types_with(files, .Kotlin, "import example.*\nval a = currentUser()\nval b = maybeUser()\nval c = users()\nval d = token()\nval e = stream()\nval f = undeclared()\nval g = full()\nval h = callback()\nval i = Json()\nfun j() = currentUser()\nval k = j()")
+        == "a: example.User, b: example.User, c: kotlin.collections.List, d: other.Token, e: kotlinx.coroutines.flow.Flow, f: Elsewhere, g: java.util.UUID, h: <function-type>, i: JsonObject, j: example.User, k: example.User"
+    assert types_with(files, .Kotlin, "import example.Session\nimport example.Store\nval a = Session.current()\nval b = Session.key()\nval c = Store.open(\"a\")\nval d = example.currentUser()") == "a: example.User, b: example.Session.Key, c: example.Store, d: example.User"
+    // What needs an object, can't be seen or is up to the caller says nothing.
+    assert types_with(files, .Kotlin, "import example.*\nval a = Store.inStore()\nval b = inStore()\nval c = hidden()\nval d: Int = any()\nval e = any()\nval f = extension()\nval g = Session().current()\nval h = session.current()\nval i = a?.currentUser()") == ""
+}
+
+test "a library's function has to be imported" {
+    let files: Vec<(str, str)> = [("users.kotlin.mop", USERS.clone())]
+    assert types_with(files, .Kotlin, "val a = currentUser()\nval b = Session.current()") == ""
+    assert types_with(files, .Kotlin, "import example.currentUser\nval a = currentUser()\nval b = users()") == "a: example.User"
+    assert types_with(files, .Kotlin, "import example.currentUser as me\nval a = me()\nval b = currentUser()") == "a: example.User"
+    assert types_with(files, .Kotlin, "import example.Session as Now\nval a = Now.current()") == "a: example.User"
+    assert types_with(files, .Kotlin, "package example\nval a = currentUser()") == "a: example.User"
+    // An import of something else goes first, also for Kotlin's own.
+    assert types_with(files, .Kotlin, "import example.*\nimport mine.currentUser\nimport mine.listOf\nval a = currentUser()\nval b = listOf(1)") == ""
+    // Examples of rules don't show imports.
+    let f = read_code(.Kotlin, "a", "val a = currentUser()", true)
+    assert f.inferred_type(0, known_from(files)) == ".example.User"
+}
+
+test "a Swift declaration says what a call to a library gives" {
+    let swift = """
+        import Foundation
+        public struct User { public struct Key {}
+            public static func make(name: String) -> Self
+            public func rename() -> User }
+        public typealias Login = User
+        public typealias Pair = (Int, Int)
+        public func currentUser() async throws -> User
+        public func users() -> [User]
+        public func pair() -> (Int, Int)
+        public func login() -> Login
+        public func address() -> Foundation.URL
+        extension User { public static func key() -> Key }
+        """
+    let files: Vec<(str, str)> = [("libraries/Example.swift.mop", swift)]
+    assert types_with(files, .Swift, "@testable import Example\nlet a = try await currentUser()\nlet b = users()\nlet c = pair()\nlet d = login()\nlet e = address()\nlet f = User.make(name: \"a\")\nlet g = User.key()\nlet h = Example.currentUser()")
+        == "a: Example.User, b: Swift.Array, c: <tuple>, d: Example.Login, e: Foundation.URL, f: Example.User, g: Example.User.Key, h: Example.User"
+    assert types_with(files, .Swift, "import func Example.currentUser\nlet a = currentUser()\nlet b = users()") == "a: Example.User"
+    assert types_with(files, .Swift, "import Foundation\nlet a = currentUser()\nlet b = User.key()\nlet c = Example.currentUser()") == ""
+    assert types_with(files, .Swift, "import Example\nlet a = User.rename()\nlet b = User.make()") == ""
+    // Each language only knows its own.
+    assert types_with(files, .Kotlin, "import Example.*\nval a = currentUser()") == ""
+}
+
+test "overloads and libraries that don't agree say nothing" {
+    let kotlin: Vec<(str, str)> = [("a.kotlin.mop", "package a\nclass A\nclass B\nfun load(): A\nfun load(id: Int): B\nfun same(id: Int): A\nfun same(id: String): A\nfun other(id: Int): A\nfun other(id: String): B\nfun both(): A\nfun named(x: Int): A\nfun named(y: Int): B")]
+    assert types_with(kotlin, .Kotlin, "import a.*\nval a = load()\nval b = load(1)\nval c = load(1, 2)\nval d = same(1)\nval e = other(1)\nval f = named(x = 1)\nval g = named(1)") == "a: a.A, b: a.B, d: a.A, f: a.A"
+    let swift: Vec<(str, str)> = [("E.swift.mop", "struct A {}\nstruct B {}\nfunc load(id: Int) -> A\nfunc load(name: String) -> B")]
+    assert types_with(swift, .Swift, "import E\nlet a = load(id: 1)\nlet b = load(name: x)\nlet c = load(1)") == "a: E.A, b: E.B"
+    // Two packages with the same name in them, and two files about the same one.
+    let code = "import a.*\nimport b.*\nval x = both()"
+    kotlin.push(("b.kotlin.mop", "package b\nclass B\nfun both(): B"))
+    assert types_with(kotlin, .Kotlin, code) == ""
+    assert types_with(kotlin, .Kotlin, code.replace("b.*", "b.both")) == "x: b.B"
+    kotlin.push(("c.kotlin.mop", "package a\nfun both(): B"))
+    assert types_with(kotlin, .Kotlin, "import a.both\nval x = both()") == ""
+}
+
+test "what the file itself has goes before a library" {
+    let files: Vec<(str, str)> = [("users.kotlin.mop", USERS.clone())]
+    assert types_with(files, .Kotlin, "import example.*\nfun currentUser(): Mine { }\nval a = currentUser()") == "a: Mine"
+    assert types_with(files, .Kotlin, "import example.*\nfun a(currentUser: () -> Int) { val b = currentUser() }") == ""
+    assert types_with(files, .Kotlin, "import example.*\nfun a() { b { currentUser -> val c = currentUser() } }") == ""
+    assert types_with(files, .Kotlin, "import example.*\nobject Session\nval a = Session.current()") == ""
+    assert types_with(files, .Kotlin, "import example.*\nfun a(example: B) { val b = example.currentUser() }") == ""
+}
+
+test "rules see library types, and what their aliases stand for" {
+    let files: Vec<(str, str)> = [("users.kotlin.mop", USERS.clone())]
+    let code: Vec<(str, str)> = [("a.kt", "import example.*\nval a = currentUser()\nval b = login()\nval c = done()\nval d = 1")]
+    for name in ["User", "example.User"] {
+        assert properties_that("Found typed \"$name\"", files, code)? == "a b"
+        assert properties_that("Found typed \"$name\"\nnot Found has type Written", files, code)? == "a b"
+    }
+    assert properties_that("Found typed \"Member\"", files, code)? == "b"
+    assert properties_that("Found typed \"example.Login\"", files, code)? == "b"
+    assert properties_that("Found typed function-type", files, code)? == "c"
+    assert properties_that("Found typed \"other.User\"", files, code)? == ""
+    assert properties_that("not Found typed \"User\"", files, code)? == "c d"
+    assert properties_that("Found typed \"User\"", [], code)? == ""
+    // Aliases can go in a circle.
+    assert properties_that("Found typed \"C\"", [("a.kotlin.mop", "package example\ntypealias A = B\ntypealias B = A\nfun login(): A")], code)? == ""
+}
+
+test "what the project declares goes before a library" {
+    let files: Vec<(str, str)> = [("users.kotlin.mop", USERS.clone())]
+    let typed = "Found typed \"User\""
+    let code = "package app\nimport example.*\nval a = currentUser()"
+    for (other, expected) in [
+        ("package app\nfun currentUser(): Mine", ""), ("package app\nval currentUser = { 1 }", ""), ("package example\nfun currentUser(): Mine", ""),
+        ("package elsewhere\nfun currentUser(): Mine", "a"), ("package app\nprivate fun currentUser(): Mine", "a"), ("package app\nclass B { fun currentUser(): Mine }", "a"),
+    ] {
+        assert properties_that(typed, files, [("a.kt", code.clone()), ("b.kt", other.clone())])? == expected
+        // The other way around for what says that it isn't one.
+        assert properties_that("not $typed", files, [("a.kt", code.clone()), ("b.kt", other.clone())])? == (if expected.is_empty() { "a" } else { "" })
+    }
+    // An import of the function itself goes before the package.
+    assert properties_that(typed, files, [("a.kt", code.replace("example.*", "example.currentUser")), ("b.kt", "package app\nfun currentUser(): Mine")])? == "a"
+    // A type can have functions from what it extends.
+    let member = ("b.kt", "package app\nopen class Base { fun currentUser(): Mine }")
+    assert properties_that(typed, files, [("a.kt", "package app\nimport example.*\nclass A : Base() { val a = currentUser() }\nclass B { val b = currentUser() }"), member])? == "b"
+    // `Session` is the project's own.
+    let session = "package app\nimport example.*\nval a = Session.current()"
+    assert properties_that(typed, files, [("a.kt", session.clone()), ("b.kt", "package app\nobject Session { fun other() }")])? == ""
+    assert properties_that(typed, files, [("a.kt", session), ("b.kt", "package b\nobject Session")])? == "a"
+
+    let swift: Vec<(str, str)> = [("Example.swift.mop", "struct User {}\nfunc currentUser() -> User")]
+    let swift_code = ("a.swift", "import Example\nlet a = currentUser()")
+    assert properties_that(typed, swift, [swift_code.clone(), ("b.swift", "func other() {}")])? == "a"
+    assert properties_that(typed, swift, [swift_code.clone(), ("b.swift", "func currentUser() -> Int { 1 }")])? == ""
+    let inside = ("a.swift", "import Example\nstruct A { func b() { let a = currentUser() } }")
+    assert properties_that(typed, swift, [inside.clone(), ("b.swift", "extension A { func currentUser() -> Int { 1 } }")])? == ""
+    assert properties_that(typed, swift, [inside.clone(), ("b.swift", "extension B { func currentUser() -> Int { 1 } }")])? == "a"
+}
+
+test "only rules that ask for types need the project, and a file only when that has the same function" {
+    let files = declared([("users.kotlin.mop", USERS.clone())])
+    let calling = read_code(.Kotlin, "a.kt", "import example.*\nval a = currentUser()", false)
+    let other = read_code(.Kotlin, "b.kt", "val a = currentUser()\nval b = listOf(1)", false)
+    for (condition, asks) in [("Found typed \"User\"", true), ("Found named \"a\"", false)] {
+        let text = "rule x {\nfiled 2027-01-01\nreason \"r\"\nwhen {\nFound is property\n$condition\n}\ninfo at Found \"m\"\nkotlin { bad \"x\" }\n}"
+        let p = Program.link(parse_definitions(text)?, Declarations.new(files.clone()))?
+        p.run_only([0])
+        p.libraries.declarations.read_alone([.Kotlin, .Swift])
+        assert p.asks_for_types == asks
+        for (extra, expected) in [("val b = 1", false), ("package app\nfun currentUser() = 1", false), ("fun currentUser() = 1", asks)] {
+            let files: Vec<SourceFile> = [calling.clone(), other.clone(), read_code(.Kotlin, "c.kt", extra.clone(), false)]
+            assert !files.any({ f => p.glance(f, [0], mut Answers.new()).is_needed })
+            p.libraries.learn([])
+            let _ = p.start_learning(move [glance_after_rules(p, f) for f in files])
+            assert [i for i in 0..files.len() if p.is_unsettled(i)] == (if expected { [0] } else { [] })
+        }
+        let without = Program.link(parse_definitions(text)?)?
+        without.run_only([0])
+        assert !without.asks_for_types
+    }
+}
+
+test "a followed matcher can ask for a library's types" {
+    let text = "matcher t.user(Fun) {\nreason \"r\"\nwhen {\nFun is function\nFun returns \"User\"\n}\n}\nrule x {\nfiled 2027-01-01\nreason \"r\"\nwhen {\nFound is call\nFound calls t.user\n}\ninfo at Found \"m\"\nkotlin { bad \"x\" }\n}"
+    let p = Program.link(parse_definitions(text)?, Declarations.new(declared([("users.kotlin.mop", USERS.clone())])))?
+    for (other, expected) in [("fun other() = 1", "load"), ("fun currentUser() = 1", "")] {
+        let files: Vec<SourceFile> = [read_code(.Kotlin, "a.kt", "package app\nfun a() { load() }", false), read_code(.Kotlin, "b.kt", "package app\nimport example.*\nfun load() = currentUser()", false), read_code(.Kotlin, "c.kt", "package app\n$other", false)]
+        p.learn(files)
+        assert std.text.join([files[0].entities[h.entity].name.clone() for h in p.run(1, files[0])], " ") == expected
+    }
+}
+
+test "a library's type isn't taken for one of the project" {
+    let p = Program.link(parse_definitions("matcher t(Call) {\nreason \"r\"\nwhen {\nCall calls Helper\nHelper is function\n}\n}")?, Declarations.new(declared([("users.kotlin.mop", USERS.clone())])))?
+    for (code, is_clear) in [("package app\nfun a() { val b = User()\nb.edit() }", true), ("package app\nimport example.currentUser\nfun a() { val b = currentUser()\nb.edit() }", false)] {
+        let files: Vec<SourceFile> = [read_code(.Kotlin, "a.kt", code.clone(), false), read_code(.Kotlin, "b.kt", "package app\nclass User { fun edit() {} }", false)]
+        p.learn(files)
+        let f = p.files[0]
+        assert [p.resolve(f, 0, c, mut Answers.new()) != .Unknown for c in 0..f.entities.len() if f.entities[c].name.ends_with(".edit")] == [is_clear]
+    }
+}
+
+test "declarations come with rules, and stay in the copy of shared ones" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.with_prefix("mop")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = portable(dir.path())
+        std.sys.Fs.make_dir_all(std.path.join(root, "libraries"))?
+        // A folder can have only declarations.
+        std.sys.write_text(std.path.join(root, "libraries/Example.swift.mop"), "struct User {}\n\nfunc currentUser() -> User\n")?
+        let shared = compile(root, Program.empty())?
+        assert shared.authored().is_empty() && shared.libraries.declarations.files[0].file == "libraries/Example.swift.mop"
+        let text = copy_text("abc", shared.authored(), shared.libraries.declarations.files)
+        let (copy, rest) = declarations_in(text)?
+        assert copy_text("abc", [], copy) == text && copy[0].text == "struct User {}\n\nfunc currentUser() -> User\n"
+        assert definitions_in(rest, "address")?.is_empty()
+        // Rules after it are still found, and a copy that was cut off isn't used.
+        let both = "# abc\n# declarations 6 a b.kotlin.mop\né\n# x\n\n# from c.mop\nmatcher"
+        let (one, after) = declarations_in(both)?
+        assert one[0].file == "a b.kotlin.mop" && one[0].text == "é\n# x" && after == "\n# from c.mop\nmatcher"
+        for wrong in ["# abc\n# declarations 9 a.kotlin.mop\nval a", "# abc\n# declarations 1 a.kotlin.mop\né", "# abc\n# declarations 18446744073709551615 a.kotlin.mop\na", "# abc\n# declarations from a.kotlin.mop\n", "# abc"] {
+            let none: Option<(Vec<DeclarationFile>, str)> = try declarations_in(wrong)
+            assert none is .None
+        }
+
+        // A project's own rules can use them, also in examples.
+        let own = std.path.join(root, "own")
+        std.sys.Fs.make_dir_all(own)?
+        std.sys.write_text(std.path.join(own, "own.mop"), "rule own.user {\nfiled 2027-01-01\nreason \"r\"\nwhen {\nUser typed \"Example.User\"\n}\ninfo at User \"m\"\nswift {\nbad \"let a = currentUser()\"\ngood \"let a = other()\"\n}\n}\n")?
+        assert compile(own, shared)?.libraries.declarations.files.len() == 1
+        assert (try compile(own, Program.empty())).is_err()
+
+        // `kotlin.mop` has rules, like any other name without a dot before the language.
+        std.sys.write_text(std.path.join(own, "kotlin.mop"), "class A")?
+        assert (try compile(own, shared)).is_err()
+    }
+}
+
+test "mop's own declarations can be read" {
+    for text in KOTLIN_DECLARATIONS {
+        assert read_code(.Kotlin, "", text.clone(), false).error_at is .None
+    }
+    assert read_code(.Swift, "", SWIFT_DECLARATIONS.clone(), false).error_at is .None
+    let code = "val a = buildList { }\nval b = buildMap(3) { }\nval c = arrayOfNulls<Int>(2)\nval d = buildString { }\nval e = emptySequence<Int>()\nval f = mutableMapOf(1 to 2, 3 to 4)\nval g = linkedSetOf<Int>()\nval h = listOf(*b)"
+    assert types_with([], .Kotlin, code) == "a: kotlin.collections.List, b: kotlin.collections.Map, c: kotlin.Array, d: kotlin.String, e: kotlin.sequences.Sequence, f: kotlin.collections.MutableMap, g: kotlin.collections.LinkedHashSet, h: kotlin.collections.List"
+}
+
+/// Which properties have each of these types, in a file with the same calls to a library and other imports around them.
+priv fn same_types_anywhere(wanted: Vec<(str, str)>) -> bool fails { Problem, BadDefinition } {
+    let files: Vec<(str, str)> = [("lib.kotlin.mop", "package lib\nclass User\nclass Token\nfun getUsername(): String\nfun names(): List<String>\nfun currentUser(): User\nfun entry(): Map.Entry<String, User>\nfun far(): Far")]
+    // The imports and package of the caller have other types with the same names.
+    for around in ["import custom.String\nimport custom.List\nimport custom.User\nimport custom.Far", "import custom.*", "import example.other"] {
+        let code: Vec<(str, str)> = [("a.kt", "package app\nimport lib.getUsername\nimport lib.names\nimport lib.currentUser\nimport lib.entry\nimport lib.far\n$around\nval a = getUsername()\nval b = names()\nval c = currentUser()\nval d = entry()\nval e = far()"), ("b.kt", "package app\nclass String\nclass User")]
+        for (name, expected) in wanted {
+            if properties_that("Found typed $name", files, code)? != expected {
+                return false
+            }
+        }
+    }
+    true
+}
+
+test "a library's type means the same wherever its function is called" {
+    assert same_types_anywhere([("\"String\"", "a"), ("\"kotlin.String\"", "a"), ("\"custom.String\"", ""), ("\"app.String\"", ""), ("\"lib.String\"", ""), ("/^String$/", "a")])?
+    assert same_types_anywhere([("\"List\"", "b"), ("\"kotlin.collections.List\"", "b"), ("\"custom.List\"", "")])?
+}
+
+test "the same for types of the library itself, and ones from nowhere" {
+    assert same_types_anywhere([("\"User\"", "c"), ("\"lib.User\"", "c"), ("\"custom.User\"", ""), ("\"app.User\"", ""), ("/^lib\\.User$/", "c")])?
+    assert same_types_anywhere([("\"Entry\"", "d"), ("\"kotlin.collections.Map.Entry\"", "d")])?
+    // Nobody said where it's from, and it could be from a few places.
+    assert same_types_anywhere([("\"Far\"", "e"), ("\"lib.Far\"", ""), ("\"custom.Far\"", ""), ("\"app.Far\"", "")])?
+}
+
+test "a library can have its own types with the names of Kotlin's" {
+    let own: Vec<(str, str)> = [("lib.kotlin.mop", "package lib\nclass String\nfun getUsername(): String")]
+    let code: Vec<(str, str)> = [("a.kt", "import lib.*\nval a = getUsername()")]
+    assert properties_that("Found typed \"lib.String\"", own, code)? == "a" && properties_that("Found typed \"kotlin.String\"", own, code)? == ""
+    // Also through other declarations, and for what Kotlin itself has under two names.
+    let through: Vec<(str, str)> = [("a.kt", "import java.util.List\nval a = listOf(1)\nval b = a\nfun c() = b\nval d = c()\nval e = arrayListOf(1)")]
+    assert properties_that("Found typed \"kotlin.collections.List\"", [], through)? == "a b d" && properties_that("Found typed \"java.util.List\"", [], through)? == ""
+    assert properties_that("Found typed \"java.util.ArrayList\"", [], through)? == "e" && properties_that("Found typed \"kotlin.collections.ArrayList\"", [], through)? == "e"
+}
+
+test "a Swift library's type means the same wherever its function is called" {
+    let swift: Vec<(str, str)> = [("Lib.swift.mop", "struct User {}\nfunc name() -> String\nfunc user() -> User")]
+    let swift_code: Vec<(str, str)> = [("a.swift", "import Lib\nimport Custom\nlet a = name()\nlet b = user()")]
+    for (name, expected) in [("String", "a"), ("Swift.String", "a"), ("Custom.String", ""), ("User", "b"), ("Lib.User", "b"), ("Custom.User", "")] {
+        assert properties_that("Found typed \"$name\"", swift, swift_code)? == expected
+    }
+}
+
+test "a Swift type from another module needs an import in the declarations" {
+    let code: Vec<(str, str)> = [("a.swift", "import Example\nlet a = endpoint()\nlet b = address()\nlet c = other()\nlet d = own()\nlet e = text()")]
+    let text = "struct URL2 {}\nfunc endpoint() -> Foundation.URL\nfunc address() -> URL\nfunc other() -> Example.Other\nfunc own() -> Example.URL2\nfunc text() -> Swift.String"
+    let without: Vec<(str, str)> = [("Example.swift.mop", text.clone())]
+    let imported: Vec<(str, str)> = [("Example.swift.mop", "import Foundation\n$text")]
+    let only: Vec<(str, str)> = [("Example.swift.mop", "import struct Foundation.URL\n$text")]
+    for (files, full) in [(without.clone(), ""), (imported, "a"), (only, "a b")] {
+        assert properties_that("Found typed \"URL\"", files, code)? == "a b"
+        assert properties_that("Found typed \"Foundation.URL\"", files, code)? == full
+        for wrong in ["Example.Foundation.URL", "Example.URL"] {
+            assert properties_that("Found typed \"$wrong\"", files, code)? == ""
+        }
+        assert properties_that("Found typed \"Example.Other\"", files, code)? == "c" && properties_that("Found typed \"Example.URL2\"", files, code)? == "d" && properties_that("Found typed \"Swift.String\"", files, code)? == "e"
+    }
+    let notes = [u.line for u in Declarations.new(declared(without)).unused()]
+    assert notes == [2, 3]
+}
+
+test "a file is searched for declarations when it has one of the names anywhere" {
+    let names: Set<str> = Set.new()
+    for n in ["load", "my name", "größe"] {
+        let _ = names.insert(n.clone())
+    }
+    for code in ["fun load() = 1", "fun /* = */ load()", "fun // {\n load()", "fun `load`()", "val a = \"=\"; val load = 1", "fun A.load()", "load", "fun `my name`()", "val größe = 1", "…load…"] {
+        assert mentions_any(code, names)
+    }
+    for code in ["fun reload() {}\nfun loads() {}\nval load_a = load2", "fun `my  name`()", ""] {
+        assert !mentions_any(code, names)
+    }
+}
+
+/// Everything that calls can use of some declarations, in order. Operators aren't called by their name.
+priv fn contents_of(k: Known) -> Vec<str> {
+    let out: Vec<str> = []
+    for path in k.functions.keys_view() {
+        let all: view Vec<Returning> = k.functions.get_view(path) ?? continue
+        if !is_name_byte(last_segment(path).byte(0)) {
+            continue
+        }
+        let some = ["$path(${std.text.join(["${t.label}: ${t.type}${if t.has_default { " =" } else { "" }}${if t.is_repeated { "..." } else { "" }}" for t in one.takes], ", ")}) ${one.result}" for one in all]
+        some.sort()
+        out.push(if some.is_empty() { "$path unclear" } else { std.text.join(some, " | ") })
+    }
+    for type in k.types.names.by_name.keys_view() {
+        // What it stands for, with the names of everything in that.
+        let (id, code) = (k.alias_named(".$type"), "")
+        if id != NONE && k.type_of_alias(id, mut TypeMemo {}) is .Some(t) && k.types.sources.get_view(t.file) is .Some(source) {
+            code = std.text.join([source.file.entities[i].name.clone() for i in t.at + 1..source.file.entities[t.at].next()], " ")
+        }
+        out.push("type $type $code")
+    }
+    out.sort()
+    out
+}
+
+/// What a check makes of a file with declarations when it cuts that in pieces of `length`, and what reading everything in it
+/// at once gives, as for the notes of `mop test`.
+priv fn read_both_ways(file: str, text: str, length: u64) -> (Vec<str>, Vec<str>) {
+    let .Some(lang) = declaration_lang(file) else { return ([], ["no declarations"]) }
+    let files = declared([(file.clone(), text.clone())])
+    let (short, whole) = (Known { lang }, Known { lang })
+    provide { std.tasks.Tasks.Deterministic } {
+        let (pieces, outlines) = read_outlines(files, lang, false, length)
+        short.add_files(files, pieces, outlines)
+        let (one, all) = read_outlines(files, lang, true, text.len() + 1)
+        whole.add_files(files, one, all)
+    }
+    (contents_of(short), contents_of(whole))
+}
+
+const SWIFT_MEMBERS: [str; 16] = [
+    "static func fetch(_ x: Int) -> String\n    static func  fetch(_ x: Bool) -> Int", "static func\tfetch(_ x: Bool) -> Int", "static func /* ( { */ fetch() -> Int", "static func // {\n    fetch() -> Int",
+    "static\n    func fetch() -> Int", "public static func fetch(\n    a: Int,\nb: String = \")}\"\n    )\n    async throws\n    -> Int\n    where T: Equatable", "class func fetch() -> Int { 1 }",
+    "@available(iOS 13, *)\n    @discardableResult\n    public static func fetch() -> Int", "@A(\"static func no() -> Int {\") static func fetch() -> Int", "@A(\n    b: 1\n    )\n    static func `fetch`() -> Int",
+    "var a: Int { get }; static func fetch() -> Int", "var a: Int {\n    get { \"}\" }\n    }\n    nonisolated(unsafe) static func fetch() -> Int", "enum Kind { case a, b\n    static func fetch() -> Kind }", "func a() -> Int\n    #if os(iOS)\n    static func fetch() -> Int\n    #endif",
+    "var a: Int = 1\n    + 2\n    static func fetch() -> Int", "/* static func old() -> Int\n    } */ static func == (a: A, b: A) -> Bool\n    init()\n    static func fetch() -> Self",
+]
+
+const KOTLIN_MEMBERS: [str; 14] = [
+    "companion object {\n    fun fetch(a: Int): String\n    fun  fetch(a: Boolean): Int\n    }", "companion object { fun\tfetch(): Int; val a: Int }", "companion object {\n    fun /* } */ fetch(): Int\n    }",
+    "companion\n    object {\n    fun\n    fetch(\n    a: Int\n    ): Int\n    }", "val a: Int\n    get() = 1\n    object B { fun fetch(): Int }", "val a = object : B {\n    fun no(): Int\n    }\n    companion object { fun fetch(): Int }",
+    "fun a(): Int; companion object { fun fetch(): Int }", "fun interface C { fun a(): Int\n    companion object { fun fetch(): C } }", "@A(\n    \"object { fun no(): Int\"\n    )\n    object C { fun fetch(): C }", "var a: Int = 1\n    private set\n    object C { fun fetch(): Int }",
+    "fun a(): Int =\n    1 +\n    2\n    companion object { fun fetch(): Int }", "enum class C { X { fun a(): Int }, Y;\n    fun b(): Int\n    companion object { fun fetch(): C } }", "/** object D { fun old(): Int } */\n    data object E { fun fetch(): E }", "val a: Int by b { c }\n    constructor(a: Int)\n    init { }\n    internal companion object { fun fetch(): Int }",
+]
+
+test "leaving out members doesn't change what the others give" {
+    for m in SWIFT_MEMBERS {
+        let (short, whole) = read_both_ways("E.swift.mop", "public struct A {\n    $m\n}\nextension A {\n    func b() -> A\n    $m\n}\nfunc after() -> A", PIECE_LENGTH)
+        assert short == whole && whole.contains("E.after() .E.A") && whole.any({ one => one.contains("fetch(") })
+    }
+    for m in KOTLIN_MEMBERS {
+        let (short, whole) = read_both_ways("a.kotlin.mop", "package e\nclass A {\n    fun x(): A\n    $m\n    val last: Int\n}\nfun after(): A", PIECE_LENGTH)
+        assert short == whole && whole.contains("e.after() .e.A") && whole.any({ one => one.contains("fetch(") })
+    }
+}
+
+test "an overload counts however it's written" {
+    for gap in [" ", "  ", "\t", " /* a */ ", " // a\n    "] {
+        let text = "struct Store {\n    static func fetch(_ x: Int) -> String\n    static func${gap}fetch(_ x: Bool) -> Int\n}"
+        assert types_with([("API.swift.mop", text)], .Swift, "import API\nlet result = Store.fetch(true)") == ""
+    }
+}
+
+test "cutting a file in pieces doesn't change what's in it" {
+    // Each could be cut in the wrong place when only looking at lines.
+    let cases: Vec<(str, str, str, Vec<str>)> = [
+        ("E.swift.mop", "struct A {}\n", "func f(a: Int) -> A\n", ["/*\nfunc no() -> A\n*/", "func b(a: String = \"{\") -> A\nfunc c() -> A", "func b(a: String = \"}\") -> A\nfunc c() -> A", "func b(\na: Int\n) -> A", "private\nfunc no() -> A", "@available(*, deprecated)\npublic func b() -> A", "func b() ->\nA", "func b() -> A\nwhere T: B", "extension A {\nstatic func b() -> A\n}", "struct B {\n/* } */\nstatic func b() -> A\n}", "#if os(iOS)\nfunc b() -> A\n#endif", "func b() -> A // {\nfunc c() -> A", "private /* func old() */\nfunc no() -> A", "private /*\nfunc old() */\nfunc no() -> A", "@A(\"func old()\") private /* func old() */\nfunc no() -> A", "private /* {\n}\nfunc old() */\nfunc no() -> A", "func b(: A) -> A\nprivate\nfunc no() -> A"]),
+        ("a.kotlin.mop", "package e\nclass A\n", "fun f(a: Int): A\n", ["/**\nfun no(): A\n}\n*/", "fun b(a: String = \"\"\"{\nfun no(): A\n\"\"\"): A", "fun b(\na: Int\n): A", "fun b():\nA", "private\nfun no(): A", "internal @B(\"fun x()\") private\nfun no(): A", "object B {\nfun b(): A\n}", "class B {\nfun no(): A\n}", "fun b(c: Char = '}'): A\nfun c(): A", "private /* fun old() */\nfun no(): A", "private /*\nfun old() */\nfun no(): A", "private // fun old()\nfun no(): A", "@B(\"\"\"\nfun old()\"\"\") private\nfun no(): A", "var `a fun b()`: A\nprivate /* }\n}\nfun old() */ fun no(): A", "fun b(: A): A\n} private\nfun no(): A", "private object B {\nfun no(): A\n}", "object {\nfun no(): A\n}"])
+    ]
+    for (file, first, filler, at_cut) in cases {
+        for code in at_cut {
+            // In pieces this small, there's one at nearly every line.
+            for length in [1u64, 40] {
+                let (short, whole) = read_both_ways(file, "$first$filler$filler$code\n$filler$filler", length)
+                assert short == whole && !whole.any({ name => name.contains(".no(") })
+            }
+        }
+    }
+}
+
+test "files that don't agree are listed with where they are" {
+    let files: Vec<DeclarationFile> = [
+        DeclarationFile { file: "a.kotlin.mop", text: "package a\nclass A\nfun load(id: Int): A\nfun same(): A", source: "one" }
+        DeclarationFile { file: "a.kotlin.mop", text: "package a\nfun same(): A\n\nfun load(id: Int): kotlin.String\nfun load(name: String): kotlin.String", source: "two" }
+    ]
+    assert ["${u.file}:${u.line} ${u.why}" for u in Declarations.new(files).unused()] == ["$place another file says that `a.load` returns something else, so mop doesn't know" for place in ["one/a.kotlin.mop:3", "two/a.kotlin.mop:4"]]
+}
+
+test "a declaration that can't be read makes its name unclear, and comments declare nothing" {
+    for (broken, name) in [("fun /* ( */ load(: Int): A", "load"), ("fun\n    load(: Int): A", "load"), ("private\nfun load(: Int): A", "load"), ("fun `load`(: Int): A", "load"), ("fun <T> A.load(: Int): A", "load")] {
+        let files: Vec<(str, str)> = [("a.kotlin.mop", "package a\nclass A\n$broken\n/*\nfun old(): A\n*/\nfun load(): A\nprivate\nfun hidden(): A\nfun fine(): A")]
+        assert name == "load" && types_with(files, .Kotlin, "import a.*\nval a = load()\nval b = old()\nval c = hidden()\nval d = fine()") == "d: a.A"
+    }
+    for broken in ["func /* ( */ load( -> Int", "func\tload( -> Int", "static\nfunc load(: Int) -> A"] {
+        let files: Vec<(str, str)> = [("E.swift.mop", "struct A {}\nfunc load() -> A\n/*\nfunc old() -> A\n*/\nfunc fine() -> A\n$broken\n")]
+        assert types_with(files, .Swift, "import E\nlet a = load()\nlet b = old()\nlet d = fine()") == "d: E.A"
+    }
+}
+
+test "what can't be read or used is left out, and can be listed" {
+    let text = """
+        package example
+        import other.Token
+
+        class User { fun name(): String }
+        fun currentUser(): User
+        fun load(): User
+        @Broken
+        fun load(: Int): User
+        object Session {
+            fun start(): User
+            val id: String
+        }
+        fun after(): Token
+        fun User.edit(): User
+        fun <T> any(): T
+        fun far(): Far
+        private val hidden: User
+        """
+    let files: Vec<(str, str)> = [("example.kotlin.mop", text)]
+    // `load` could be either of them.
+    assert types_with(files, .Kotlin, "import example.*\nval a = currentUser()\nval b = load()\nval c = Session.start()\nval d = after()\nval e = far()") == "a: example.User, c: example.User, d: other.Token, e: Far"
+    let notes = ["${u.line} ${u.why[..std.num.min(u.why.len(), 24)]}" for u in Declarations.new(declared(files)).unused()]
+    assert notes == ["8 mop can't read this decl", "4 mop doesn't use function", "14 mop doesn't use function", "11 mop doesn't use properti", "16 nothing says where the t", "15 the type that this retur"]
+    // Another file about the same package doesn't make it clear.
+    files.push(("more.kotlin.mop", "package example\nfun load(): User"))
+    assert types_with(files, .Kotlin, "import example.*\nval b = load()") == ""
+    files.push(("fine.kotlin.mop", "package fine\nfun load(): kotlin.String"))
+    assert types_with(files, .Kotlin, "import fine.*\nval b = load()") == "b: kotlin.String"
+
+    // What comes after a bracket that nothing closes could be in it.
+    let swift = "import struct Foundation.URL\n#if os(iOS)\npublic func a() -> URL\n#endif\npublic func b( -> Int\npackage struct P : ~~ { func q(: }\n@available(iOS 13, *)\npublic func c() -> Int\n"
+    assert types_with([("E.swift.mop", swift)], .Swift, "import E\nlet x = a()\nlet y = b()\nlet z = c()") == "x: Foundation.URL"
+    // Without its package, nothing in a file is clear.
+    assert types_with([("a.kotlin.mop", "package a.(\nfun b(): Int")], .Kotlin, "import a.*\nval x = b()") == ""
+}
+
+/// Each has something broken, and `no` is never a function that code can call by that name alone.
+const BROKEN_KOTLIN: [str; 15] = [
+    "class B {\nfun no(): A\nfun other(): A\n}\nfun broken(: Int): Int", "object B {\nfun no(): A\n}\nfun broken(: Int): Int", "class B {\nclass C {\nfun no(): A\n}\nfun broken(: Int): Int\n}", "class B {\nfun broken(: Int): Int\nfun no(): A\n}", "object { fun no(): A }",
+    "object : B {\nfun no(): A\n}", "{\nfun no(): A\n}", "class B\nfun no(): A\n}", "class B {\nfun no(): A", "class B {\nfun other(\n}\nfun no(): A", "class B(\nfun no(): A\n}", "class B {\nval a = \"\nfun no(): A\n}", "fun broken(: Int): Int\n}private\nfun no(): A", "object B {\nfun other():\nprivate fun no(): A\n}", "@C(class) private @D(\nobject\n)\nfun no(): A\nfun broken(: Int): Int",
+]
+
+const BROKEN_SWIFT: [str; 10] = [
+    "struct B {\nfunc no() -> A\nfunc other() -> A\n}\nfunc broken(: Int) -> Int", "extension B {\nstatic func no() -> A\n}\nfunc broken(: Int) -> Int", "struct B {\nstruct C {\nfunc no() -> A\n}\nfunc broken(: Int) -> Int\n}", "{\nfunc no() -> A\n}()", "if b {\nfunc no() -> A\n}",
+    "struct B\nfunc no() -> A\n}", "struct B {\nfunc no() -> A", "struct B {\nfunc other(\n}\nfunc no() -> A", "func broken(: Int) -> Int\n} private\nfunc no() -> A", "@C(class: 1) private @D(\nclass: 1\n)\nfunc no() -> A\nfunc broken(: Int) -> Int",
+]
+
+test "what can't be read never moves a function out of what it's in, or makes it public" {
+    for (files, call, all) in [("a.kotlin.mop", "import e.*\nval", [b.clone() for b in BROKEN_KOTLIN]), ("E.swift.mop", "import E\nlet", [b.clone() for b in BROKEN_SWIFT])] {
+        let is_kotlin = files == "a.kotlin.mop"
+        let lang: Lang = if is_kotlin { .Kotlin } else { .Swift }
+        let first = if is_kotlin { "package e\nclass A\nfun fine(): A" } else { "struct A {}\nfunc fine() -> A" }
+        for broken in all {
+            let said = types_with([(files.clone(), "$first\n$broken")], lang, "$call a = no()\n${if is_kotlin { "val" } else { "let" }} b = fine()")
+            // A bracket that closes nothing could be the end of something with everything above it.
+            assert said == "b: ${if is_kotlin { "e" } else { "E" }}.A" || said.is_empty()
+        }
+    }
+}
+
+test "a type in the type around a function goes before one from an import" {
+    let kotlin: Vec<(str, str)> = [("a.kotlin.mop", "package a\nimport b.User\nimport c.*\nobject Factory {\nclass User\nfun create(): User\nobject In { fun deep(): User }\n}\nclass Broken(: Int)\nfun top(): User\nfun broken(): Broken"), ("c.kotlin.mop", "package c\nclass Broken")]
+    assert types_with(kotlin, .Kotlin, "import a.*\nval a = Factory.create()\nval b = Factory.In.deep()\nval c = top()\nval d = broken()") == "a: a.Factory.User, b: a.Factory.User, c: b.User, d: Broken"
+    // In Swift, what the module has goes before every import.
+    let swift: Vec<(str, str)> = [("A.swift.mop", "import struct B.User\nimport struct B.Key\nstruct User {}\nstruct Factory {\nstruct Key {}\nstatic func key() -> Key\nstatic func user() -> User\n}\nstruct Other {\ntypealias User = Int\nstatic func user() -> User\n}\nfunc key() -> Key\nfunc user() -> User")]
+    assert types_with(swift, .Swift, "import A\nlet a = Factory.key()\nlet b = key()\nlet c = user()\nlet d = Other.user()") == "a: A.Factory.Key, b: B.Key, c: A.User, d: A.Other.User"
+}
+
+/// What `A.get()` and `Out.In.get()` give, in a Swift module that also has a `User` of its own.
+priv fn user_of(declared: str) -> str {
+    types_with([("E.swift.mop", "struct User {}\n$declared")], .Swift, "import E\nlet a = A.get()\nlet b = Out.In.get()")
+}
+
+test "an alias in a type only matters where code can mean it" {
+    let other = "struct B {\ntypealias User = Int\nstatic func make() -> User\n}"
+    assert user_of("struct A {\nstruct User {}\nstatic func get() -> User\n}\n$other") == "a: E.A.User"
+    assert user_of("struct A: P {\nstruct User {}\nstatic func get() -> User\n}\n$other") == "a: E.A.User"
+    assert user_of("struct A {\nstatic func get() -> User\n}\n$other") == "a: E.User"
+    // It's the alias itself.
+    for own in ["struct A {\ntypealias User = Int\nstatic func get() -> User\n}", "struct A {\nstatic func get() -> User\n}\nextension A {\ntypealias User = Int\n}", "struct A {\nstatic func get() -> User\n}\nextension E.A {\ntypealias User = Int\n}"] {
+        assert user_of(own) == "a: E.A.User"
+    }
+    // It could be one that's inherited, or up to whatever follows a protocol.
+    for unclear in ["class A: B {\nstatic func get() -> User\n}\n$other", "struct A {\nstatic func get() -> User\n}\nextension A: B {}\n$other", "struct A {\nstatic func get() -> User\n}\nextension E.A: B {}\n$other", "protocol A {\nassociatedtype User\n}\nextension A {\nstatic func get() -> User\n}"] {
+        assert user_of(unclear) == "a: User"
+    }
+    // The closest one counts.
+    assert user_of("struct Out {\ntypealias User = Int\nstruct In {\nstruct User {}\nstatic func get() -> User\n}\n}\n$other") == "b: E.Out.In.User"
+    assert user_of("struct Out {\nstruct User {}\nstruct In {\ntypealias User = Int\nstatic func get() -> User\n}\n}\n$other") == "b: E.Out.In.User"
+    assert user_of("struct Out {\nstruct User {}\nclass In: B {\nstatic func get() -> User\n}\n}\n$other") == "b: User"
+    let kotlin = "package e\nobject A {\nclass User\nfun get(): User\n}\nobject B {\ntypealias User = Int\nfun make(): User\n}"
+    assert types_with([("e.kotlin.mop", kotlin)], .Kotlin, "import e.*\nval a = A.get()\nval b = B.make()") == "a: e.A.User, b: e.B.User"
+}
+
+test "a type can have the name of a modifier in backticks" {
+    for word in ["private", "internal"] {
+        assert types_with([("a.kotlin.mop", "package a\nclass `$word`\nfun fetch(): `$word`\nfun after(): `$word`")], .Kotlin, "import a.*\nval x = fetch()\nval y = after()") == "x: a.$word, y: a.$word"
+    }
+    for word in ["private", "fileprivate", "internal"] {
+        assert types_with([("E.swift.mop", "struct `$word` {}\nfunc fetch() -> `$word`\nfunc after() -> `$word`")], .Swift, "import E\nlet x = fetch()\nlet y = after()") == "x: E.$word, y: E.$word"
+    }
+    // Without them it's for what comes next.
+    assert types_with([("a.kotlin.mop", "package a\nclass A\nfun fetch():\nprivate fun no(): A")], .Kotlin, "import a.*\nval x = fetch()\nval y = no()") == ""
+    assert types_with([("E.swift.mop", "struct A {}\nfunc fetch() ->\nprivate func no() -> A")], .Swift, "import E\nlet x = fetch()\nlet y = no()") == ""
+}
+
+test "an import only gives another name to what code starts with" {
+    let files: Vec<(str, str)> = [("api.kotlin.mop", "package api\nclass User\nobject Session {\nfun currentUser(): User\n}\nfun other(): kotlin.Int")]
+    assert types_with(files, .Kotlin, "import api.Session\nimport api.other as currentUser\nval a = Session.currentUser()\nval b = currentUser()") == "a: api.User, b: kotlin.Int"
+    assert types_with(files, .Kotlin, "import api.Session as Now\nimport api.other as Session\nval a = Now.currentUser()\nval b = Session()") == "a: api.User, b: kotlin.Int"
+}
+
+priv fn property_types(f: SourceFile, known: Libraries) -> Vec<str> {
+    [f.inferred_type(e, known) for e in 0..f.entities.len() if f.entities[e].is(PROPERTY)]
+}
+
+test "declarations can be used again, and know nothing of a project" {
+    let files = declared([("api.kotlin.mop", "package api\nclass User\nfun currentUser(): User")])
+    let f = read_code(.Kotlin, "a.kt", "package app\nimport api.*\nval a = currentUser()\nval b = listOf(1)", false)
+    let one = Declarations.new(files.clone())
+    one.read_alone([.Kotlin])
+    let libraries = Libraries.new(one.clone())
+    assert property_types(f, libraries) == [".api.User", ".kotlin.collections.List"]
+    libraries.learn([(.Kotlin, "app.currentUser")])
+    assert property_types(f, libraries) == ["", ".kotlin.collections.List"]
+    // Another project replaces everything about the one before it.
+    libraries.learn([(.Kotlin, "other.currentUser")])
+    assert property_types(f, libraries) == [".api.User", ".kotlin.collections.List"]
+    libraries.learn([(.Kotlin, "app.currentUser")])
+    assert property_types(f, Libraries.new(libraries.declarations.clone())) == [".api.User", ".kotlin.collections.List"]
+    // What was read is only kept without new files, and mop's own always are there.
+    assert one.with([]).kotlin.has_files && !one.with(declared([("b.kotlin.mop", "package b")])).kotlin.has_files
+    let more = Declarations.new([]).with(files)
+    more.read_alone([.Kotlin])
+    assert property_types(f, Libraries.new(more)) == [".api.User", ".kotlin.collections.List"]
+    assert property_types(f, Libraries.new(Declarations.new([]))) == ["", ".kotlin.collections.List"]
+    assert property_types(f, Program.empty().libraries) == ["", ".kotlin.collections.List"]
+}
+
+/// Which properties of the first file have each of these types.
+priv fn assert_typed(wanted: Vec<(str, str)>, files: Vec<(str, str)>, project: Vec<(str, str)>) fails { Problem, BadDefinition } {
+    for (type, expected) in wanted {
+        let found = properties_that("Found typed $type", files, project)?
+        let (now, then) = ("$type: $found", "$type: $expected")
+        assert now == then
+    }
+}
+
+const ALIASES: str = """
+    package example
+    import java.util.UUID
+    class User
+    typealias Member = User
+    typealias Guest = Member
+    typealias Id = UUID?
+    typealias Done<T> = (T) -> Member
+    typealias Ring = Round
+    typealias Round = Ring
+    object Session { typealias Owner = User
+        fun owner(): Owner }
+    fun currentUser(): Member
+    fun guest(): Guest
+    fun id(): Id
+    fun done(): Done<Int>
+    fun ring(): Ring
+    """
+
+test "a library's alias is the same where code writes it and where a call gives it" {
+    let files: Vec<(str, str)> = [("a.kotlin.mop", ALIASES.clone())]
+    let code = "import example.*\nval a = currentUser()\nval b: Member = currentUser()\nval c = guest()\nval d: Guest = guest()\nval e = id()\nval f: Id = id()\nval g = ring()\nval h: Ring = ring()\nval i: example.Member = b\nval j = Session.owner()\nval k: Session.Owner = j\nval l = done()\nval m: Done<Int> = done()"
+    assert_typed([
+        ("\"User\"", "a b c d i j k"), ("\"example.User\"", "a b c d i j k"), ("\"Member\"", "a b c d i"), ("\"example.Member\"", "a b c d i"), ("\"Guest\"", "c d"), ("\"Owner\"", "j k"), ("\"example.Session.Owner\"", "j k"),
+        ("\"java.util.UUID\"", "e f"), ("nullable", "e f"), ("\"Round\"", "g h"), ("\"other.User\"", ""), ("/^example\\.User$/", "a b c d i j k"), ("function-type", "l m"),
+    ], files, [("a.kt", code.clone())])?
+    assert properties_that("Found returns \"User\"", files, [("a.kt", code.clone())])? == "l m"
+    // Only what's written has a `type`.
+    assert properties_that("Found typed \"User\"\nnot Found has type Written", files, [("a.kt", code.clone())])? == "a c j"
+    assert properties_that("Found has type Written\nWritten named \"User\"", files, [("a.kt", code.clone())])? == ""
+    assert properties_that("Found has type Written\nWritten resolves-to \"User\"", files, [("a.kt", code.clone())])? == "b d i k"
+    // An import can give the alias another name, and has to be there.
+    assert_typed([("\"User\"", "a"), ("\"Login\"", "a")], files, [("a.kt", "import example.Member as Login\nval a: Login\nval b: Member")])?
+    assert_typed([("\"User\"", "")], files, [("a.kt", "val a: Member\nval b: example.Members")])?
+    // A private one only has a meaning in what the library says itself.
+    let hidden: Vec<(str, str)> = [("b.kotlin.mop", "package b\nclass User\nprivate typealias Member = User\nfun load(): Member")]
+    assert_typed([("\"User\"", "b")], hidden, [("a.kt", "import b.Member\nimport b.load\nval a: Member\nval b = load()")])?
+    // The project can have aliases for those of libraries.
+    assert_typed([("\"example.User\"", "a"), ("\"Member\"", "a")], files, [("a.kt", "package app\nval a: Mine"), ("b.kt", "package app\nimport example.Member\ntypealias Mine = Member")])?
+}
+
+test "the same for Swift" {
+    let files: Vec<(str, str)> = [("Example.swift.mop", "import Foundation\nstruct User {}\ntypealias Member = User\ntypealias Guest = Member\ntypealias Link = Foundation.URL?\ntypealias Ring = Round\ntypealias Round = Ring\nstruct Session { typealias Owner = User\nstatic func owner() -> Owner }\nfunc currentUser() -> Member\nfunc guest() -> Guest\nfunc link() -> Link\nfunc ring() -> Ring")]
+    let code = "import Example\nlet a = currentUser()\nlet b: Member = currentUser()\nlet c = guest()\nlet d: Guest = guest()\nlet e = link()\nlet f: Link = link()\nlet g = ring()\nlet h: Ring = ring()\nlet i: Example.Member = b\nlet j = Session.owner()\nlet k: Session.Owner = j\nlet l: Example.Session.Owner = j"
+    assert_typed([
+        ("\"User\"", "a b c d i j k l"), ("\"Example.User\"", "a b c d i j k l"), ("\"Member\"", "a b c d i"), ("\"Guest\"", "c d"), ("\"Owner\"", "j k l"),
+        ("\"URL\"", "e f"), ("\"Foundation.URL\"", "e f"), ("nullable", "e f"), ("\"Round\"", "g h"), ("\"Other.User\"", ""),
+    ], files, [("a.swift", code.clone())])?
+    assert properties_that("Found typed \"User\"\nnot Found has type Written", files, [("a.swift", code.clone())])? == "a c j"
+    assert_typed([("\"User\"", "b")], files, [("a.swift", "import typealias Example.Member\nlet a: Guest\nlet b: Member")])?
+    assert_typed([("\"User\"", "")], files, [("a.swift", "import Foundation\nlet a: Member\nlet b: Example.Member")])?
+}
+
+test "something private in a library is only there for its own file" {
+    let one = ("one/a.kotlin.mop", "package api\nclass User\nprivate typealias String = User\nfun fromHere(): String\nobject Session { private typealias Key = User\nfun key(): Key }")
+    let other = ("two/a.kotlin.mop", "package api\nfun username(): String\ntypealias Label = String\nfun key(): Session.Key")
+    let code: Vec<(str, str)> = [("a.kt", "import api.*\nval a = fromHere()\nval b = username()\nval c: Label\nval d = Session.key()\nval e: String")]
+    // In any order.
+    for files in [[one.clone(), other.clone()], [other.clone(), one.clone()]] {
+        assert_typed([("\"api.User\"", "a d"), ("\"kotlin.String\"", "b c e"), ("\"String\"", "a b c e"), ("/^api\\.String$/", "a")], files.to_vec(), code)?
+        assert types_with(files.to_vec(), .Kotlin, code[0].1) == "a: api.String, b: kotlin.String, d: api.Session.Key"
+    }
+    let swift: Vec<(str, str)> = [("one/API.swift.mop", "struct User {}\nprivate typealias String = User\nfileprivate typealias Bool = User\nfunc fromHere() -> String\nfunc also() -> Bool"), ("two/API.swift.mop", "func username() -> String\ntypealias Label = String\nfunc isOn() -> Bool")]
+    assert_typed([("\"API.User\"", "a e"), ("\"Swift.String\"", "b c"), ("\"Swift.Bool\"", "d")], swift, [("a.swift", "import API\nlet a = fromHere()\nlet b = username()\nlet c: Label\nlet d = isOn()\nlet e = also()")])?
+    // What a project can't see doesn't make another library's unclear.
+    let secrets: Vec<(str, str)> = [("api.kotlin.mop", "package api\nclass User\nprivate typealias Secret = User"), ("unrelated.kotlin.mop", "package unrelated\ntypealias Secret = Boolean")]
+    assert_typed([("\"Boolean\"", "a"), ("\"api.User\"", "")], secrets, [("a.kt", "import api.*\nimport unrelated.*\nval a: Secret")])?
+    let modules: Vec<(str, str)> = [("API.swift.mop", "struct User {}\nprivate typealias Secret = User"), ("Unrelated.swift.mop", "typealias Secret = Bool")]
+    assert_typed([("\"Bool\"", "a"), ("\"API.User\"", "")], modules, [("a.swift", "import API\nimport Unrelated\nlet a: Secret")])?
+    // Nor does it for another file with declarations.
+    secrets.push(("third.kotlin.mop", "package third\nimport api.*\nimport unrelated.*\nfun load(): Secret"))
+    assert_typed([("\"Boolean\"", "a"), ("\"api.User\"", "")], secrets, [("a.kt", "import third.load\nval a = load()")])?
+    // Two sources can declare the same, but not something else.
+    let twice = "package api\nclass User\nprivate typealias Key = User\nprivate typealias Secret = Key\nfun load(): Secret"
+    for (text, expected) in [("$twice\nfun more(): Int", "a"), (twice.replace("Key = User", "Key = Int"), "")] {
+        assert_typed([("\"User\"", expected.clone())], [("one/a.kotlin.mop", twice.clone()), ("two/a.kotlin.mop", text.clone())], [("a.kt", "import api.*\nval a = load()")])?
+    }
+}
+
+test "something private is there for all pieces of its file" {
+    for lang in [Lang.Kotlin, Lang.Swift] {
+        let (fun, arrow, name) = if lang == .Kotlin { ("fun", ":", "a.kotlin.mop") } else { ("func", " ->", "API.swift.mop") }
+        let more = std.text.join(["$fun load$i()$arrow String" for i in 0..20], "\n")
+        let text = "${if lang == .Kotlin { "package API\n" } else { "" }}$more\nclass User {\n}\nprivate typealias String = User\n$more\n$fun last()$arrow String\n"
+        let files = declared([(name.clone(), text), ("more/$name", "${if lang == .Kotlin { "package API\n" } else { "" }}$fun other()$arrow String\n")])
+        let (pieces, outlines) = provide { std.tasks.Tasks.Deterministic } { read_outlines(files, lang, false, 40) }
+        assert pieces.len() > 5
+        let known = Known.new(lang)
+        known.add_files(files, pieces, outlines)
+        for (path, is_user) in [("API.load3", true), ("API.last", true), ("API.other", false)] {
+            let result = (known.functions.lookup(path) ?? [])[0].result.clone()
+            assert readable_type(result) == (if is_user { "API.String" } else if lang == .Kotlin { "kotlin.String" } else { "Swift.String" })
+            assert (known.alias_named(result) != NONE) == is_user
+        }
+    }
+}
+
+test "a library's function can have a name like a type's" {
+    let swift: Vec<(str, str)> = [("API.swift.mop", "struct User {}\nenum Factory { struct Made {}\nstatic func Make() -> User }")]
+    assert types_with(swift, .Swift, "import API\nlet a = Factory.Make()\nlet b = Factory.Made()\nlet c = Factory.Make.init()\nlet d = Other.Make()") == "a: API.User, b: Factory.Made, c: Factory.Make, d: Other.Make"
+    assert types_with([("a.kotlin.mop", "package api\nclass User\nobject Factory { fun Make(): User }")], .Kotlin, "import api.*\nval a = Factory.Make()\nval b = Factory.Made()") == "a: api.User, b: Factory.Made"
+}
+
+test "an alias that could be several says nothing more than its name" {
+    let code: Vec<(str, str)> = [("a.kt", "import a.*\nimport b.*\nval a: Member = x()\nval b = a.load()\nval c = load()")]
+    let one = ("a.kotlin.mop", "package a\nclass User\ntypealias Member = User\nfun load(): Member")
+    assert_typed([("\"User\"", "a c")], [one.clone()], code)?
+    // The same twice, as when two teams describe one library.
+    assert_typed([("\"User\"", "a c")], [one.clone(), ("c.kotlin.mop", "package a\ntypealias Member = User")], code)?
+    for (file, text) in [("c.kotlin.mop", "package a\ntypealias Member = Int"), ("c.kotlin.mop", "package a\nclass Member")] {
+        assert_typed([("\"User\"", ""), ("\"Int\"", ""), ("\"Member\"", "a c")], [one.clone(), (file.clone(), text.clone())], code)?
+    }
+    for text in ["package b\ntypealias Member = Int", "package b\nclass Member"] {
+        assert_typed([("\"User\"", "c"), ("\"Int\"", ""), ("\"Member\"", "a c")], [one.clone(), ("b.kotlin.mop", text.clone())], code)?
+    }
+}
+
+test "the project's types go before a library's aliases, but not in what a call gives" {
+    let files: Vec<(str, str)> = [("a.kotlin.mop", ALIASES.clone())]
+    let code = "package app\nimport example.*\nval a = currentUser()\nval b: Member = currentUser()"
+    let cases1: Vec<(str, str)> = [("package app\nclass Member", "a"), ("package app\ntypealias Member = Int", "a"), ("package app\ninterface User", "a b"), ("package other\nclass Member", "a b"), ("package app\nprivate class Member", "a b"), ("package app\nclass A { class Member }", "a b")]
+    for (other, expected) in cases1 {
+        assert_typed([("\"example.User\"", expected.clone()), ("\"app.User\"", "")], files, [("a.kt", code.clone()), ("b.kt", other.clone())])?
+    }
+    // In the file itself, also as a type parameter.
+    assert_typed([("\"example.User\"", "")], files, [("a.kt", "package app\nimport example.*\nclass Member\nval b: Member")])?
+    assert_typed([("\"example.User\"", "")], files, [("a.kt", "package app\nimport example.*\nclass Box<Member> { val b: Member = c }")])?
+    // An import of the alias itself goes first, and `Session` can be the project's own.
+    assert_typed([("\"example.User\"", "b")], files, [("a.kt", "package app\nimport example.Member\nval b: Member"), ("b.kt", "package app\nclass Member")])?
+    let cases2: Vec<(str, str)> = [("package app\nclass Session", ""), ("package b\nclass Session", "b")]
+    for (other, expected) in cases2 {
+        assert_typed([("\"example.User\"", expected.clone())], files, [("a.kt", "package app\nimport example.*\nval b: Session.Owner"), ("b.kt", other.clone())])?
+    }
+    let swift: Vec<(str, str)> = [("Example.swift.mop", "struct User {}\ntypealias Member = User\nfunc currentUser() -> Member")]
+    let cases3: Vec<(str, str)> = [("struct Member {}", "a"), ("typealias Member = Int", "a"), ("func f() { struct Member {} }", "a b")]
+    for (other, expected) in cases3 {
+        assert_typed([("\"Example.User\"", expected.clone())], swift, [("a.swift", "import Example\nlet a = currentUser()\nlet b: Member = a"), ("b.swift", other.clone())])?
+    }
+}
+
+test "Kotlin's own aliases are known without declarations" {
+    let code: Vec<(str, str)> = [("a.kt", "package app\nval a: ArrayList<Int> = b\nval b = arrayListOf(1)\nval c: List<Int> = d")]
+    assert_typed([("\"java.util.ArrayList\"", "a b"), ("\"ArrayList\"", "a b")], [], code)?
+    code.push(("b.kt", "package app\nclass ArrayList<T>"))
+    assert_typed([("\"java.util.ArrayList\"", "b")], [], code)?
+}

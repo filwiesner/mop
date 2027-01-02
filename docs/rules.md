@@ -397,7 +397,8 @@ fun load() = listOf("a", "b")       // returns "List"
 - `mop` understands a constructor, a text, number or `true`, a cast, a comparison, a function or property from the
   same file, and Kotlin's own functions such as `listOf`. A call that starts with a capital letter counts as a
   constructor.
-- It doesn't infer a call's result from another file or a library, so `val stops = repository.stops()` has no type.
+- For functions of other libraries, [declare what they return](libraries.md).
+- It doesn't infer a call's result from another file, so `val stops = repository.stops()` has no type.
   Neither does anything that isn't clear, such as an `if` or a chain of calls.
 - That's why `not Property typed "Foo"` is also true when the type isn't known. To report something because of the type
   it has, say which types are wrong instead of which are right.
@@ -420,14 +421,16 @@ fun load() = listOf("a", "b")       // returns "List"
   Keep `Fun is function`: a parameter with a function type can satisfy the other two lines too. Kotlin block bodies
   and Swift functions have a `result` even for an unwritten `"Unit"` or `"Void"`. The second example finds Kotlin
   expression bodies such as `fun load() = listOf("a")`.
-- `mop facts FILE` shows the types it worked out, as in `inferred=List`.
+- `mop facts FILE` shows the types it worked out, as in `inferred=Foo`, or
+  `inferred=kotlin.collections.List` for what `listOf` returns.
 
 ### Type aliases
 
 A `typealias` gives a type another name. Rules can check the type where the alias is used.
 
 `is`, `has` and `named` are about the code as it's written. `typed`, `returns` and `resolves-to` are about
-what the type means, so they follow aliases, including those in other project files:
+what the type means, so they follow aliases, including those in other project files and those
+[declared for a library](libraries.md):
 
 | About the code | About the type |
 |---|---|
@@ -870,7 +873,8 @@ A rule that runs into one of these finds too little or too much, and nothing say
   `property` or `parameter` to go with it.
 - **When code runs.** A lambda may run now, later, often or never, and [`runs-before`](#order) doesn't know about rounds
   of a loop.
-- **Most types**, unless they're [clear from the file](#types). Of a library's type aliases, only the name is known.
+- **Most types**, unless they're [clear from the file](#types). Of a library's type aliases, only the name is known,
+  unless they're [declared](libraries.md).
 - **Declarations in other files.** `Param has type Type` and `Type named Model` find a class only in the same file. Just
   the conditions [about the whole project](#one-file-or-the-whole-project) go further, such as `typed` for
   [type aliases](#type-aliases), and of those only
