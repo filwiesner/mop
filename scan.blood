@@ -131,6 +131,9 @@ priv fn read_source(p: Program, root: str, full: str, rules: Vec<u64>, anchored:
         out.error = TOO_MANY
     }
     glance.take_asked(answers)
+    if !glance.results.is_empty() {
+        glance.simple_calls = f.has_simple_calls(glance.results)
+    }
     if glance.is_needed {
         f.keep_less()
         out.file = .Some(f)
@@ -252,7 +255,7 @@ priv fn read_project_file(full: str, path: str) -> Option<SourceFile> needs { st
 
 /// Everything that the rules find. `use_too` turns on more of them, by name or the first part of it. With `is_saved`,
 /// it's for `.mop/ignore`, which needs anchors.
-pub fn scan(move p: Program, place: Place, use_too: Vec<str>, is_saved: bool) -> Scan needs { std.sys.Fs, std.tasks.Tasks } fails { Stop, std.sys.IoError, std.Malformed } {
+pub fn scan(move p: Program, place: Place, use_too: Vec<str>, is_saved: bool, cache: str = "") -> Scan needs { std.sys.Fs, std.tasks.Tasks } fails { Stop, std.sys.IoError, std.Malformed } {
     let ignores = read_ignores(place.root)?
     let config = project_config(place.root)?
     let useless = config.useless(p)
@@ -284,7 +287,7 @@ pub fn scan(move p: Program, place: Place, use_too: Vec<str>, is_saved: bool) ->
     // Those that can find something in the files that were asked about while they check another one.
     let from_afar = [r for r in running if p.reports_elsewhere(r)]
     let on = Running { kotlin: kotlin.rules.clone(), swift: swift.rules.clone(), from_afar: from_afar.clone(), anchored: anchored.clone() }
-    let sources = read_for(mut p, place, wanted, asked, on)
+    let sources = read_for(mut p, place, wanted, asked, on, cache)
     let paths = sources.paths
     let read: Set<str> = Set.new()
     // By the places of the files in `paths`.

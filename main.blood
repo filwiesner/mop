@@ -470,7 +470,7 @@ priv fn find(a: Args) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.
     if text.trim().is_empty() {
         fail Stop { why: "this needs conditions after the path or as input, such as 'Call calls \"runBlocking\"'; `mop verbs` lists them" }
     }
-    let s = scan(search_program(a.matchers(place)?, text, a.options.lookup("--show") ?? "")?, place, a.use_too, false)?
+    let s = scan(search_program(a.matchers(place)?, text, a.options.lookup("--show") ?? "")?, place, a.use_too, false, cache_folder() ?? "")?
     let searched = a.only_changed(mut s)?
     if a.has("--json") {
         let out = std.bytes.Bytes.new()
@@ -520,7 +520,7 @@ priv fn Args.matchers(a: Args, place: Place) -> Vec<Definition> needs { std.sys.
 
 priv fn check(a: Args) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Process, std.tasks.Tasks } fails { Stop, std.sys.IoError, std.Malformed } {
     let place = locate_all(a.folder, a.words[1..])?
-    let s = scan(a.rules(place)?, place, a.use_too, false)?
+    let s = scan(a.rules(place)?, place, a.use_too, false, cache_folder() ?? "")?
     let checked = a.only_changed(mut s)?
     if a.has("--rules") {
         // What's for the project's other rules looks unneeded then.

@@ -225,8 +225,16 @@ priv fn SourceFile.call_type_at(f: SourceFile, c: u64, user: u64, hops: u64) -> 
 }
 
 pub fn SourceFile.is_safe_call(f: SourceFile, c: u64) -> bool {
-    let at = f.entities[c].at()
-    at > 1 && f.src.byte(at - 2) == '?' && f.src.byte(at - 1) == '.'
+    if f.lang == .Kotlin {
+        return f.entities[c].is(term("safe-call"))
+    }
+    // Swift's receiver ends at the last token before the dot, including the optional chain's `?`.
+    let receiver = f.part_of(c, RECEIVER)
+    if receiver == NONE {
+        return false
+    }
+    let end = f.entities[receiver].end.to_u64()
+    end > 0 && end <= f.src.len() && f.src.byte(end - 1) == '?'
 }
 
 priv fn SourceFile.pending_call(f: SourceFile, c: u64) -> Inferred {
@@ -291,7 +299,8 @@ priv fn SourceFile.result_of(f: SourceFile, name: str, c: u64, hops: u64) -> (bo
         }
         is_declared = true
     }
-    (is_declared, result)
+    // Arity alone can't tell which overload to follow. Resolve the outer call first.
+    (is_declared, if result.pending != NONE { f.pending_call(c) } else { result })
 }
 
 /// Two identical result annotations in the same scope mean the same thing. A local declaration

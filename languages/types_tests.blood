@@ -56,7 +56,7 @@ priv fn pending_results(lang: Lang, code: str) -> str {
 }
 
 test "a pending result keeps the original call through copies and expression bodies" {
-    assert pending_results(.Kotlin, "val a = fetch()\nval b = a\nfun read() = b\nval c = read()") == "a: fetch, b: fetch, read: fetch, c: fetch"
+    assert pending_results(.Kotlin, "val a = fetch()\nval b = a\nfun read() = b\nval c = read()") == "a: fetch, b: fetch, read: fetch, c: read"
     assert pending_results(.Swift, "let a = try await fetch()\nlet b = a") == "a: fetch, b: fetch"
     assert pending_results(.Kotlin, "fun read(repo: Repo) = repo.fetch()\nval a = missing.fetch()") == "read: fetch"
 }

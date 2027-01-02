@@ -166,6 +166,20 @@ priv fn sides(a: Atom) -> (Marks, Marks) {
     }
 }
 
+/// Only properties and functions have inferred types. A positive constraint such as
+/// `Fun has parameter Param` can rule both out, even when the comparison comes first.
+pub fn may_infer_result(conditions: Vec<Condition>) -> bool {
+    any_atom(conditions, { a =>
+        if !(a.verb is .Typed | .Returns) {
+            return false
+        }
+        !conditions.any({ c => c is .Test(t) && (
+            (t.subject == a.subject && !sides(t).0.has(PROPERTY) && !sides(t).0.has(FUNCTION)) ||
+            (t.object == a.subject && !sides(t).1.has(PROPERTY) && !sides(t).1.has(FUNCTION))
+        ) })
+    })
+}
+
 priv fn Sense.narrow(mut s: Sense, p: Program, d: u64, line: u64, mut could: Vec<Marks>, variable: u64, to: Marks) {
     let left = could[variable].both(to)
     if left == NO_MARKS && could[variable] != NO_MARKS && s.problem is .None {

@@ -233,7 +233,7 @@ pub fn Program.run_only(mut p: Program, rules: Vec<u64>) {
         }
         for v in d.variants {
             followed_rules(v.conditions, mut follows)
-            if d.texts.is_empty() && any_atom(v.conditions, { a => a.verb is .Typed | .Returns }) {
+            if d.texts.is_empty() && may_infer_result(v.conditions) {
                 for lang in [Lang.Kotlin, Lang.Swift] {
                     if (v.lang is .None || v.lang == .Some(lang)) && !p.inferred_in.contains(lang) {
                         p.inferred_in.push(lang)
@@ -733,6 +733,8 @@ pub struct Glance {
     results: Map<str, u64> = Map.new()
     /// A comparison reached only after resolving an alias could ask about a call.
     may_infer: bool = false
+    /// False if lookup might need receiver types, or if a call can expose another name.
+    simple_calls: bool = false
     path: str
     lang: Lang
     package: str
@@ -782,6 +784,28 @@ pub fn Program.glance(p: Program, f: SourceFile, rules: Vec<u64>, mut answers: A
         out.take_asked(answers)
     }
     out
+}
+
+/// A free call at file scope can't have an implicit receiver. All its possible targets,
+/// including other overloads and shadowing declarations, have to mention its name.
+pub fn SourceFile.has_simple_calls(f: SourceFile, results: Map<str, u64>) -> bool {
+    let (first, last) = f.places(CALL)
+    for i in first..last {
+        let c = f.at_place(i)
+        let name = f.entities[c].name
+        if f.has_part(c, RECEIVER) || name.contains(".") || !results.contains(name) {
+            return false
+        }
+        let parent = f.entities[c].parent()
+        while parent != NONE {
+            let kind = f.entities[parent].kind()
+            if HOME_MARKS.has(kind) || kind == LAMBDA || (kind == FUNCTION && f.has_part(parent, RECEIVER)) {
+                return false
+            }
+            parent = f.entities[parent].parent()
+        }
+    }
+    true
 }
 
 /// Takes what's been asked about the file so far. Rules can ask more after the glance.

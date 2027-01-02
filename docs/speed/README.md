@@ -5,6 +5,10 @@ Set `MOP` to this folder.
 
 ## Type resolution
 
+Run `python3 "$MOP/call_results.py" ./mop-before ./mop-after` to measure a single-file `mop find` query as unrelated
+Kotlin files are added. It measures a missing call, a call with a result in `Api.kt`, and a literal. Each row gives the
+first run with an empty mop cache, the median of five warm runs (including startup), and the number of findings.
+
 Run `python3 "$MOP/type_resolution.py" ./mop-before ./mop-after` with release binaries that resolve aliases.
 It checks the exact findings and reports median wall time in milliseconds over five runs after warm-up.
 In Swift, the same generic aliases are declared inside structs, in extensions, then in extensions with the same alias

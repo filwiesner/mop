@@ -1,5 +1,79 @@
 namespace mop
 
+test "a repeated free call search only indexes candidates and sees edits and shadowing" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.with_prefix("mop")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = portable(dir.path())
+        let cache = std.path.join(root, "cache")
+        let use = std.path.join(root, "Use.kt")
+        std.sys.Fs.make_dir_all(std.path.join(root, ".mop"))?
+        std.sys.write_text(use, "val item = load()")?
+        for i in 0..40 {
+            std.sys.write_text(std.path.join(root, "Other$i.kt"), "class C$i { fun other(): Int = 0 }")?
+        }
+        let rule = "rule team.text {\nfiled 2026-12-31\nreason \"r\"\nwhen kotlin {\nProp is property\nProp typed \"String\"\n}\ninfo at Prop \"m\"\nkotlin { bad \"x\" }\n}"
+        let place = locate(root, "Use.kt")?
+        let asked: Set<str> = Set.new()
+        let _ = asked.insert(use.clone())
+        let running = Running { kotlin: [0], swift: [], from_afar: [], anchored: Set.new() }
+        let steps: Vec<(str, u64)> = [("fun noop(): String = \"\"", 0), ("fun load(): String = \"\"", 1), ("fun noop(): String = \"\"", 0)]
+        for (code, hits) in steps {
+            std.sys.write_text(std.path.join(root, "Other0.kt"), code)?
+            let p = Program.link(parse_definitions(rule)?)?
+            p.run_only([0])
+            assert scan(p.clone(), place, [], false, cache)?.hits.len() == hits
+            let selected = read_for(mut p, place, [use.clone()], asked, running, cache)
+            assert selected.learning is .Some(_)
+            assert p.number_of("Use.kt") != NONE
+            assert (p.number_of("Other0.kt") != NONE) == (hits == 1)
+            assert p.calls.functions.len() == hits
+            for i in 1..40 {
+                assert p.number_of("Other$i.kt") == NONE
+            }
+        }
+        std.sys.write_text(std.path.join(root, "Other0.kt"), "fun load(): Label = \"\"")?
+        std.sys.write_text(std.path.join(root, "Other1.kt"), "typealias Label = String")?
+        let p = Program.link(parse_definitions(rule)?)?
+        assert scan(p.clone(), place, [], false, cache)?.hits.len() == 1
+        std.sys.write_text(std.path.join(root, "Other2.kt"), "class Label")?
+        assert scan(p, place, [], false, cache)?.hits.is_empty()
+    }
+}
+
+test "a type comparison confined to parameters doesn't need function signatures" {
+    let f = read_code(.Kotlin, "Use.kt", "fun f(x: String) = load()", false)
+    for condition in ["Param is parameter\nParam typed \"String\"", "Fun is function\nFun has parameter Param\nParam returns \"String\""] {
+        let p = Program.link(parse_definitions("rule team.text {\nfiled 2026-12-31\nreason \"r\"\nwhen kotlin {\n$condition\n}\ninfo at Param \"m\"\nkotlin { bad \"x\" }\n}")?)?
+        p.run_only([0])
+        assert p.glance(f, [0], mut Answers.new()).calls.is_empty()
+    }
+}
+
+test "a pending local expression body doesn't bypass a better overload in another file" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let files: Vec<(str, str)> = [
+            ("app/Use.kt", "fun pick(x: Int) = load()\nval item = pick(\"x\")")
+            ("api/Api.kt", "fun load(): String = \"\"\nfun pick(x: String): Boolean = true")
+        ]
+        assert same_either_way(files, ["Found is property\n$c" for c in [
+            "Found typed \"Boolean\"", "Found typed \"String\"", "not Found typed \"Boolean\"", "not Found typed \"String\""
+        ]])? == ["app/Use.kt:2", "", "", "app/Use.kt:2"]
+    }
+}
+
+test "a safe call stays nullable through whitespace and an unknown library result" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let files: Vec<(str, str)> = [
+            ("app/Use.kt", "val label = clean(null)\nfun f(repo: Repo?) {\nval a = repo?.fetch()\nval b = repo?. fetch()\n}")
+            ("api/Api.kt", "fun clean(s: String?) = s?.trim()\nclass Repo { fun fetch(): String = \"\" }")
+        ]
+        assert same_either_way(files, ["Found is property\n$c" for c in [
+            "Found typed nullable", "not Found typed nullable", "Found typed \"String\"", "Found returns nullable"
+        ]])? == ["app/Use.kt:1 app/Use.kt:3 app/Use.kt:4", "", "app/Use.kt:3 app/Use.kt:4", ""]
+    }
+}
+
 test "a call behind a successful alias comparison also works in a single-file scan" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
         let files: Vec<(str, str)> = [
