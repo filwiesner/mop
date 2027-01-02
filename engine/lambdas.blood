@@ -16,7 +16,7 @@ const LIBRARY_THIS: str = " launch async withContext withTimeout withTimeoutOrNu
 const LIBRARY_NAMES: str = " toString hashCode equals launch async cancel ensureActive produce actor plus newCoroutineContext emit emitAll advanceUntilIdle advanceTimeBy runCurrent weight align alignBy alignByBaseline matchParentSize item items itemsIndexed stickyHeader "
 
 /// Whether the call is in an anonymous object, or in a lambda with another `this`, and could be to something of that.
-pub fn Search.has_other_this(s: Search) -> bool {
+pub fn Search.has_other_this(s: Search, mut sought: Vec<str>) -> bool {
     let f = s.f
     if f.lang != .Kotlin {
         return false
@@ -24,7 +24,7 @@ pub fn Search.has_other_this(s: Search) -> bool {
     let at = s.nesting[s.c]
     while at != NONE && !HOME_MARKS.has(f.entities[at].kind()) {
         let one = f.entities[at]
-        if one.kind() == LAMBDA && !s.keeps_this(at) {
+        if one.kind() == LAMBDA && (s.is_user_sought(at, mut sought) || !s.keeps_this(at)) {
             return true
         }
         if one.kind() == FUNCTION && !one.is(LOCAL) {
@@ -37,6 +37,22 @@ pub fn Search.has_other_this(s: Search) -> bool {
         at = s.nesting[at]
     }
     s.has_unnamed && f.has_unnamed_receiver(if at == NONE { 0 } else { f.entities[at].at() }, f.entities[s.c].at())
+}
+
+/// Whether nobody has looked yet for the function that lambda `l` is given to, or for what this depends on then.
+priv fn Search.is_user_sought(s: Search, l: u64, mut sought: Vec<str>) -> bool {
+    let f = s.f
+    let user = f.entities[l].inside()
+    if user != NONE && f.entities[user].kind() == ARGUMENT {
+        user = f.entities[user].inside()
+    }
+    if user == NONE || f.entities[user].kind() != CALL {
+        return false
+    }
+    if s.p.is_sought(f.lang, f.names_behind(f.entities[user].name), mut sought) {
+        return true
+    }
+    is_listed(LIBRARY_THIS, f.declared_name(f.entities[user].name)) && s.p.is_sought(f.lang, s.p.calls.extended_by(s.key), mut sought)
 }
 
 /// Whether everything with the name is in a type around the call, or in nothing.

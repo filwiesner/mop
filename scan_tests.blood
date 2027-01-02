@@ -252,13 +252,13 @@ test "a large file that was searched and then changed isn't used" {
             }
             std.sys.write_text(full, code)?
             let found = search(full, true)
-            assert types_in(root, found) is .Ok(.Some(_))
+            assert found.part(root, []) is .Ok(.Some(_))
             std.sys.write_text(full, "${code}class Other\n")?
             // What was kept still goes with the rest.
-            assert types_in(root, found).is_err() == is_large
+            assert found.part(root, []).is_err() == is_large
             std.sys.Fs.remove(full)?
-            assert types_in(root, found).is_err() == is_large
-            assert search(full, true).is_known
+            assert found.part(root, []).is_err() == is_large
+            assert search(full, true).is_gone
         }
     }
 }

@@ -55,7 +55,12 @@ pub fn declared_in(text: [u8], lang: Lang) -> Vec<u64> {
         }
         before = 'a'
     }
-    out
+    // There are thousands of these at the same time.
+    let exact: Vec<u64> = Vec.with_capacity(out.len())
+    for n in out {
+        exact.push(n)
+    }
+    exact
 }
 
 priv fn is_plain(c: u8) -> bool {
@@ -134,7 +139,7 @@ priv fn add_names(mut out: Vec<u64>, text: [u8], from: u64, is_open: bool) {
         match c {
             ' ' | '\t' | '\r' => continue
             '\n' => {
-                if has_name && depth == 0 && before != '.' {
+                if has_name && depth == 0 && before != '.' && !goes_on(text, at) {
                     return
                 }
                 continue
@@ -200,6 +205,23 @@ priv fn add_names(mut out: Vec<u64>, text: [u8], from: u64, is_open: bool) {
         }
         before = c
     }
+}
+
+/// Whether what a declaration is on goes on after a line, as in `fun Row` and then `.edit()`.
+priv fn goes_on(text: [u8], from: u64) -> bool {
+    let at = from
+    while at < text.len() {
+        if is_space(text[at]) {
+            at += 1
+        } else if text[at] == '/' && at + 1 < text.len() && text[at + 1] == '/' {
+            at = std.bytes.find_byte(text, at, text.len(), '\n')
+        } else if text[at] == '/' && at + 1 < text.len() && text[at + 1] == '*' {
+            at = after_comment(text, at + 2)
+        } else {
+            return text[at] is '.' | '?' | '<'
+        }
+    }
+    false
 }
 
 priv fn add_part(mut out: Vec<u64>, name: [u8]) {

@@ -21,11 +21,16 @@ pub enum Value {
 
 /// What a file tells others about its functions and types.
 pub struct FileCalls {
+    /// The number of the file, once it has one.
+    file: u64 = NONE
+    lang: Lang
     types: Vec<TypeFacts> = []
     /// With their names.
     functions: Vec<(str, Signature)> = []
     /// Properties that aren't local, and the type they're in, or `NONE`. They can hold a function.
     properties: Vec<(str, u64)> = []
+    /// What the functions that were left out of `functions` extend.
+    extended: Vec<str> = []
     /// Functions around the place where the parser lost track. Some may be missing from `functions`.
     unread: Vec<str> = []
     /// Names of type aliases, and of Swift's associated types.
@@ -150,22 +155,24 @@ pub fn SourceFile.type_path(f: SourceFile, e: u64) -> str {
     out
 }
 
-/// What this file tells others.
-priv fn calls_in(f: SourceFile) -> FileCalls {
-    let out = FileCalls { imports: if f.lang == .Kotlin { f.imports.clone() } else { [] }, aliases: f.type_aliases.clone() }
+/// What this file tells others. Of its functions and properties, that can be only the ones with these names.
+priv fn calls_in(f: SourceFile, only: Option<Set<str>> = .None) -> FileCalls {
+    let out = FileCalls { lang: f.lang, imports: if f.lang == .Kotlin { f.imports.clone() } else { [] }, aliases: f.type_aliases.clone() }
     if f.error_at is .Some(_) {
         out.unread = declared_words(f.src, if f.lang == .Kotlin { "fun" } else { "func" })
         out.aliases.append_move(declared_words(f.src, "typealias"))
     }
     // All files have these in memory at the same time, so there's no room for more in them.
-    let (first, last) = f.places(FUNCTION)
-    out.functions = Vec.with_capacity(last - first)
+    let functions: u64 = 0
     let held: u64 = 0
     for one in f.entities {
-        if one.is(PROPERTY) && !one.is(LOCAL) {
+        if one.kind() == FUNCTION && is_among(only, one.name) {
+            functions += 1
+        } else if one.is(PROPERTY) && !one.is(LOCAL) && is_among(only, one.name) {
             held += 1
         }
     }
+    out.functions = Vec.with_capacity(functions)
     out.properties = Vec.with_capacity(held)
     for e in 0..f.entities.len() {
         let one = f.entities[e]
@@ -195,12 +202,20 @@ priv fn calls_in(f: SourceFile) -> FileCalls {
                 companion_of: if f.has_modifier(e, "companion") { one.parent() } else { NONE }
             })
         } else if kind == FUNCTION {
-            out.functions.push((one.name.clone(), f.signature(e)))
-        } else if one.is(PROPERTY) && !one.is(LOCAL) {
+            if is_among(only, one.name) {
+                out.functions.push((one.name.clone(), f.signature(e)))
+            } else if f.part_of(e, RECEIVER) != NONE {
+                out.extended.push(f.entities[f.part_of(e, RECEIVER)].name.clone())
+            }
+        } else if one.is(PROPERTY) && !one.is(LOCAL) && is_among(only, one.name) {
             out.properties.push((one.name.clone(), one.parent()))
         }
     }
     out
+}
+
+priv fn is_among(names: Option<Set<str>>, name: str) -> bool {
+    if names is .Some(all) { all.contains(name) } else { true }
 }
 
 /// The next thing that's in the same thing as `e`, without going through what's in `e`.

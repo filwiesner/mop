@@ -50,7 +50,6 @@ optionals/a.swift:26:8 edit: it is to a.swift 13:8, and mop says unknown
 optionals/a.swift:28:9 edit: it is to a.swift 2:8, and mop says unknown
 optionals/a.swift:29:8 draw: it is to a.swift 17:8, and mop says unknown
 optionals/a.swift:31:14 edit: it is to a.swift 13:8, and mop says unknown
-optionals/a.swift:32:15 edit: it is to a.swift 2:8, and mop says unknown
 optionals/a.swift:33:10 draw: it is to a.swift 17:8, and mop says unknown
 optionals/a.swift:35:8 edit: it is to a.swift 2:8, and mop says unknown
 optionals/a.swift:39:22 edit: it is to a.swift 2:8, and mop says unknown

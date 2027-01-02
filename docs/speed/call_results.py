@@ -1,12 +1,15 @@
-"""Time single-file queries about types while unrelated files are added, including CLI startup. Nothing is cached by mop.
+"""Time queries about types in one file and in a whole project while unrelated files are added, including CLI startup, and
+measure their memory. Nothing is cached by mop.
 
 Every binary runs each case on the same files. `opens` is a control that #72 and later answer by looking for aliases in the
 whole project, so it shows what opening the files costs on its own."""
 
 import argparse
+import os
 from pathlib import Path
 from statistics import median
 import subprocess
+import sys
 from tempfile import TemporaryDirectory
 from time import perf_counter
 
@@ -51,6 +54,16 @@ CASES = [
     ("comments", "kt", "val item = commented()", 0),
     ("common-name", "kt", "val item = method1(1)", 0),
     ("compose", "kt", COMPOSE, 1),
+    # The file with `loadNext` also has a function that leads to a name that all files declare.
+    ("hit-next-to-common", "kt", "val item = loadNext()", 1),
+    ("hit-over-common", "kt", "val item = load()\nfun unused(c: Class1) = c.method1(1)", 1),
+    # Nothing in another file can be meant by these.
+    ("local-private", "kt", 'private fun load(): String = ""\nval item = load()', 1),
+    ("local-member", "kt", 'class Use { private fun load(x: Int): String = ""\nval item = load(1) }', 1),
+    # Something in another file can.
+    ("local-overload", "kt", 'private fun load(x: Int): String = ""\nval item = load(1)', 1),
+    ("argument", "kt", "val name = load()\nval item = convert(name)\nval other = convert(1)", 2),
+    ("large", "kt", "val item = load()\nclass Use {\n" + "".join(f"fun other{i}(x: Int) {{ println(x) }}\n" for i in range(5000)) + "}", 1),
     ("swift-miss", "swift", "let item = missing()", 0),
     ("swift-hit", "swift", "let item = load()", 1),
     ("swiftui", "swift", SWIFTUI, 1),
@@ -60,6 +73,8 @@ API = {
 fun relay() = load()
 fun commented(): Int = 1
 fun loadLabel(): String = ""
+fun convert(x: String): String = x
+fun convert(x: Int): Int = x
 open class Base { fun inherited(): String = "" }
 interface Repo { fun fetch(): String }
 """,
@@ -67,6 +82,17 @@ interface Repo { fun fetch(): String }
 func loadLabel() -> String { "" }
 """,
 }
+
+# `Api.kt` leads nowhere else, so this has its own file.
+NEXT = """fun loadNext(): String = ""
+fun unused(c: Class1) = c.method1(1)
+"""
+# Name, what one more file for each class has, and how many properties in the project are a `String`, by the number of classes.
+FULL = [
+    ("full-literal", lambda i: f"val literal{i} = 1", lambda n: 0),
+    ("full-calls", lambda i: f"val called{i} = load()", lambda n: n),
+    ("full-members", lambda i: f"fun f{i}(c: Class{i}) {{ val called = c.method1(1) }}", lambda n: 0),
+]
 
 
 def unrelated(i, ending):
@@ -78,16 +104,39 @@ def unrelated(i, ending):
 
 
 def check(binary, root, path):
+    """Milliseconds, peak memory in MB and the number of findings."""
+    read, write = os.pipe()
     start = perf_counter()
-    result = subprocess.run([binary, "find", path, "Prop is property", 'Prop typed "String"'], cwd=root, capture_output=True, check=True)
-    return 1000 * (perf_counter() - start), len(result.stdout.splitlines())
+    process = subprocess.Popen([binary, "find", path, "Prop is property", 'Prop typed "String"'], cwd=root, stdout=write, stderr=subprocess.DEVNULL)
+    os.close(write)
+    with os.fdopen(read, "rb") as out:
+        found = len(out.read().splitlines())
+    _, status, usage = os.wait4(process.pid, 0)
+    ms = 1000 * (perf_counter() - start)
+    process.returncode = os.waitstatus_to_exitcode(status)
+    if process.returncode != 0:
+        raise SystemExit(f"{binary} failed on {path}")
+    return ms, usage.ru_maxrss / (1_000_000 if sys.platform == "darwin" else 1000), found
+
+
+def measure(case, count, binaries, root, path, wanted, runs):
+    """Prints the medians of each binary, which take turns. The first run of each isn't counted."""
+    samples = [[] for _ in binaries]
+    for i in range(runs + 1):
+        for j in range(len(binaries)):
+            k = (i + j) % len(binaries)
+            samples[k].append(check(binaries[k], root, path))
+    print(case, count, *(f"{median(x[0] for x in s[1:]):.2f},{median(x[1] for x in s[1:]):.1f},{s[0][2]}" for s in samples), sep=",", flush=True)
+    if samples[-1][0][2] != wanted:
+        raise SystemExit(f"The last binary found {samples[-1][0][2]} in {case} and not {wanted}")
 
 
 def compare(root, binaries, sizes, runs):
     (root / ".mop").mkdir()
     for ending, code in API.items():
         (root / f"Api.{ending}").write_text(code)
-    print("case,files," + ",".join(f"{b.parent.name}/{b.name}_ms,found" for b in binaries))
+    (root / "Next.kt").write_text(NEXT)
+    print("case,files," + ",".join(f"{b.parent.name}/{b.name}_ms,mb,found" for b in binaries))
     previous = 0
     for count in sizes:
         for i in range(previous, count):
@@ -97,18 +146,8 @@ def compare(root, binaries, sizes, runs):
         for case, ending, code, wanted in CASES:
             path = root / f"Use.{ending}"
             path.write_text(code)
-            samples = [[] for _ in binaries]
-            found = [0 for _ in binaries]
-            # The first run of each isn't counted.
-            for i in range(runs + 1):
-                for j in range(len(binaries)):
-                    k = (i + j) % len(binaries)
-                    ms, found[k] = check(binaries[k], root, path.name)
-                    samples[k].append(ms)
+            measure(case, count, binaries, root, path.name, wanted, runs)
             path.unlink()
-            print(case, count, *(f"{median(s[1:]):.2f},{n}" for s, n in zip(samples, found)), sep=",", flush=True)
-            if found[-1] != wanted:
-                raise SystemExit(f"The last binary found {found[-1]} in {case} and not {wanted}")
         # A different file with another question each time.
         for k, binary in enumerate(binaries):
             times = []
@@ -118,6 +157,14 @@ def compare(root, binaries, sizes, runs):
                 times.append(check(binary, root, path.name)[0])
                 path.unlink()
             print("successive", count, f"{binary.parent.name}/{binary.name}", f"{median(times[1:]):.2f}", sep=",", flush=True)
+        (root / "more").mkdir()
+        for case, code, wanted in FULL:
+            for i in range(count):
+                (root / "more" / f"More{i}.kt").write_text(code(i))
+            measure(case, count, binaries, root, ".", wanted(count), runs)
+        for path in (root / "more").iterdir():
+            path.unlink()
+        (root / "more").rmdir()
 
 
 if __name__ == "__main__":

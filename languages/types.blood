@@ -41,6 +41,8 @@ pub struct Inferred {
     pending: u64 = NONE
     /// What the code around that call makes of its result, whatever function it is to.
     after: Nullability = .AsWritten
+    /// The calls in functions of this file that what it says comes from, which can depend on other files too.
+    behind: Vec<u64> = []
 }
 
 /// Goes on with what the code around something makes of it.
@@ -198,7 +200,7 @@ pub fn SourceFile.type_of_call(f: SourceFile, c: u64, user: u64, hops: u64, know
     f.call_type_at(c, user, hops, known).name
 }
 
-priv fn SourceFile.call_type_at(f: SourceFile, c: u64, user: u64, hops: u64, known: Libraries) -> Inferred {
+pub fn SourceFile.call_type_at(f: SourceFile, c: u64, user: u64, hops: u64, known: Libraries) -> Inferred {
     let name = f.entities[c].name.clone()
     let has_receiver = f.has_part(c, RECEIVER)
     let is_init = f.lang == .Swift && name.ends_with(".init")
@@ -277,7 +279,7 @@ priv fn SourceFile.library_result(f: SourceFile, type: str, name: str, c: u64, k
 
 /// What call `c` gives, with what this file says about that so far.
 priv fn SourceFile.pending_call(f: SourceFile, c: u64, known: Inferred) -> Inferred {
-    let out = Inferred { name: known.name.clone(), origin: known.origin, nullability: known.nullability }
+    let out = Inferred { name: known.name.clone(), origin: known.origin, nullability: known.nullability, behind: known.behind.clone() }
     if f.entities[c].kind() == CALL && !last_segment(f.entities[c].name).is_empty() && f.may_resolve(c) {
         out.pending = c
         out.goes_through(if f.is_safe_call(c) { .Always } else { .AsWritten })
@@ -328,6 +330,7 @@ priv fn SourceFile.result_of(f: SourceFile, name: str, c: u64, hops: u64, known:
     let given = f.given_to(c, takes.any({ t => t.any({ x => x.value != .Other }) }), known, hops)
     let is_first = true
     let result = Inferred {}
+    let behind: Vec<u64> = []
     for i in 0..same.len() {
         // Another one with the name can be in another file.
         if !given.fits(f.lang, takes[i]) {
@@ -335,6 +338,10 @@ priv fn SourceFile.result_of(f: SourceFile, name: str, c: u64, hops: u64, known:
         }
         // What an extension is called on isn't known.
         let one = if f.has_part(same[i], RECEIVER) || hops == 0 { Inferred {} } else { f.type_at_origin(same[i], hops, known) }
+        if one.pending != NONE {
+            behind.push(one.pending)
+            behind.append_move(one.behind.clone())
+        }
         if is_first {
             result = one
         } else if one.name != result.name {
@@ -348,6 +355,7 @@ priv fn SourceFile.result_of(f: SourceFile, name: str, c: u64, hops: u64, known:
             break
         }
     }
+    result.behind = behind
     (true, f.pending_call(c, result))
 }
 

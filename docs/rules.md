@@ -400,6 +400,7 @@ fun load() = listOf("a", "b")       // returns "List"
 - `load` above can be in another project file. When [the call is unambiguous](#from-a-call-to-its-function),
   `typed` and `returns` use the declared result type (including aliases) or infer it from a simple Kotlin
   expression body. They follow only short chains of calls and don't substitute argument types for type parameters.
+  When it isn't clear, the type is only known if the file has a function for it and no other file has one that could fit.
 - For functions of other libraries, [declare what they return](libraries.md).
 - Anything that isn't clear has no type, such as an `if` or a chain of calls.
 - That's why `not Property typed "Foo"` is also true when the type isn't known. To report something because of the type
@@ -643,6 +644,7 @@ not Helper contains call Log
 ```
 
 `mop` can pick the wrong function when a library has one with the same name, because it only reads the project's own code.
+It doesn't when [the library's function is declared](libraries.md): if both fit and no import decides, neither is picked.
 It also doesn't know which files belong to one module or target.
 
 - Creating something, as in `Editor()`, isn't a call to a function, and neither is `::edit`.

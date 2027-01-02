@@ -12,27 +12,27 @@ test "only files that could declare something a call needs are parsed" {
         }
         std.sys.write_text(std.path.join(root, "Base.kt"), "open class Base : Root()")?
         std.sys.write_text(std.path.join(root, "Root.kt"), "open class Root { fun load() = make() }")?
-        let asked: Set<str> = Set.new()
-        let _ = asked.insert(use.clone())
         std.sys.write_text(use, "")?
         let place = locate(root, "Use.kt")?
-        let running = Running { kotlin: [0], swift: [], from_afar: [], anchored: Set.new() }
         let cases: Vec<(str, Vec<str>)> = [
             ("val item = missing()", [])
             ("fun unrelated() { println(1) }\nclass A { val item = missing() }", [])
             ("class A : Base() {\nfun unrelated() { println(1) }\nval item = load()\n}", ["Api.kt", "Base.kt", "Root.kt"])
             ("class A {\ncompanion object { val item = make() }\n}", ["Api.kt"])
+            ("private fun other(): String = \"\"\nval item = other()", [])
         ]
-        std.sys.write_text(std.path.join(root, "Api.kt"), "fun make(): String = \"\"")?
+        // `unused` calls what all the others declare, which nothing asks about.
+        std.sys.write_text(std.path.join(root, "Api.kt"), "fun make(): String = \"\"\nfun unused(c: C1) = c.other()")?
         for (code, needed) in cases {
             std.sys.write_text(use, code)?
             let p = Program.link(parse_definitions(rules_for(["Found is property\nFound typed \"String\""]))?)?
-            p.run_only([0])
-            assert scan(p.clone(), place, [], false)?.hits.len() == (if needed.is_empty() { 0 } else { 1 })
-            let sources = read_for(mut p, place, [use.clone()], asked, running)
-            assert sources.learning is .Some(_)
-            let read = [f.clone() for f in p.numbers.keys_view() if f != "Use.kt"]
+            let found = scan(p, place, [], false)?
+            assert found.hits.len() == (if code.contains("item = missing") { 0 } else { 1 })
+            let read = found.needed.clone()
             read.sort()
+            if read != needed {
+                let _ = dbg("$code needs ${std.text.join(read, " ")}")
+            }
             assert read == needed
         }
     }
@@ -303,6 +303,134 @@ test "a call in another file can be to a library, unless the project has its own
         for (api, other, is_user) in [("func load() -> Member { y }", "let y = 1", true), ("func load() -> Member { y }", "struct Member {}", false)] {
             let said = found_everywhere(root, "Found is property\nFound named \"x\"\nFound typed \"Lib.User\"", "", swift, [("a.swift", "let x = load()"), ("b.swift", "import Lib\n$api"), ("c.swift", other.clone())])?
             assert said.is_empty() != is_user
+        }
+    }
+}
+
+/// Conditions that say what type `name` has: a `String`, `Int`, `Boolean` or `Double`, and not any of those.
+priv fn types_asked(name: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for type in ["String", "Int", "Boolean", "Double"] {
+        out.push("Found is property\nFound named \"$name\"\nFound typed \"$type\"")
+        out.push("Found is property\nFound named \"$name\"\nnot Found typed \"$type\"")
+    }
+    out
+}
+
+/// Which of those are true when its type is `type`, or nothing when that isn't known.
+priv fn answers_for(type: str, at: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for one in ["String", "Int", "Boolean", "Double"] {
+        out.push(if one == type { at.clone() } else { "" })
+        out.push(if one == type { "" } else { at.clone() })
+    }
+    out
+}
+
+test "what this file says about an argument doesn't rule out an overload before its own call is settled" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        for (use, api, type) in [
+            ("fun pick(x: Int = 0): String = \"\"\nfun pick(x: Boolean): Boolean = x\nval a = pick()\nval item = convert(a)", "fun pick(): Int = 1\nfun convert(x: String): Boolean = true\nfun convert(x: Int): Double = 1.0", "Double")
+            // Nothing else has a `pick`, so this file is right about it.
+            ("fun pick(x: Int = 0): String = \"\"\nfun pick(x: Boolean): Boolean = x\nval a = pick()\nval item = convert(a)", "fun convert(x: String): Boolean = true\nfun convert(x: Int): Double = 1.0", "Boolean")
+            // The result of a function in another file can be known only there.
+            ("fun f() {}\nfun g() {}\nval a = pick()\nval item = convert(a)", "fun pick() = other()\nfun other() = 1\nfun convert(x: String): Boolean = true\nfun convert(x: Int): Double = 1.0", "")
+        ] {
+            for folder in ["", "app/"] {
+                let files: Vec<(str, str)> = [("${folder}Use.kt", use.clone()), ("lib/Api.kt", api.clone())]
+                let found = same_either_way(files, types_asked("item"))?
+                assert found == answers_for(type, "${folder}Use.kt:4")
+            }
+        }
+        // Calls that rules follow go by the same.
+        let wrong = "rule team.r {\nfiled 2026-12-31\nreason \"r\"\nwhen {\nCall is call\nCall calls Target\nTarget is function\nTarget returns \"Boolean\"\n}\ninfo at Call \"m\"\nkotlin { bad \"x\" }\n}"
+        let p = Program.link(parse_definitions(wrong)?)?
+        p.run_only([0])
+        let files: Vec<SourceFile> = [
+            read_code(.Kotlin, "Use.kt", "fun pick(x: Int = 0): String = \"\"\nval a = pick()\nval item = convert(a)", false)
+            read_code(.Kotlin, "Api.kt", "fun pick(): Int = 1\nfun convert(x: String): Boolean = true\nfun convert(x: Int): Double = 1.0", false)
+        ]
+        p.learn(files)
+        assert p.run(0, files[0]).is_empty()
+    }
+}
+
+test "a call through a function in the same file still depends on what that one calls" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        for more in ["", "\nval unrelated = another()"] {
+            for (ext, use, api) in [
+                ("kt", "fun pick(x: Int = 0): String = \"\"\nfun relay() = pick()\nval item = relay()$more", "fun pick(): Boolean = true\nfun another(): Boolean = false")
+                ("kt", "class A { fun pick(x: Int = 0): String = \"\" }\nfun relay() = pick()\nval item = relay()$more", "fun pick(): Boolean = true\nfun another(): Boolean = false")
+                ("swift", "func pick(_ x: Int) -> String { \"\" }\nlet relay = pick(\"\")\nlet item = relay${more.replace("val", "let")}", "func pick(_ x: String) -> Boolean { true }\nfunc another() -> Boolean { false }")
+            ] {
+                let files: Vec<(str, str)> = [("app/Use.$ext", use.clone()), ("lib/Api.$ext", api.clone())]
+                let found = same_either_way(files, types_asked("item"))?
+                assert found == answers_for("Boolean", "app/Use.$ext:3")
+            }
+        }
+    }
+}
+
+test "a library's function and the project's are both possible when no import decides" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.with_prefix("mop")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = portable(dir.path())
+        let lib: Vec<(str, str)> = [("lib.kotlin.mop", "package lib\nclass User\nfun pick(x: String): User")]
+        for (use, other, type) in [
+            ("import lib.*\nimport other.*\nval x = pick(\"x\")", "package other\nfun pick(x: Any): Int = 1", "")
+            ("import lib.*\nimport other.*\nval x = pick()", "package other\nfun pick(): Int = 1", "Int")
+            // Only the name is compared here, so the project's could still be meant.
+            ("import lib.*\nimport other.*\nval x = pick(\"x\")", "package other\nfun pick(): Int = 1", "")
+            ("import lib.*\nimport other.pick\nval x = pick(\"x\")", "package other\nfun pick(x: Any): Int = 1", "Int")
+            ("import lib.pick\nimport other.*\nval x = pick(\"x\")", "package other\nfun pick(x: Any): Int = 1", "lib.User")
+            ("import lib.*\nval x = pick(\"x\")", "package app\nfun pick(x: Any): Int = 1", "Int")
+        ] {
+            for asked in ["Int", "lib.User"] {
+                for (condition, expected) in [("Found typed \"$asked\"", asked == type), ("not Found typed \"$asked\"", asked != type)] {
+                    let said = found_everywhere(root, "Found is property\nFound named \"x\"\n$condition", "", lib, [("a.kt", "package app\n$use"), ("b.kt", other.clone())])?
+                    if said.is_empty() == expected {
+                        let _ = dbg("$use | $other | $condition: $said")
+                    }
+                    assert said.is_empty() != expected
+                }
+            }
+        }
+    }
+}
+
+test "a declaration is found however it's laid out, and a companion through its own name" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let cases: Vec<Vec<(str, str)>> = [
+            [("app/Use.kt", "class Repo\nval item = Repo().load()"), ("lib/Api.kt", "fun Repo\n    .load(): String = \"\"")]
+            [("app/Use.kt", "class Repo\nval item = Repo().load()"), ("lib/Api.kt", "fun Repo // one\n\n    /* two */ .load(): String = \"\"")]
+            [("app/Use.kt", "class Repo\nval item = Repo().load()"), ("lib/Api.kt", "fun\n    Repo\n    .\n    load(): String = \"\"")]
+            [("app/Use.kt", "import api.Screen.Factory as F\nval item = F.load()"), ("api/Screen.kt", "package api\nclass Screen { companion object Factory : Middle() }"), ("api/Middle.kt", "package api\nopen class Middle : Base()"), ("lib/Base.kt", "package api\nopen class Base { fun load(): String = \"\" }")]
+            [("app/Use.kt", "import api.Screen\nval item = Screen.Factory.load()"), ("api/Screen.kt", "package api\nclass Screen { companion object Factory : Middle() }"), ("api/Middle.kt", "package api\nopen class Middle : Base()"), ("lib/Base.kt", "package api\nopen class Base { fun load(): String = \"\" }")]
+            [("app/Use.swift", "struct Repo {}\nlet item = Repo().load()"), ("lib/Api.swift", "extension Repo:\n    Loads {}"), ("lib/Loads.swift", "protocol Loads {}\nextension\n  Loads { func\n load() -> String { \"\" } }")]
+        ]
+        for files in cases {
+            assert same_either_way(files, types_asked("item"))? == answers_for("String", "${files[0].0}:2")
+        }
+    }
+}
+
+test "what this file says doesn't count when a member elsewhere could be meant" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        for (ext, use, other, type) in [
+            // `edit` can give the lambda any `this`, which could have its own `load`.
+            ("kt", "class Use(val store: Store) {\nprivate fun load(x: Any): String = \"\"\nfun go() = store.edit { val item = load(it) }\n}", "fun other(): Int = 1", "String")
+            ("kt", "class Use(val store: Store) {\nprivate fun load(x: Any): String = \"\"\nfun go() = store.edit { val item = load(it) }\n}", "class Other { fun load(): Int = 1 }", "String")
+            ("kt", "class Use(val store: Store) {\nprivate fun load(x: Any): String = \"\"\nfun go() = store.edit { val item = load(it) }\n}", "class Other { fun load(x: Any): Int = 1 }", "")
+            ("kt", "class Use(val store: Store) {\nprivate fun load(x: Any): String = \"\"\nfun go() = store.edit { val item = load(it) }\n}", "fun Other.load(x: Any): Int = 1", "")
+            ("kt", "class Use(val store: Store) {\nprivate fun load(x: Any): String = \"\"\nfun go() = store.edit { val item = load(it) }\n}", "class Other { private fun load(x: Any): Int = 1 }", "String")
+        ] {
+            let files: Vec<(str, str)> = [("app/Use.$ext", use.clone()), ("lib/Other.$ext", other.clone())]
+            let found = same_either_way(files, types_asked("item"))?
+            if found != answers_for(type, "app/Use.$ext:3") {
+                let _ = dbg("$use | $other: ${std.text.join(found, ", ")}")
+            }
+            assert found == answers_for(type, "app/Use.$ext:3")
         }
     }
 }

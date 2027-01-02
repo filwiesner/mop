@@ -7,6 +7,8 @@ pub struct Arguments {
     labels: Vec<str> = []
     /// Only when a function with the name can be told apart by them.
     values: Vec<Value> = []
+    /// The values that come from a call, by their places. Until it's clear which function that is to, they can be anything.
+    unsettled: Vec<(u64, Inferred)> = []
     lambdas: u64 = 0
 }
 
@@ -20,7 +22,14 @@ pub fn SourceFile.given_to(f: SourceFile, c: u64, is_asked: bool, known: Librari
         }
         if one.kind() == ARGUMENT {
             out.labels.push(one.name.clone())
-            out.values.push(if is_asked { f.value_given(i, known, hops) } else { .Other })
+            let value: Value = .Other
+            if is_asked {
+                match f.value_given(i, known, hops) {
+                    .Clear(one) => value = one
+                    .From(found) => out.unsettled.push((out.values.len(), found))
+                }
+            }
+            out.values.push(value)
         } else if one.kind() == LAMBDA {
             out.lambdas += 1
         }
@@ -28,24 +37,34 @@ pub fn SourceFile.given_to(f: SourceFile, c: u64, is_asked: bool, known: Librari
     out
 }
 
+priv enum Argument {
+    Clear(Value)
+    /// A variable with what a call gives.
+    From(Inferred)
+}
+
 /// What argument `a` is, as far as that's clear.
-priv fn SourceFile.value_given(f: SourceFile, a: u64, known: Libraries, hops: u64) -> Value {
+priv fn SourceFile.value_given(f: SourceFile, a: u64, known: Libraries, hops: u64) -> Argument {
     let one = f.entities[a]
     if one.is(STRING) {
-        return .Text
+        return .Clear(.Text)
     }
     if one.is(NUMBER) {
-        return .Number
+        return .Clear(.Number)
     }
     if one.is(BOOLEAN) {
-        return .Truth
+        return .Clear(.Truth)
     }
     let values = f.values_of(a)
     if hops == 0 || values.len() != 1 || f.entities[values[0]].kind() != REFERENCE {
-        return .Other
+        return .Clear(.Other)
     }
     let d = f.declaration_of(values[0])
-    if d == NONE || f.is_bound_in_code(f.entities[d].name, a, if d < a && f.entities[d].is(LOCAL) { f.entities[d].next() } else { 0 }) { .Other } else { value_of(basic_name(f.type_of(d, hops - 1, known), f.lang)) }
+    if d == NONE || f.is_bound_in_code(f.entities[d].name, a, if d < a && f.entities[d].is(LOCAL) { f.entities[d].next() } else { 0 }) {
+        return .Clear(.Other)
+    }
+    let found = f.type_at_origin(d, hops - 1, known)
+    if found.pending == NONE { .Clear(value_of(basic_name(found.name, f.lang))) } else { .From(found) }
 }
 
 /// Whether a parameter can be given this. Only texts, numbers and truth values are told apart.

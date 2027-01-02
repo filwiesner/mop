@@ -6,26 +6,21 @@ namespace mop
 /// Whether a comparison is true of a type that isn't written. The result of each function belongs to its own file, with the
 /// imports and aliases there.
 pub fn Program.inferred_fits(p: Program, a: Atom, f: SourceFile, found: Inferred, wants_result: bool, hops: u64, mut answers: Answers) -> bool {
-    if found.pending == NONE {
-        return p.known_fits(a, f, found, wants_result, mut answers)
-    }
-    if answers.is_early {
-        answers.ask_result(a, f, found)
+    let c = found.pending
+    if c == NONE {
         return p.known_fits(a, f, found, wants_result, mut answers)
     }
     let me = p.number_of(f.path)
-    if hops == 0 || me == NONE || !answers.may_read(1) {
+    if hops == 0 || (!answers.is_early && (me == NONE || !answers.may_read(1))) {
         return p.known_fits(a, f, found, wants_result, mut answers)
     }
-    let target = p.target_of(f, me, found.pending, me, mut answers)
+    let target = if answers.is_early { f.target_here(c, p.libraries, mut answers) } else { p.target_of(f, me, c, me, mut answers) }
     if target == NONE {
-        // What this file says only counts when no function in another one could be meant instead.
-        let is_open = match p.resolved_in(f, me, found.pending, mut answers) {
-            .To(_) | .Ambiguous => true
-            .Overloaded | .Unknown => false
+        if answers.is_early {
+            answers.ask_results(a, f, found)
+            return p.known_fits(a, f, found, wants_result, mut answers)
         }
-        let known = if is_open { Inferred { nullability: found.after } } else { found.clone() }
-        return p.known_fits(a, f, known, wants_result, mut answers)
+        return p.known_fits(a, f, p.without_target(f, me, found, mut answers), wants_result, mut answers)
     }
     let (home, fun) = p.at(f, target)
     let result = home.type_at_origin(fun, hops, p.libraries)
@@ -35,6 +30,65 @@ pub fn Program.inferred_fits(p: Program, a: Atom, f: SourceFile, found: Inferred
     } else {
         p.inferred_fits(a, home, result, wants_result, hops - 1, mut answers)
     }
+}
+
+/// What's left of `found` when nothing says which function its call is to. What the file itself says about that is only right
+/// when it couldn't be one from another file.
+priv fn Program.without_target(p: Program, f: SourceFile, me: u64, found: Inferred, mut answers: Answers) -> Inferred {
+    let c = found.pending
+    let called = f.entities[c].name.clone()
+    if p.is_part && p.libraries.comes_with_rules(f, called) {
+        let names = f.names_hiding(called)
+        names.append_move(f.names_behind(head_of(called)))
+        let _ = p.is_sought(f.lang, names, mut answers.sought)
+    }
+    let is_right = found.behind.is_empty() && !answers.is_cut && match p.resolved_in(f, me, c, mut answers) {
+        .Overloaded => true
+        // A library's function starts with a dot. Whether the project has its own is known by now.
+        .Unknown => found.name.starts_with(".") || !p.may_be_to_another(f, me, c)
+        .To(_) | .Ambiguous => false
+    }
+    if is_right { found.clone() } else { Inferred { nullability: found.after } }
+}
+
+/// Whether call `c` could be to a function in another file, when `resolve` couldn't tell.
+priv fn Program.may_be_to_another(p: Program, f: SourceFile, me: u64, c: u64) -> bool {
+    let name = last_segment(f.entities[c].name)
+    let .Some(same) = p.calls.functions.get_view("${f.lang.name()} $name") else { return false }
+    let given = f.given_to(c, true, p.libraries)
+    // A member or an extension could be reached through what a class extends or a lambda is on, and `resolve` couldn't rule it out.
+    same.any({ x =>
+        let package: view str = p.packages[x.file]
+        x.file != me && !x.is_hidden && !x.is_local && given.fits(f.lang, x.takes) &&
+            (x.home != NONE || !x.receiver.is_empty() || f.lang == .Swift || package == f.package || f.names(name, "$package.$name"))
+    })
+}
+
+/// The name of the type of something in file `f`, number `me`, once it's clear which functions the calls it comes from are to.
+/// Otherwise that's empty. With `is_basic`, it's only to tell texts, numbers and truth values apart, and then what a function
+/// in another file says it gives is enough.
+pub fn Program.settled_name(p: Program, f: SourceFile, me: u64, found: Inferred, is_basic: bool, hops: u64, mut answers: Answers) -> str {
+    let c = found.pending
+    if c == NONE || me == NONE {
+        return found.name.clone()
+    }
+    if hops == 0 {
+        return ""
+    }
+    let .To(target) = p.resolved_in(f, me, c, mut answers) else { return p.without_target(f, me, found, mut answers).name }
+    if target.file() == me {
+        return p.settled_name(f, me, f.type_at_origin(target.entity(), 3, p.libraries), is_basic, hops - 1, mut answers)
+    }
+    if is_basic {
+        for name in f.names_behind(f.entities[c].name) {
+            for x in p.calls.functions.get_view("${f.lang.name()} $name") ?? [] {
+                if x.file == target.file() && x.entity == target.entity() && x.gives is .Written(type, _) && !p.calls.aliases.contains("${f.lang.name()} $type") {
+                    return type.clone()
+                }
+            }
+        }
+    }
+    ""
 }
 
 /// The same, going by what one file and the libraries say.
@@ -68,29 +122,38 @@ priv fn Program.known_fits(p: Program, a: Atom, f: SourceFile, found: Inferred, 
 pub struct ResultAsked {
     /// The file doesn't say what the call gives, so they aren't true so far.
     unclear: u64 = 0
-    /// Its only function with the name answers them, unless another file has one too.
+    /// What the file says answers them, unless there's more than one function with the name.
     answered: u64 = 0
-    /// It has several with the name, and only looking at all of the project's tells which one it is.
-    unsure: u64 = 0
 }
 
 /// Remembers that what `a` says is only right if no other function can be what gives `found`.
-priv fn Answers.ask_result(mut answers: Answers, a: Atom, f: SourceFile, found: Inferred) {
-    let called = last_segment(f.entities[found.pending].name)
+priv fn Answers.ask_results(mut answers: Answers, a: Atom, f: SourceFile, found: Inferred) {
     let bit = a.question_bit()
-    let (from, to) = f.places(FUNCTION)
-    let is_alone = [i for i in from..to if f.entities[f.at_place(i)].name == called].len() == 1
-    for name in f.names_behind(called) {
-        let known = answers.results.lookup(name) ?? ResultAsked {}
-        if found.name.is_empty() {
-            known.unclear = known.unclear | bit
-        } else if is_alone {
-            known.answered = known.answered | bit
-        } else {
-            known.unsure = known.unsure | bit
+    let calls = found.behind.clone()
+    calls.push(found.pending)
+    for c in calls {
+        for name in f.names_behind(f.entities[c].name) {
+            let known = answers.results.lookup(name) ?? ResultAsked {}
+            if found.name.is_empty() {
+                known.unclear = known.unclear | bit
+            } else {
+                known.answered = known.answered | bit
+            }
+            answers.results.insert(name.clone(), known)
         }
-        answers.results.insert(name.clone(), known)
     }
+}
+
+/// The files that have the only function which a call in file `n` can be to, going by its name. Checking that one again is
+/// quicker when they're already there.
+pub fn Program.likely_homes(p: Program, n: u64, g: Glance) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for name in g.results.keys_view() {
+        if p.calls.functions.get_view("${g.lang.name()} $name") is .Some(same) && same.len() == 1 && same[0].file != n && !(same[0].gives is .Unclear) {
+            out.push(same[0].file)
+        }
+    }
+    out
 }
 
 /// The comparisons in file `n` that some function in the project could answer differently. `outlook` has which of them any
@@ -101,8 +164,7 @@ pub fn Program.open_results(p: Program, n: u64, g: Glance, mut outlook: Map<str,
         let one = g.results.lookup(name) ?? ResultAsked {}
         let key = "${g.lang.name()} $name"
         let .Some(same) = p.calls.functions.get_view(key) else { continue }
-        out = out | one.unsure
-        if one.answered != 0 && same.any({ x => x.file != n }) {
+        if one.answered != 0 && (same.len() > 1 || same[0].file != n) {
             out = out | one.answered
         }
         if one.unclear != 0 {
@@ -137,146 +199,4 @@ priv fn Program.could_give(p: Program, a: Atom, one: Signature, lang: Lang) -> b
             }
         }
     }
-}
-
-/// Something in a file that only matters together with what other files declare by a name.
-pub struct Lead {
-    /// What has to be asked about: a function or type with this name. Empty for the type of a property, which nothing else
-    /// asks about.
-    from: str
-    to: str
-}
-
-/// What has to be known besides each function, type and inferred type in the file to say what calls give. `resolve` looks up
-/// everything by name, so having all declarations with these names is as good as having the whole project.
-pub fn SourceFile.leads(f: SourceFile, known: Libraries, mut answers: Answers) -> Vec<Lead> {
-    let out: Vec<Lead> = []
-    for e in 0..f.entities.len() {
-        let one = f.entities[e]
-        let kind = one.kind()
-        if HOME_MARKS.has(kind) {
-            // What's inherited, and for an extension, what it's on.
-            let named = f.named_home(e)
-            let name = last_segment(f.entities[named].name)
-            if kind == EXTENSION {
-                add_leads(mut out, name, f.type_names_behind(one.name))
-            }
-            let i = e + 1
-            while i < one.next() {
-                if f.entities[i].inside() == e && f.entities[i].kind() == SUPERTYPE {
-                    add_leads(mut out, name, f.type_names_behind(f.entities[i].name))
-                }
-                i = f.beside(i)
-            }
-        }
-        if kind == FUNCTION {
-            let extended = f.part_of(e, RECEIVER)
-            if extended != NONE {
-                add_leads(mut out, one.name, f.type_names_behind(f.entities[extended].name))
-            }
-            let home = one.parent()
-            // What a type extends says which function replaces another one. Nothing outside of a Kotlin class can add to that.
-            if home != NONE && HOME_MARKS.has(f.entities[home].kind()) && (f.lang == .Swift || f.has_part(home, SUPERTYPE)) {
-                add_leads(mut out, one.name, f.type_names_behind(f.entities[f.named_home(home)].name))
-            }
-        }
-        if kind == PROPERTY || kind == FUNCTION {
-            let found = answers.inferred_at(f, e, known)
-            if found.pending != NONE {
-                add_leads(mut out, if kind == FUNCTION { one.name.clone() } else { "" }, f.names_for_call(found.pending, known, mut answers))
-            }
-        }
-    }
-    out
-}
-
-/// Type `e`, or for a companion, its class. Nothing gets to a companion in another way, and nearly all have the same name.
-priv fn SourceFile.named_home(f: SourceFile, e: u64) -> u64 {
-    let around = f.entities[e].parent()
-    if around != NONE && f.has_modifier(e, "companion") { around } else { e }
-}
-
-priv fn add_leads(mut out: Vec<Lead>, from: str, move names: Vec<str>) {
-    for to in move names {
-        if !to.is_empty() {
-            out.push(Lead { from: from.clone(), to })
-        }
-    }
-}
-
-/// The leads in a file, when a rule compares types that can come from a call.
-pub fn Program.leads_in(p: Program, f: SourceFile, mut answers: Answers) -> Vec<Lead> {
-    if p.inferred_in.contains(f.lang) { f.leads(p.libraries, mut answers) } else { [] }
-}
-
-/// The names of what the project could declare instead of something in a library that the file uses.
-pub fn Program.rivals_of(p: Program, f: SourceFile) -> Vec<str> {
-    let out: Set<str> = Set.new()
-    for (_, name) in p.libraries.doubts(f, true) {
-        let _ = out.insert(last_segment(name))
-    }
-    let known: view Known = p.libraries.declarations.of(f.lang)
-    for e in f.entities {
-        if (TYPE_FORMS.has(e.kind()) || e.kind() == CALL) && !e.name.is_empty() && known.could_be(f, e.name) {
-            for name in f.names_hiding(e.name) {
-                let _ = out.insert(name.clone())
-            }
-        }
-    }
-    out.items_view().to_vec()
-}
-
-/// The names that `resolve` can look up for call `c`.
-priv fn SourceFile.names_for_call(f: SourceFile, c: u64, known: Libraries, mut answers: Answers) -> Vec<str> {
-    let out = f.names_behind(f.entities[c].name)
-    let _ = answers.nesting_of(f)
-    let at = answers.nesting[c]
-    while at != NONE {
-        let kind = f.entities[at].kind()
-        if HOME_MARKS.has(kind) {
-            out.append_move(f.type_names_behind(f.entities[f.named_home(at)].name))
-        } else if kind == CALL {
-            // It can change what `this` is in its lambda.
-            out.append_move(f.names_behind(f.entities[at].name))
-        } else if kind == FUNCTION && f.part_of(at, RECEIVER) != NONE {
-            out.append_move(f.type_names_behind(f.entities[f.part_of(at, RECEIVER)].name))
-        }
-        at = answers.nesting[at]
-    }
-    let receiver = f.part_of(c, RECEIVER)
-    if receiver != NONE {
-        for v in f.values_of(receiver) {
-            f.add_names_of_value(v, c, 3, known, mut out)
-        }
-    }
-    out
-}
-
-/// The names of the types that value `v`, which call `c` is on, can have.
-priv fn SourceFile.add_names_of_value(f: SourceFile, v: u64, c: u64, hops: u64, known: Libraries, mut out: Vec<str>) {
-    let one = f.entities[v]
-    if one.kind() == OPERATION {
-        out.append_move(f.type_names_behind(f.type_of_operation(v)))
-        let operand = f.part_of(v, OPERAND)
-        if operand != NONE && hops > 0 {
-            for inner in f.values_of(operand) {
-                f.add_names_of_value(inner, c, hops - 1, known, mut out)
-            }
-        }
-    } else if one.kind() == CALL {
-        out.append_move(f.type_names_behind(f.type_of_call(v, v, 3, known)))
-    } else if one.kind() == REFERENCE {
-        let is_member = one.name.starts_with("self.") || one.name.starts_with("this.")
-        let d = if is_member { f.member_at(one.name[5..], c) } else { f.declaration_of(v) }
-        out.append_move(f.type_names_behind(if d == NONE { one.name.clone() } else { f.type_of(d, 3, known) }))
-    }
-}
-
-/// Every name that looking up the type that's written like this can ask for. In `Outer.Inner`, either can be inherited.
-priv fn SourceFile.type_names_behind(f: SourceFile, written: str) -> Vec<str> {
-    let out: Vec<str> = []
-    for name in names_of(written) {
-        out.append_move(f.names_behind(name))
-    }
-    out
 }

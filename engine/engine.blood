@@ -62,6 +62,15 @@ pub struct Program {
     priv asked: Set<u64> = Set.new()
     /// The functions that calls are to, from files that had to be tried again.
     priv resolved: Map<u64, Resolution> = Map.new()
+    /// Whether the check only reads the part of the project that it turns out to need. Then `known_names` has every name that
+    /// was looked for in all of it, as in "kotlin load", and `parts` what the files that have them said.
+    is_part: bool = false
+    known_names: Set<str> = Set.new()
+    priv parts: Vec<FileCalls> = []
+    /// Whether what files tell about their functions is collected. Few checks turn out to need it.
+    pub collects_calls: bool = false
+    /// The numbers of files that have what calls in other files probably give, so that these can be read at once.
+    pub likely: Set<u64> = Set.new()
 }
 
 /// What a file or a project uses. Files and entities are numbers here, because a large project has a million uses.
@@ -764,6 +773,16 @@ pub fn Program.left_to_hold(p: Program) -> Vec<u64> {
     [n for n in p.to_follow.items_view() if !p.held.contains(n)]
 }
 
+/// What a file said about some names, when only a part of the project is read.
+pub struct Part {
+    path: str
+    package: str
+    types: Vec<TypeName>
+    calls: FileCalls
+    /// What it declares with those names, by `declared_as`.
+    rivals: Vec<(Lang, str)>
+}
+
 /// What other files need to know about one, so that most don't have to be kept.
 pub struct Glance {
     /// The types it declares, and its aliases. Empty when no rule compares types.
@@ -775,16 +794,16 @@ pub struct Glance {
     asked: Vec<u64> = []
     /// The functions that type comparisons depend on, by name.
     results: Map<str, ResultAsked> = Map.new()
-    /// Only for a scan that doesn't read the whole project.
-    leads: Vec<Lead> = []
-    /// The same, from `rivals_of`.
-    rivals: Vec<str> = []
     /// A comparison reached only after resolving an alias could ask about a call.
     may_infer: bool = false
     /// From `Answers`.
     assumed: Vec<(str, u64)> = []
     /// Whether anything found so far can depend on an inferred type.
     has_inferred: bool = false
+    /// Whether `calls` has all functions of the file, and not only those that it asked about itself.
+    has_all_calls: bool = false
+    /// By `declared_in`, for when it turns out that something asks for more of them.
+    declares: Vec<u64> = []
     /// Empty when no rule asks for types.
     library: LibraryNames = LibraryNames {}
     path: str
@@ -823,7 +842,8 @@ pub fn Program.glance(p: Program, f: SourceFile, rules: Vec<u64>, mut answers: A
     for r in rules {
         is_needed = is_needed || (p.takes_others(r) && p.could_find(r, f, mut answers))
     }
-    let out = Glance { path: f.path.clone(), lang: f.lang, package: f.package.clone(), uses: if p.asks_for_uses { uses_in(f) } else { FileUses {} }, calls: if p.looks_up_calls(f.lang) { [calls_in(f)] } else { [] }, finds, unsure, is_needed }
+    let out = Glance { path: f.path.clone(), lang: f.lang, package: f.package.clone(), uses: if p.asks_for_uses { uses_in(f) } else { FileUses {} }, calls: if p.called_in.contains(f.lang) || (p.collects_calls && p.inferred_in.contains(f.lang)) { [calls_in(f)] } else { [] }, finds, unsure, is_needed }
+    out.has_all_calls = !out.calls.is_empty()
     if p.asks_aliases {
         let (first, last) = f.places(CALL)
         out.may_infer = first != last && p.inferred_in.contains(f.lang)
@@ -843,6 +863,12 @@ pub fn Program.glance(p: Program, f: SourceFile, rules: Vec<u64>, mut answers: A
 /// Whether anything can ask which function a call is to, also only for the type it gives.
 pub fn Program.looks_up_calls(p: Program, lang: Lang) -> bool {
     p.called_in.contains(lang) || p.inferred_in.contains(lang)
+}
+
+/// Whether a check of this file could still ask what calls give, when `all` says that rules haven't run yet, or that aliases
+/// can lead them on.
+pub fn Glance.may_ask_calls(g: Glance, all: bool) -> bool {
+    !g.results.is_empty() || (g.may_infer && (all || g.is_needed || !g.assumed.is_empty() || !g.library.doubts.is_empty()))
 }
 
 /// Takes what's been asked about the file so far. Rules can ask more after the glance.
@@ -876,6 +902,7 @@ pub fn Program.needs_project(p: Program) -> bool {
 
 /// Works out what `calls` refers to in a project.
 pub fn Program.learn(mut p: Program, files: Vec<SourceFile>) {
+    p.collects_calls = true
     if p.asks_for_types {
         p.libraries.declarations.read_alone([lang for lang in [Lang.Kotlin, Lang.Swift] if files.any({ f => f.lang == lang })])
     }
@@ -955,8 +982,19 @@ pub fn Program.start_learning(mut p: Program, move glances: Vec<Glance>, move ot
     for i in 0..glances.len() {
         p.packages.push(glances[i].package.clone())
     }
-    let need_results = glances.any({ g => !g.results.is_empty() || (g.may_infer && (all || g.is_needed || !g.asked.is_empty() || !g.assumed.is_empty() || !g.library.doubts.is_empty())) })
-    p.calls = if p.asks_for_calls() || need_results { calls_together(mut glances, p.packages) } else { Calls {} }
+    let has_aliases = glances.any({ g => !g.alias_source.is_empty() })
+    let said: Vec<FileCalls> = []
+    if p.asks_for_calls() || p.is_part || glances.any({ g => g.may_ask_calls(all || (has_aliases && !g.asked.is_empty())) }) {
+        for i in 0..glances.len() {
+            for one in move std.mem.take(mut glances[i].calls) {
+                one.file = i
+                said.push(one)
+            }
+        }
+    }
+    p.likely = Set.new()
+    p.parts = if p.is_part { said.clone() } else { [] }
+    p.calls = calls_together(move said, p.packages, p.is_part)
     if p.asks_aliases {
         p.take_aliases(mut glances)
     }
@@ -1013,8 +1051,7 @@ priv fn Program.take_aliases(mut p: Program, mut glances: Vec<Glance>) {
     let results: Map<str, u64> = Map.new()
     for i in 0..glances.len() {
         let asked = std.mem.take(mut glances[i].asked)
-        let open = p.open_questions(i, asked, mut outlook)
-        open = open | p.open_results(i, glances[i], mut results)
+        let open = p.open_questions(i, asked, mut outlook) | p.open_results(i, glances[i], mut results)
         for (name, bits) in glances[i].assumed {
             if declared.contains("${glances[i].lang.name()} $name") {
                 open = open | bits
@@ -1028,6 +1065,9 @@ priv fn Program.take_aliases(mut p: Program, mut glances: Vec<Glance>) {
             continue
         }
         let _ = p.unsettled.insert(i)
+        for home in p.likely_homes(i, glances[i]) {
+            let _ = p.likely.insert(home)
+        }
         if open & p.followed_questions != 0 {
             let _ = p.to_follow.insert(i)
             glances[i].finds = [one for one in move std.mem.take(mut glances[i].finds) if !p.comparing[one.matcher]]
@@ -1037,6 +1077,39 @@ priv fn Program.take_aliases(mut p: Program, mut glances: Vec<Glance>) {
     p.aliases.hints = []
     p.aliases.asked_as = Map.new()
     p.aliases.renamed = Set.new()
+}
+
+/// Takes what some files said, when only a part of the project is read: the names that were looked for in all of it, and what
+/// the files that have them said about those.
+pub fn Program.learn_part(mut p: Program, names: Vec<str>, move found: Vec<Part>) {
+    for n in names {
+        let _ = p.known_names.insert(n.clone())
+    }
+    if found.is_empty() {
+        return
+    }
+    let rivals: Vec<(Lang, str)> = []
+    for one in move found {
+        let n = p.number_of(one.path)
+        let is_new = n == NONE
+        if is_new {
+            n = p.packages.len()
+            p.numbers.insert(one.path.clone(), n)
+            p.packages.push(one.package.clone())
+            p.aliases.add(n, one.package, one.types)
+        }
+        rivals.append_move(one.rivals)
+        let calls = one.calls
+        calls.file = n
+        if p.parts.find_index({ x => x.file == n }) is .Some(at) {
+            p.parts[at].functions.append_move(calls.functions)
+            p.parts[at].properties.append_move(calls.properties)
+        } else {
+            p.parts.push(calls)
+        }
+    }
+    p.libraries.learn_more(rivals)
+    p.calls = calls_together(move p.parts.clone(), p.packages, true)
 }
 
 /// A matcher comes after the ones it depends on, which always have less behind them. Matchers that depend on each
@@ -1775,6 +1848,11 @@ pub struct Answers {
     elsewhere: Map<u64, Answers> = Map.new()
     /// The numbers of files that calls lead to and that weren't kept. As long as there are any, nothing else here is final.
     pub wanted: Vec<u64> = []
+    /// The same for names that nobody has looked for in the project yet. See `Program.is_sought`.
+    pub sought: Vec<str> = []
+    /// How many calls are being worked out to know another one, and whether that was too many for the last.
+    depth: u64 = 0
+    is_cut: bool = false
     /// Whether what's being worked out has too many combinations, so that nothing can be said about it.
     gave_up: bool = false
     /// Conditions tried for the current question.

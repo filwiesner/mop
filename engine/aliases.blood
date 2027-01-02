@@ -511,7 +511,7 @@ pub fn Program.matches_type(p: Program, a: Atom, f: SourceFile, s: u64, mut answ
 pub fn Program.type_fits(p: Program, a: Atom, f: SourceFile, found: Inferred, gives_result: bool, mut answers: Answers) -> bool {
     // Without a project, only the file's own aliases are known.
     let can_be_alias = !answers.is_early && (p.numbers.is_empty() || p.alias_questions & a.question_bit() != 0)
-    let me = if answers.is_early { NONE } else { p.numbers.lookup(f.path) ?? NONE }
+    let me = if answers.is_early { NONE } else { p.number_of(f.path) }
     let whole: view SourceFile = f.with_aliases()
     let t = whole.type_at(me, f.number_with_aliases(found.origin), NONE)
     // A function type is called `<function-type>` there, and a constructor call can have `.init` at the end.
@@ -527,6 +527,18 @@ pub fn Program.type_fits(p: Program, a: Atom, f: SourceFile, found: Inferred, gi
     // Nearly no name is an alias's.
     let is_own = can_be_alias && (if me == NONE { !f.type_aliases.is_empty() } else { p.aliases.could_be(whole, t.name) })
     let is_library = p.libraries.declarations.of(f.lang).could_be(whole, t.name)
+    if p.is_part && is_library && !answers.is_early {
+        // A type of the project can hide that, and also what it's given.
+        let names = f.names_hiding(t.name)
+        for i in if found.origin == NONE { 0..0 } else { found.origin..f.entities[found.origin].next() } {
+            if TYPE_FORMS.has(f.entities[i].kind()) && p.libraries.declarations.of(f.lang).could_be(f, f.entities[i].name) {
+                names.append_move(f.names_hiding(f.entities[i].name))
+            }
+        }
+        if p.is_sought(f.lang, names, mut answers.sought) {
+            return false
+        }
+    }
     if !answers.is_early && (is_own || is_library) {
         return p.leads_to(a, f, me, t, wants_result, mut answers)
     }

@@ -31,13 +31,18 @@ pub fn Program.number_of(p: Program, path: str) -> u64 {
     p.numbers.lookup(path) ?? NONE
 }
 
+/// The path of the file with this number.
+pub fn Program.path_at(p: Program, n: u64) -> str {
+    p.numbers.keys_view()[n].clone()
+}
+
 /// The paths of the files with functions that something asked about, apart from those that are here already. They're only
 /// given once, so a file that can't be read isn't asked for again.
 pub fn Program.missing(mut p: Program, wanted: Vec<u64>) -> Vec<str> {
     let out: Vec<str> = []
     for n in wanted {
         if !p.held.contains(n) && p.asked.insert(n) {
-            out.push(p.numbers.keys_view()[n].clone())
+            out.push(p.path_at(n))
         }
     }
     out
@@ -64,8 +69,20 @@ pub fn Program.resolved_in(p: Program, f: SourceFile, me: u64, c: u64, mut answe
     if p.resolved.lookup(key) is .Some(known) {
         return known
     }
+    // What's given to a call or what it's on can be from other calls, and those can go in a circle.
+    if answers.depth == MOST_HOPS {
+        answers.is_cut = true
+        return .Unknown
+    }
+    let was_cut = answers.is_cut
+    answers.is_cut = false
+    answers.depth += 1
     let found = p.resolve(f, me, c, mut answers)
-    answers.targets.insert(key, found)
+    answers.depth -= 1
+    if answers.sought.is_empty() && (!answers.is_cut || answers.depth == 0) {
+        answers.targets.insert(key, found)
+    }
+    answers.is_cut = was_cut || (answers.is_cut && answers.depth > 0)
     found
 }
 
@@ -105,6 +122,7 @@ pub fn Answers.pass_on(mut a: Answers, mut to: Answers) {
     to.reads = a.reads
     to.gave_up = a.gave_up
     to.wanted = std.mem.take(mut a.wanted)
+    to.sought = std.mem.take(mut a.sought)
     to.targets = std.mem.replace(mut a.targets, Map.new())
 }
 

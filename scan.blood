@@ -38,6 +38,8 @@ pub struct Scan {
     pub useless: Vec<str>
     /// Versions that rules need to know and the project doesn't state, such as `kotlin`.
     pub unstated: Vec<str>
+    /// The other files that had to be parsed, when only a part of the project was read.
+    pub needed: Vec<str> = []
 }
 
 /// A file that wasn't checked completely.
@@ -112,13 +114,15 @@ priv struct Read {
     hits: Vec<Hit> = []
     /// Only when other rules or files need it.
     file: Option<SourceFile> = .None
+    /// The same when it only may have to be checked again. It's a list of one, which takes little room for the others.
+    kept: Vec<SourceFile> = []
     /// By `snapshot_of`.
     snapshot: u64 = 0
 }
 
-/// Reads a file and runs the rules on it that need no others. Few files have to be kept after that. `is_part` is for a scan that
-/// only reads what it needs of the rest.
-priv fn read_source(p: Program, root: str, full: str, rules: Vec<u64>, anchored: Set<u64>, is_part: bool) -> Read needs { std.sys.Fs } {
+/// Reads a file and runs the rules on it that need no others. Few files have to be kept after that. With `keeps`, that's also
+/// one that probably has to be checked again.
+priv fn read_source(p: Program, root: str, full: str, rules: Vec<u64>, anchored: Set<u64>, keeps: bool) -> Read needs { std.sys.Fs } {
     let out = Read { path: std.path.relative(root, full) }
     let .Some(f) = read_project_file(full, out.path) else { return out }
     let answers = Answers.new()
@@ -132,14 +136,24 @@ priv fn read_source(p: Program, root: str, full: str, rules: Vec<u64>, anchored:
         out.error = TOO_MANY
     }
     glance.take_asked(p, f, answers)
-    if is_part {
-        glance.leads = p.leads_in(f, mut answers)
-        glance.rivals = p.rivals_of(f)
+    if glance.calls.is_empty() && p.inferred_in.contains(f.lang) {
+        glance.declares = declared_in(f.src, f.lang)
+        if glance.may_ask_calls(false) {
+            // A call can always be to something in the file itself.
+            let called: Set<str> = Set.new()
+            for name in glance.results.keys_view() {
+                let _ = called.insert(name.clone())
+            }
+            glance.calls.push(calls_in(f, .Some(called)))
+        }
     }
     if glance.is_needed {
         f.keep_less()
         out.file = .Some(f)
-    } else if !glance.calls.is_empty() || !glance.asked.is_empty() || !glance.assumed.is_empty() || !glance.library.doubts.is_empty() {
+    } else if keeps && glance.may_ask_calls(!glance.asked.is_empty()) {
+        out.snapshot = snapshot_of(f.src)
+        out.kept.push(f)
+    } else if p.is_part || p.looks_up_calls(f.lang) || !glance.asked.is_empty() || !glance.assumed.is_empty() || !glance.library.doubts.is_empty() {
         // Nothing else can need it again.
         out.snapshot = snapshot_of(f.src)
     }
@@ -206,13 +220,14 @@ priv fn hit_at(p: Program, i: u64, f: SourceFile, found: Finding, has_anchor: bo
 priv struct Tried<T> {
     result: T
     wanted: Vec<u64>
+    sought: Vec<str>
     targets: Map<u64, Resolution>
 }
 
 priv fn tried<T>(move result: T, move answers: Answers) -> Tried<T> {
     // What the calls are to is only for another try, and it's a lot for every file of a project.
-    let targets = if answers.wanted.is_empty() { Map.new() } else { answers.targets }
-    Tried { result, wanted: answers.wanted, targets }
+    let targets = if answers.wanted.is_empty() && answers.sought.is_empty() { Map.new() } else { answers.targets }
+    Tried { result, wanted: answers.wanted, sought: answers.sought, targets }
 }
 
 /// Something that's worked out for several files, and the places of the ones it isn't known for yet.
@@ -226,13 +241,20 @@ priv fn Results.new<T>(count: u64) -> Results<T> {
 }
 
 /// Takes what came of each file in `left`. Calls can lead to files that `p` doesn't hold, because most of a project isn't
-/// needed. Those are read once something asks about them, and what asked stays in `left`.
-priv fn Results.take_in<T>(mut r: Results<T>, move round: Vec<Tried<T>>, mut p: Program, mut snapshots: Snapshots) needs { std.sys.Fs, std.tasks.Tasks } {
+/// needed. Those are read once something asks about them, and what asked stays in `left`. So does what asked for names that
+/// `others` can have.
+priv fn Results.take_in<T>(mut r: Results<T>, move round: Vec<Tried<T>>, mut p: Program, mut snapshots: Snapshots, mut others: Others) needs { std.sys.Fs, std.tasks.Tasks } {
     let wanted: Vec<u64> = []
+    let sought: Vec<str> = []
     let again: Vec<u64> = []
     let at: u64 = 0
     for one in move round {
-        if one.wanted.is_empty() {
+        for name in one.sought {
+            if !sought.contains(name) {
+                sought.push(name.clone())
+            }
+        }
+        if one.wanted.is_empty() && one.sought.is_empty() {
             r.all[r.left[at]] = .Some(one.result)
         } else {
             wanted.append_move(one.wanted)
@@ -242,10 +264,11 @@ priv fn Results.take_in<T>(mut r: Results<T>, move round: Vec<Tried<T>>, mut p: 
         at += 1
     }
     r.left = again
-    let paths = p.missing(wanted)
-    for f in move snapshots.read_again([(p.number_of(f), f.clone()) for f in paths]) {
-        p.hold(f)
+    if !sought.is_empty() {
+        snapshots.is_changed = !others.load(mut p, sought, []) || snapshots.is_changed
+        snapshots.all.append_move(std.mem.take(mut others.added))
     }
+    snapshots.hold(mut p, wanted)
 }
 
 /// Nothing when it can't be read.
@@ -315,6 +338,7 @@ pub fn scan_listed(move p: Program, place: Place, wanted: Vec<str>, use_too: Vec
     // The places of the files that there's a glance at, by their numbers.
     let glanced: Vec<u64> = []
     let snapshots = Snapshots { root: place.root.clone() }
+    let others_left = sources.others
     for r in move sources.reads {
         let at = found.len()
         if asked.contains(paths[at]) {
@@ -352,6 +376,9 @@ pub fn scan_listed(move p: Program, place: Place, wanted: Vec<str>, use_too: Vec
         }
         found.push(r.hits)
     }
+    if !others_left.added.is_empty() {
+        snapshots.all = std.mem.take(mut others_left.added)
+    }
     let learning = sources.learning ?? p.start_learning(move glances, move sources.rivals)
     for f in move files {
         p.hold(f)
@@ -369,7 +396,7 @@ pub fn scan_listed(move p: Program, place: Place, wanted: Vec<str>, use_too: Vec
                 let answers = Answers.new()
                 tried(p.finds_in(matchers, p.files[finds.left[i]], mut answers), answers)
             })
-            finds.take_in(move round, mut p, mut snapshots)
+            finds.take_in(move round, mut p, mut snapshots, mut others_left)
         }
         p.take_in(mut learning, [f for one in move finds.all if one is .Some(f)])
     }
@@ -403,6 +430,7 @@ pub fn scan_listed(move p: Program, place: Place, wanted: Vec<str>, use_too: Vec
         let _ = unheld.remove(at)
     }
     places.append_move(unheld.keys_view().to_vec())
+    snapshots.hold(mut p, p.likely.items_view().to_vec())
     let others = Results.new<(Vec<Hit>, str)>(places.len())
     while !others.left.is_empty() {
         let round = std.tasks.for_n_bounded(others.left.len(), FILES_AT_ONCE, { i =>
@@ -424,7 +452,7 @@ pub fn scan_listed(move p: Program, place: Place, wanted: Vec<str>, use_too: Vec
             }
             tried((hits, if answers.is_partial { TOO_MANY } else { "" }), answers)
         })
-        others.take_in(move round, mut p, mut snapshots)
+        others.take_in(move round, mut p, mut snapshots, mut others_left)
     }
     // Calls from several files can lead to the same function.
     let seen: Set<(u64, u64, u64)> = Set.new()
@@ -450,10 +478,16 @@ pub fn scan_listed(move p: Program, place: Place, wanted: Vec<str>, use_too: Vec
     }
     // What couldn't be used again is left out of everything above, and others can depend on it.
     for n in snapshots.failed.keys_view() {
-        let path = std.path.relative(place.root, paths[glanced[n]])
-        if read.remove(path) || !asked.contains(paths[glanced[n]]) {
+        let path = p.path_at(n)
+        if read.remove(path) || !asked.contains(std.path.join(place.root, path)) {
             out.partial.push(Partial { place: "$path:1", why: snapshots.failed.lookup(n) ?? "" })
         }
+    }
+    if p.is_part {
+        out.needed = [path.clone() for path in p.numbers.keys_view() if !asked.contains(std.path.join(place.root, path))]
+    }
+    if snapshots.is_changed {
+        out.partial.push(Partial { place: "${out.files[0]}:1", why: "a file that it depends on changed during the check" })
     }
     for hits in move found {
         hits.sort_by({ a, b => a.order.cmp(b.order) })
