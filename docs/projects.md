@@ -133,6 +133,10 @@ A rule about one library fits better in the [project's or team's own rules](rule
 
 ## Limits
 
+- A single-file or directory check can search other project files for call results. For simple calls, `mop find`
+  and `mop check` cache fingerprints of files that didn't mention the names or any aliases. Mop checks file identity,
+  size and timestamps before reusing a fingerprint. The `discovery` folder in mop's cache holds no source text and
+  can be deleted. Without a writable cache, mop still checks the project.
 - Types are only known when they're written down or [clear from the project](rules.md#types), and libraries' code isn't
   read. A library's composable, for example, is assumed to draw something unless its name ends in `Effect`, `Provider`
   or the like.

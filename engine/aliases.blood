@@ -428,22 +428,22 @@ pub fn Program.matches_type(p: Program, a: Atom, f: SourceFile, s: u64, mut answ
         return false
     }
     let found = answers.inferred_at(f, s)
-    if !wants_result && a.term == NULLABLE && found.nullability == .Always {
-        return true
-    }
-    if answers.is_early && found.pending != NONE {
-        for name in f.names_behind(f.entities[found.pending].name) {
-            let bits = answers.results.lookup(name) ?? 0
-            answers.results.insert(name.clone(), bits | a.question_bit())
-        }
-        return false
-    }
     p.inferred_fits(a, f, found, wants_result, MOST_HOPS, mut answers)
 }
 
 /// Each function's result belongs to its own file, including its imports and alias scope.
 priv fn Program.inferred_fits(p: Program, a: Atom, f: SourceFile, found: Inferred, wants_result: bool, hops: u64, mut answers: Answers) -> bool {
+    if !wants_result && a.term == NULLABLE && found.nullability == .Always {
+        return true
+    }
     if found.pending != NONE {
+        if answers.is_early {
+            for name in f.names_behind(f.entities[found.pending].name) {
+                let bits = answers.results.lookup(name) ?? 0
+                answers.results.insert(name.clone(), bits | a.question_bit())
+            }
+            return false
+        }
         if hops == 0 || !answers.may_read(1) {
             return false
         }
@@ -469,7 +469,7 @@ priv fn Program.inferred_fits(p: Program, a: Atom, f: SourceFile, found: Inferre
     if wants_result {
         false
     } else if a.term != NONE {
-        if a.term == NULLABLE { found.nullability == .Always } else { found.name == "<${a.text}>" }
+        found.name == "<${a.text}>"
     } else {
         !found.name.starts_with("<") && p.is_named(a, f, found.name, mut answers)
     }
