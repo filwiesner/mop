@@ -42,9 +42,6 @@ priv fn Program.without_target(p: Program, f: SourceFile, me: u64, found: Inferr
         names.append_move(f.names_behind(head_of(called)))
         let _ = p.is_sought(f.lang, names, mut answers.sought)
     }
-    if found.goes_by_values && (p.is_sought(f.lang, basic_types(f.lang), mut answers.sought) || p.calls.own_basics.contains(f.lang.name())) {
-        return Inferred { nullability: found.after }
-    }
     let is_right = found.behind.is_empty() && !answers.is_cut && match p.resolved_in(f, me, c, mut answers) {
         .Overloaded => true
         // A library's function starts with a dot. Whether the project has its own is known by now.
@@ -58,7 +55,7 @@ priv fn Program.without_target(p: Program, f: SourceFile, me: u64, found: Inferr
 priv fn Program.may_be_to_another(p: Program, f: SourceFile, me: u64, c: u64) -> bool {
     let name = last_segment(f.entities[c].name)
     let .Some(same) = p.calls.functions.get_view("${f.lang.name()} $name") else { return false }
-    let given = p.given_in(f, me, c)
+    let given = f.given_to(c, false, p.libraries)
     // A member or an extension could be reached through what a class extends or a lambda is on, and `resolve` couldn't rule it out.
     same.any({ x =>
         let package: view str = p.packages[x.file]
@@ -68,9 +65,8 @@ priv fn Program.may_be_to_another(p: Program, f: SourceFile, me: u64, c: u64) ->
 }
 
 /// The name of the type of something in file `f`, number `me`, once it's clear which functions the calls it comes from are to.
-/// Otherwise that's empty. With `is_basic`, it's only to tell texts, numbers and truth values apart, and then what a function
-/// in another file says it gives is enough.
-pub fn Program.settled_name(p: Program, f: SourceFile, me: u64, found: Inferred, is_basic: bool, hops: u64, mut answers: Answers) -> str {
+/// Otherwise that's empty, also for a function in another file, where the name could mean something else.
+pub fn Program.settled_name(p: Program, f: SourceFile, me: u64, found: Inferred, hops: u64, mut answers: Answers) -> str {
     let c = found.pending
     if c == NONE || me == NONE {
         return found.name.clone()
@@ -79,19 +75,7 @@ pub fn Program.settled_name(p: Program, f: SourceFile, me: u64, found: Inferred,
         return ""
     }
     let .To(target) = p.resolved_in(f, me, c, mut answers) else { return p.without_target(f, me, found, mut answers).name }
-    if target.file() == me {
-        return p.settled_name(f, me, f.type_at_origin(target.entity(), 3, p.libraries), is_basic, hops - 1, mut answers)
-    }
-    if is_basic {
-        for name in f.names_behind(f.entities[c].name) {
-            for x in p.calls.functions.get_view("${f.lang.name()} $name") ?? [] {
-                if x.file == target.file() && x.entity == target.entity() && x.gives is .Written(type, _) && !p.calls.aliases.contains("${f.lang.name()} $type") {
-                    return type.clone()
-                }
-            }
-        }
-    }
-    ""
+    if target.file() == me { p.settled_name(f, me, f.type_at_origin(target.entity(), 3, p.libraries), hops - 1, mut answers) } else { "" }
 }
 
 /// The same, going by what one file and the libraries say.

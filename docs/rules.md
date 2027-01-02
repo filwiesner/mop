@@ -628,14 +628,16 @@ however many calls there are.
 isn't true for any function**, and nothing says so. That happens when:
 
 - two functions fit, such as overloads that only differ in types like `Stop` and `Route`, a protocol's function and its
-  default in an extension, or `expect` and `actual`. Of the types of arguments, only texts, numbers and truth values count,
-  and those don't either where the project has its own type with that name, such as a class `Int`
+  default in an extension, or `expect` and `actual`. Of the types of arguments, only texts, numbers and truth values count.
+  They don't when they come from a call, as in `val a = load()` and then `show(a)`, or when the project has its own type with
+  the name of one, such as a class `Int`
 - the type of what it's called on isn't [clear from the file](#types), as in `repository.stops().show()`, or is written
   with a `typealias`, or several types have its name
 - it's in a Kotlin lambda that may have another `this`, as in `with(model) { edit() }`. `mop` knows the lambdas of the
   project's own functions, of common ones such as `forEach`, `launch` and `Column`, and those for `onClick` and the like
 - Kotlin code before the call checks the type of what it's called on, as in `if (a is Row) a.edit()`
-- it's in an anonymous object, it's `super.edit()`, or the parser lost track in the file
+- it's in an anonymous object or a Kotlin extension property and another type has a function with that name, it's
+  `super.edit()`, or the parser lost track in the file
 
 So `not` is also true for calls that aren't clear. To report what a function *doesn't* do, name it outside of the `not`:
 
@@ -646,7 +648,8 @@ not Helper contains call Log
 
 `mop` can pick the wrong function when a library has one with the same name, because it only reads the project's own code.
 It doesn't when [the library's function is declared](libraries.md): if both fit and no import decides, neither is picked.
-It also doesn't know which files belong to one module or target.
+It also doesn't know which files belong to one module or target. And when the closest function takes as many arguments as the
+call has, `mop` picks that one, even if the types don't fit and the compiler goes on to an extension or a function further out.
 
 - Creating something, as in `Editor()`, isn't a call to a function, and neither is `::edit`.
 - For `val shape: Shape`, `shape.draw()` is to the function in `Shape`, not to one that overrides it.

@@ -516,10 +516,11 @@ test "which function a call is to doesn't depend on what other rules ask" {
         let calls = "Found calls Helper\nHelper contains call Inner\nInner calls \"textPath\""
         let dates = rule_about("dates", "Date", "kotlin { bad \"x\" }")
         let helpers = ("c.kt", "package app\nfun textPath() {}\nfun intPath() {}\nfun save(a: String) { textPath() }\nfun save(a: Int) { intPath() }\nfun String.go() { textPath() }")
-        for (code, name) in [("val x = me(); save(x)", "save"), ("me().go()", "me.go")] {
+        // What a call gives is followed for what's called on it, but not to tell overloads apart.
+        for (code, is_followed) in [("val x = me(); save(x)", false), ("me().go()", true)] {
             let item = ("a.kt", "package app\nimport api.currentUser as me\nclass Item : Base() { fun work() { $code } }")
             // Without another `me`, it's clear.
-            for (base, is_clear) in [("fun other(): Int = 1", true), ("fun me(): Int = 1", false)] {
+            for (base, is_clear) in [("fun other(): Int = 1", is_followed), ("fun me(): Int = 1", false)] {
                 let found = found_everywhere(root, calls, dates, api, [item.clone(), ("b.kt", "package app\nopen class Base { $base }"), helpers.clone()])?
                 assert found.is_empty() == !is_clear
                 assert !is_clear || found.ends_with(":3")

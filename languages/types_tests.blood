@@ -63,8 +63,10 @@ test "a pending result keeps the original call through copies and expression bod
 
 test "a function that can't take what's given says nothing about the call" {
     let overloads = "fun a(x: Int): Foo {}\nfun a(x: String): Bar {}\nfun a(x: Int, all: Boolean): Baz {}\n"
-    assert inferred(.Kotlin, "${overloads}val b = a(1)\nval c = a(\"\")\nval d = a(1, all = true)\nval e = a(true)\nval f = a(1, no = true)\nval g = \"\"\nval h = a(g)") == "b: Foo, c: Bar, d: Baz, g: String, h: Bar"
+    assert inferred(.Kotlin, "${overloads}val b = a(1)\nval c = a(\"\")\nval d = a(1, all = true)\nval e = a(true)\nval f = a(1, no = true)\nval g = \"\"\nval h = a(g)") == "d: Baz, g: String"
     assert inferred(.Swift, "func a(x: Int) -> Foo {}\nfunc a(y: Int) -> Bar {}\nlet b = a(y: 1)\nlet c = a(1)") == "b: Bar"
+    // `Int` can be a name for a function type in another file.
+    assert inferred(.Kotlin, "fun a(x: Int): Foo {}\nfun a(x: Bar): Bar {}\nval b = a {}") == ""
     // Each is given the other one.
     assert inferred(.Kotlin, "${overloads}val b = a(c)\nval c = a(b)") == ""
 }

@@ -43,8 +43,6 @@ pub struct Inferred {
     after: Nullability = .AsWritten
     /// The calls in functions of this file that what it says comes from, which can depend on other files too.
     behind: Vec<u64> = []
-    /// Whether it's only clear because texts, numbers and truth values are different types, going by their names.
-    goes_by_values: bool = false
 }
 
 /// Goes on with what the code around something makes of it.
@@ -328,17 +326,18 @@ priv fn SourceFile.result_of(f: SourceFile, name: str, c: u64, hops: u64, known:
     if same.is_empty() {
         return (false, Inferred {})
     }
-    let takes = [f.takes_of(d) for d in same]
-    let given = f.given_to(c, takes.any({ t => t.any({ x => x.value != .Other }) }), known, hops)
-    let shape = given.without_values()
-    let goes_by_values = false
+    // What types are called in this file doesn't say yet which one fits.
+    let given = f.given_to(c, false, known)
     let is_first = true
     let result = Inferred {}
     let behind: Vec<u64> = []
     for i in 0..same.len() {
+        let takes = f.takes_of(same[i])
+        for t in mut takes {
+            t.value = .Other
+        }
         // Another one with the name can be in another file.
-        if !given.fits(f.lang, takes[i]) {
-            goes_by_values = goes_by_values || shape.fits(f.lang, takes[i])
+        if !given.fits(f.lang, takes) {
             continue
         }
         // What an extension is called on isn't known.
@@ -361,9 +360,7 @@ priv fn SourceFile.result_of(f: SourceFile, name: str, c: u64, hops: u64, known:
         }
     }
     result.behind = behind
-    let out = f.pending_call(c, result)
-    out.goes_by_values = goes_by_values
-    (true, out)
+    (true, f.pending_call(c, result))
 }
 
 /// Two identical result annotations in the same scope mean the same thing. A local declaration

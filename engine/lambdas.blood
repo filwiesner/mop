@@ -15,7 +15,7 @@ const LIBRARY_THIS: str = " launch async withContext withTimeout withTimeoutOrNu
 /// What the project's functions can't be told apart from in those.
 const LIBRARY_NAMES: str = " toString hashCode equals launch async cancel ensureActive produce actor plus newCoroutineContext emit emitAll advanceUntilIdle advanceTimeBy runCurrent weight align alignBy alignByBaseline matchParentSize item items itemsIndexed stickyHeader "
 
-/// Whether the call is in an anonymous object, or in a lambda with another `this`, and could be to something of that.
+/// Whether the call is in a lambda with another `this`, or as `has_unclear_this` says, and could be to something of that.
 pub fn Search.has_other_this(s: Search, mut sought: Vec<str>) -> bool {
     let f = s.f
     if f.lang != .Kotlin {
@@ -27,7 +27,7 @@ pub fn Search.has_other_this(s: Search, mut sought: Vec<str>) -> bool {
         if one.kind() == LAMBDA && (s.is_user_sought(at, mut sought) || !s.keeps_this(at)) {
             return true
         }
-        if f.is_in_object(at) && !s.is_all_around() {
+        if f.has_unclear_this(at) && !s.is_all_around() {
             return true
         }
         at = s.nesting[at]
@@ -42,10 +42,11 @@ pub fn SourceFile.is_member_code(f: SourceFile, e: u64) -> bool {
     MEMBER_CODE.has(f.entities[e].kind()) && !f.entities[e].is(LOCAL)
 }
 
-/// Whether `e` is a member of an anonymous object, or an `init` of one. Nothing in the file's entities stands for the object.
-pub fn SourceFile.is_in_object(f: SourceFile, e: u64) -> bool {
+/// Whether `this` is of a type that isn't followed: in an extension property, or a member or `init` of an anonymous object.
+/// Nothing in the file's entities stands for that object.
+pub fn SourceFile.has_unclear_this(f: SourceFile, e: u64) -> bool {
     let around = f.entities[e].parent()
-    f.is_member_code(e) && around != NONE && !HOME_MARKS.has(f.entities[around].kind())
+    f.is_member_code(e) && ((f.entities[e].kind() == PROPERTY && f.has_part(e, RECEIVER)) || (around != NONE && !HOME_MARKS.has(f.entities[around].kind())))
 }
 
 /// Whether nobody has looked yet for the function that lambda `l` is given to, or for what this depends on then.

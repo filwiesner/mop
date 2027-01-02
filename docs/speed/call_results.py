@@ -63,7 +63,7 @@ CASES = [
     # Something in another file can. In a class, that could be an extension.
     ("local-in-class", "kt", 'private fun load(): String = ""\nclass Use { val item = load() }', 1),
     ("local-overload", "kt", 'private fun load(x: Int): String = ""\nval item = load(1)', 1),
-    ("argument", "kt", "val name = load()\nval item = convert(name)\nval other = convert(1)", 2),
+    ("argument", "kt", "val name = load()\nval item = convert(name)\nval other = convert(1)", 1),
     ("large", "kt", "val item = load()\nclass Use {\n" + "".join(f"fun other{i}(x: Int) {{ println(x) }}\n" for i in range(5000)) + "}", 1),
     ("swift-miss", "swift", "let item = missing()", 0),
     ("swift-hit", "swift", "let item = load()", 1),

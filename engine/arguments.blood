@@ -7,15 +7,11 @@ pub struct Arguments {
     labels: Vec<str> = []
     /// Only when a function with the name can be told apart by them.
     values: Vec<Value> = []
-    /// The values that come from a call, by their places. Until it's clear which function that is to, they can be anything.
-    unsettled: Vec<(u64, Inferred)> = []
-    /// The types of the values that aren't literals, by their places.
-    named: Vec<(u64, str)> = []
     lambdas: u64 = 0
 }
 
-/// What call `c` gives. Its values are only looked at when `is_asked`, through at most `hops` declarations.
-pub fn SourceFile.given_to(f: SourceFile, c: u64, is_asked: bool, known: Libraries, hops: u64 = 4) -> Arguments {
+/// What call `c` gives. Its values are only looked at when `is_asked`.
+pub fn SourceFile.given_to(f: SourceFile, c: u64, is_asked: bool, known: Libraries) -> Arguments {
     let out = Arguments {}
     for i in c + 1..f.entities[c].next() {
         let one = f.entities[i]
@@ -24,18 +20,7 @@ pub fn SourceFile.given_to(f: SourceFile, c: u64, is_asked: bool, known: Librari
         }
         if one.kind() == ARGUMENT {
             out.labels.push(one.name.clone())
-            let value: Value = .Other
-            if is_asked {
-                match f.value_given(i, known, hops) {
-                    .Clear(one) => value = one
-                    .Named(type) => {
-                        value = f.value_called(type)
-                        out.named.push((out.values.len(), type))
-                    }
-                    .From(found) => out.unsettled.push((out.values.len(), found))
-                }
-            }
-            out.values.push(value)
+            out.values.push(if is_asked { f.value_given(i, known) } else { .Other })
         } else if one.kind() == LAMBDA {
             out.lambdas += 1
         }
@@ -43,56 +28,28 @@ pub fn SourceFile.given_to(f: SourceFile, c: u64, is_asked: bool, known: Librari
     out
 }
 
-/// The same without what tells overloads with other types apart.
-pub fn Arguments.without_values(g: Arguments) -> Arguments {
-    Arguments { labels: g.labels.clone(), values: [.Other for _ in g.values], lambdas: g.lambdas }
-}
-
-/// What call `c` in file `f`, number `me`, gives, where the project's own `Int` isn't a number.
-pub fn Program.given_in(p: Program, f: SourceFile, me: u64, c: u64) -> Arguments {
-    let out = f.given_to(c, true, p.libraries)
-    for (at, type) in out.named {
-        out.values[at] = p.value_in(f, me, type)
-    }
-    out
-}
-
-/// What something of this type can be told apart by in file `f`, number `me`.
-pub fn Program.value_in(p: Program, f: SourceFile, me: u64, type: str) -> Value {
-    let value = f.value_called(type)
-    if value != .Other && p.calls.could_be_own(f, me, p.packages, type) { .Other } else { value }
-}
-
-priv enum Argument {
-    Clear(Value)
-    /// Something with this type.
-    Named(str)
-    /// A variable with what a call gives.
-    From(Inferred)
-}
-
-/// What argument `a` is, as far as that's clear.
-priv fn SourceFile.value_given(f: SourceFile, a: u64, known: Libraries, hops: u64) -> Argument {
+/// What argument `a` is, as far as that's clear. What a call gives can be anything.
+priv fn SourceFile.value_given(f: SourceFile, a: u64, known: Libraries) -> Value {
     let one = f.entities[a]
     if one.is(STRING) {
-        return .Clear(.Text)
+        return .Text
     }
     if one.is(NUMBER) {
-        return .Clear(.Number)
+        return .Number
     }
     if one.is(BOOLEAN) {
-        return .Clear(.Truth)
+        return .Truth
     }
     let values = f.values_of(a)
-    if hops == 0 || values.len() != 1 || f.entities[values[0]].kind() != REFERENCE {
-        return .Clear(.Other)
+    if values.len() != 1 || f.entities[values[0]].kind() != REFERENCE {
+        return .Other
     }
     let d = f.declaration_of(values[0])
     if d == NONE || f.is_bound_in_code(f.entities[d].name, a, if d < a && f.entities[d].is(LOCAL) { f.entities[d].next() } else { 0 }) {
-        return .Clear(.Other)
+        return .Other
     }
-    let found = f.type_at_origin(d, hops - 1, known)
-    if found.pending == NONE { .Named(basic_name(found.name, f.lang)) } else { .From(found) }
+    let found = f.type_at_origin(d, 3, known)
+    if found.pending == NONE { f.value_called(basic_name(found.name, f.lang), d) } else { .Other }
 }
 
 /// Whether a parameter can be given this. Only texts, numbers and truth values are told apart.

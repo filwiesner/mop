@@ -330,9 +330,12 @@ priv fn answers_for(type: str, at: str) -> Vec<str> {
 test "what this file says about an argument doesn't rule out an overload before its own call is settled" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
         for (use, api, type) in [
-            ("fun pick(x: Int = 0): String = \"\"\nfun pick(x: Boolean): Boolean = x\nval a = pick()\nval item = convert(a)", "fun pick(): Int = 1\nfun convert(x: String): Boolean = true\nfun convert(x: Int): Double = 1.0", "Double")
-            // Nothing else has a `pick`, so this file is right about it.
-            ("fun pick(x: Int = 0): String = \"\"\nfun pick(x: Boolean): Boolean = x\nval a = pick()\nval item = convert(a)", "fun convert(x: String): Boolean = true\nfun convert(x: Int): Double = 1.0", "Boolean")
+            ("fun pick(x: Int = 0): String = \"\"\nfun pick(x: Boolean): Boolean = x\nval a = pick()\nval item = convert(a)", "fun pick(): Int = 1\nfun convert(x: String): Boolean = true\nfun convert(x: Int): Double = 1.0", "")
+            // Also when nothing else has a `pick`. What a call gives never rules anything out.
+            ("fun pick(x: Int = 0): String = \"\"\nfun pick(x: Boolean): Boolean = x\nval a = pick()\nval item = convert(a)", "fun convert(x: String): Boolean = true\nfun convert(x: Int): Double = 1.0", "")
+            // What's written does.
+            ("fun f() {}\nfun g() {}\nval a: String = pick()\nval item = convert(a)", "fun convert(x: String): Boolean = true\nfun convert(x: Int): Double = 1.0", "Boolean")
+            ("fun f() {}\nfun g() {}\nfun h() {}\nval item = convert(1)", "fun convert(x: String): Boolean = true\nfun convert(x: Int): Double = 1.0", "Double")
             // The result of a function in another file can be known only there.
             ("fun f() {}\nfun g() {}\nval a = pick()\nval item = convert(a)", "fun pick() = other()\nfun other() = 1\nfun convert(x: String): Boolean = true\nfun convert(x: Int): Double = 1.0", "")
         ] {
@@ -449,7 +452,9 @@ test "what `this` has goes before a function that isn't in anything" {
             ("class Page { fun load(): Boolean = true\nval item = load() }", "fun Page.load(): Int = 1", "Boolean")
             ("class Page { fun load(x: Int): Boolean = true\nval item = load(\"\") }", "fun Page.load(x: String): Int = 1", "Int")
             ("object Page { val item = load() }", "fun Page.load(): Int = 1", "Int")
-            ("class Page\nval Page.more: Int get() { val item = load()\nreturn 1 }", "fun Page.load(): Int = 1", "Int")
+            // An extension property's type isn't followed, so this is only clear when no type has one.
+            ("class Page\nval Page.more: Int get() { val item = load()\nreturn 1 }", "fun Page.load(): Int = 1", "")
+            ("class Page\nval Page.more: Int get() { val item = load()\nreturn 1 }", "fun Page.other(): Int = 1", "String")
             // There's no object yet where these are.
             ("class Page(val x: Lazy<String> = lazy { val item = load()\nitem })", "fun Page.load(): Int = 1", "String")
             // An anonymous object has what it extends.
@@ -473,21 +478,21 @@ test "a type only tells overloads apart when it's clear that it isn't one of the
             ("kt", kotlin.clone(), "interface Int : CharSequence\nfun make(): Int = TODO()", "")
             ("kt", kotlin.clone(), "typealias Long = String\nfun make(): Long = \"\"", "")
             ("kt", kotlin.clone(), "import other.Long\nfun make(): Long = TODO()", "")
-            ("kt", kotlin.clone(), "fun make(): Long = 1", "Boolean")
-            ("kt", kotlin.clone(), "fun make(): String = \"\"", "String")
+            ("kt", kotlin.clone(), "fun make(): Long = 1", "")
+            ("kt", kotlin.clone(), "fun make(): String = \"\"", "")
             ("swift", swift.clone(), "protocol Words {}\nstruct Decimal: Words {}\nfunc make() -> Decimal { Decimal() }", "")
             ("swift", swift.clone(), "protocol Words {}\nstruct Int: Words {}\nfunc make() -> Int { Int() }", "")
             // Everything is in this file, apart from what says that `Int` isn't Kotlin's.
             ("kt", here.clone(), "fun other() = 1", "Boolean")
             ("kt", here.clone(), "class Int", "")
             ("kt", here.clone(), "typealias Int = String", "")
-            ("kt", here.clone(), "private class Int", "Boolean")
-            ("kt", here.clone(), "sealed class Value { class Int : Value() }", "Boolean")
+            // It's enough that there is one.
+            ("kt", here.clone(), "private class Int", "")
+            ("kt", here.clone(), "sealed class Value { class Boolean : Value() }", "")
             ("kt", "fun <Int : CharSequence> own(x: Int): Boolean = true\nfun own(x: String): String = \"\"\nval item = own(\"\")", "fun other() = 1", "")
             ("kt", "import lib.Int\n$here", "package lib\nclass Int", "")
             ("kt", "import lib.*\n$here", "package lib\nclass Int", "")
             ("kt", "import lib.Value.*\n$here", "package lib\nclass Value { class Int }", "")
-            ("kt", here.clone(), "package lib\nclass Int", "Boolean")
             ("kt", "class Use : Value() {\n$here\n}", "open class Value { class Int }", "")
         ] {
             let files: Vec<(str, str)> = [("app/Use.$ext", use.clone()), ("lib/Api.$ext", api.clone())]
@@ -513,6 +518,32 @@ test "a file that's read for an alias can still have a function that's asked for
                 assert [!one.is_empty() for one in found] == [result == "Int", result != "Int", result == "Boolean"]
                 check_type(files, result)?
             }
+        }
+    }
+}
+
+test "no target is picked by what a type is called, a lambda for an unclear type or an extension property's receiver" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        for (use, types, api) in [
+            // Kotlin picks the second one, because `make` gives the other `Int`.
+            ("package app\nimport api.make\nfun convert(x: Int): Boolean = true\nfun convert(x: CharSequence): String = \"\"\nval a = make()\nval item = convert(a)", "package types\ninterface Int : CharSequence", "package api\nfun make(): types.Int = TODO()")
+            // What a property is delegated to has no `this`.
+            ("class Page { fun load(): Int = 1 }\nfun load(): Lazy<String> = lazy { \"\" }\nval Page.item by load()", "", "")
+            // `T` isn't the class here.
+            ("class T { fun load(): Int = 1 }\nfun load(): String = \"\"\nval <T> T.item get() = load()", "", "")
+            // An `Int` can be given a lambda here.
+            ("class Page {\nfun pick(x: Int): String = \"\"\nfun pick(x: Widget): Boolean = true\nval item = pick {}\n}", "typealias Int = () -> Unit\nclass Widget", "")
+            ("class Page {\nfun pick(x: Int): String = \"\"\nval item = pick {}\n}\nfun pick(x: () -> Boolean): Boolean = true", "typealias Int = () -> Unit", "")
+        ] {
+            let files: Vec<(str, str)> = [("app/Use.kt", use.clone()), ("lib/Types.kt", types.clone()), ("lib/Api.kt", api.clone())]
+            let conditions = ["Found is property\nFound named \"item\"\n$c" for c in ["Found typed \"Boolean\"", "Found typed \"Int\"", "not Found typed \"Boolean\"", "not Found typed \"Int\""]]
+            conditions.append_move(["Found is property\nFound named \"item\"\nFound contains call Call\n$c" for c in ["Call calls Fun\nFun is function\nFun returns \"Boolean\"", "Call calls Fun\nFun is function\nFun returns \"Int\""]])
+            let found = [!one.is_empty() for one in same_either_way(files, conditions)?]
+            let expected: Vec<bool> = [false, false, true, true, false, false]
+            if found != expected {
+                let _ = dbg("$use: ${found.len()} ${found[0]} ${found[1]} ${found[2]} ${found[3]} ${found[4]} ${found[5]}")
+            }
+            assert found == expected
         }
     }
 }
