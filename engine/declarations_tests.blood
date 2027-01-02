@@ -669,6 +669,9 @@ test "a library's alias is the same where code writes it and where a call gives 
     // An import can give the alias another name, and has to be there.
     assert_typed([("\"User\"", "a"), ("\"Login\"", "a")], files, [("a.kt", "import example.Member as Login\nval a: Login\nval b: Member")])?
     assert_typed([("\"User\"", "")], files, [("a.kt", "val a: Member\nval b: example.Members")])?
+    // A private one only has a meaning in what the library says itself.
+    let hidden: Vec<(str, str)> = [("b.kotlin.mop", "package b\nclass User\nprivate typealias Member = User\nfun load(): Member")]
+    assert_typed([("\"User\"", "b")], hidden, [("a.kt", "import b.Member\nimport b.load\nval a: Member\nval b = load()")])?
     // The project can have aliases for those of libraries.
     assert_typed([("\"example.User\"", "a"), ("\"Member\"", "a")], files, [("a.kt", "package app\nval a: Mine"), ("b.kt", "package app\nimport example.Member\ntypealias Mine = Member")])?
 }

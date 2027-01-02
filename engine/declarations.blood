@@ -1,7 +1,7 @@
 namespace mop
 
 // What functions of libraries return, from Kotlin or Swift code that only declares them. Rules can come with files of
-// those. Nothing in them is part of the project: they only say which type a call gives.
+// those. Nothing in them is part of the project: they only say which type a call gives, and what type aliases stand for.
 
 /// A file with declarations, as it came with some rules.
 pub struct DeclarationFile {
@@ -573,12 +573,14 @@ priv fn Known.add(mut k: Known, move all: Vec<(DeclaredIn, Vec<DeclarationOutlin
     }
     k.types.forget_repeats()
     k.alias_paths = Map.new()
+    let listed: Set<str> = Set.new()
     for i in 0..k.types.names.len() {
         let n = k.types.names.at(i)
         let last = last_segment(n.path)
-        if !n.associated && k.types.aliases.contains(last) {
+        // Nothing in a project can mean a private one.
+        if !n.associated && !n.restricted && k.types.aliases.contains(last) {
             let path = joined(n.package, n.path)
-            if !(k.alias_paths.get_view(last) is .Some(known) && known.contains(path)) {
+            if listed.insert(path.clone()) {
                 k.alias_paths.push_entry(last, path)
             }
         }
@@ -767,7 +769,7 @@ pub fn Known.could_be(k: Known, f: SourceFile, written: str) -> bool {
 /// goes first, and isn't looked at here.
 pub fn Known.alias_called(k: Known, f: SourceFile, written: str) -> u64 {
     let .Some(all) = k.alias_paths.get_view(f.name_in_library(written)) else { return NONE }
-    k.alias_named(".${f.path_in_library(written, all) ?? ""}")
+    k.alias_named(".${f.path_in_library(written, all, { path => k.types.names.has(path) }) ?? ""}")
 }
 
 /// What call `c` to `name` gives, when it's to a function of a library. That's nothing when it isn't clear, and `.None`
@@ -875,37 +877,59 @@ priv fn SourceFile.name_in_library(f: SourceFile, name: str) -> str {
 priv fn Known.path_called(k: Known, f: SourceFile, name: str) -> Option<str> {
     // Most names aren't in any library.
     let .Some(all) = k.paths.get_view(f.name_in_library(name)) else { return .None }
-    f.path_in_library(name, all)
+    f.path_in_library(name, all, { path => k.functions.contains(path) })
 }
 
-/// The one of these full names that `name` is to in this file, going by its imports. Empty when several could be meant.
-priv fn SourceFile.path_in_library(f: SourceFile, name: str, all: Vec<str>) -> Option<str> {
+/// The full name that `name` is to in this file, going by its imports. Empty when several could be meant. `all` has those with
+/// its last part. There can be many, so what the imports allow is looked up with `is_known`.
+priv fn SourceFile.path_in_library(f: SourceFile, name: str, all: Vec<str>, is_known: |str| -> bool) -> Option<str> {
     let head = head_of(name)
     let rest: view str = name[head.len()..]
     if f.lang == .Kotlin {
         let imported = [i.path.clone() for i in f.imports if i.name == head]
         if !imported.is_empty() {
-            let known = [path.clone() for path in all if imported.any({ i => is_joined(i, rest, path) })]
+            let known = ["$path$rest" for path in imported if is_known("$path$rest")]
             return if known.is_empty() { .None } else if imported.len() == 1 { .Some(known[0].clone()) } else { .Some("") }
         }
-        if all.any({ path => is_in(f.package, name, path) }) {
-            return .Some(joined(f.package, name))
+        let own = joined(f.package, name)
+        if is_known(own) {
+            return .Some(own)
         }
     }
-    // What goes first, and then what only counts without that. The second kind of import is `import func Example.currentUser`.
-    let opened = [path.clone() for path in all if f.imports.any({ i => (i.name.is_empty() && is_in(i.path, name, path)) || (f.lang == .Swift && i.path.ends_with(".$head") && is_joined(i.path, rest, path)) })]
-    if opened.is_empty() {
-        let always = always_imported(f.lang)
-        opened = [path.clone() for path in all if always.any({ around => is_in(around, name, path) })]
+    // What goes first, and then what only counts without that.
+    let opened: Vec<str> = []
+    for i in f.imports {
+        if i.name.is_empty() {
+            opened.push(joined(i.path, name))
+        }
+        // `import func Example.currentUser`
+        if f.lang == .Swift && i.path.ends_with(".$head") {
+            opened.push("${i.path}$rest")
+        }
     }
-    if opened.is_empty() && !rest.is_empty() && (f.lang == .Kotlin || f.imports.any({ i => head_of(i.path) == head })) {
-        opened = [path.clone() for path in all if path == name]
+    let found = known_ones(opened, is_known)
+    if found.is_empty() {
+        found = known_ones([joined(around, name) for around in always_imported(f.lang)], is_known)
     }
-    if opened.is_empty() && f.snippet {
+    if found.is_empty() && !rest.is_empty() && (f.lang == .Kotlin || f.imports.any({ i => head_of(i.path) == head })) {
+        found = known_ones([name.clone()], is_known)
+    }
+    if found.is_empty() && f.snippet {
         // Examples rarely show imports.
-        opened = [path.clone() for path in all if path == name || path.ends_with(".$name")]
+        found = [path.clone() for path in all if path == name || path.ends_with(".$name")]
     }
-    if opened.is_empty() { .None } else { .Some(if opened.len() == 1 { opened[0].clone() } else { "" }) }
+    if found.is_empty() { .None } else { .Some(if found.len() == 1 { found[0].clone() } else { "" }) }
+}
+
+/// Each of these once, if it's known.
+priv fn known_ones(paths: Vec<str>, is_known: |str| -> bool) -> Vec<str> {
+    let out: Vec<str> = []
+    for path in paths {
+        if is_known(path) && !out.contains(path) {
+            out.push(path.clone())
+        }
+    }
+    out
 }
 
 /// Whether this file declares a type with this name.

@@ -378,7 +378,8 @@ pub fn scan_listed(move p: Program, place: Place, wanted: Vec<str>, use_too: Vec
             let _ = skipped.insert(p.definitions[i].name.clone())
         }
     }
-    // Whatever asked about a name that's an alias, or took something of the project for a library's, is checked again. Most files with those don't have to be held for it.
+    // Whatever asked about a name that's an alias, or took something of the project for a library's, is checked again. Most
+    // files with those don't have to be held for it.
     let again: Set<u64> = Set.new()
     // The numbers of those files, by their places.
     let unheld: Map<u64, u64> = Map.new()

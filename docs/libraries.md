@@ -102,7 +102,7 @@ note: Example.swift.mop:12 and 340 more: mop doesn't use functions that are call
 ```
 
 `mop` only reads the files for the languages in your project, and only when a rule asks for types. Large files are fine:
-133,000 lines of Apple's own interfaces take about 20 milliseconds and 30 MB.
+185,000 lines of Apple's own interfaces add about 35 milliseconds and 30 MB.
 
 ## When there's no type
 
