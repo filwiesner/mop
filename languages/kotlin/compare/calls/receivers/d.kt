@@ -12,6 +12,7 @@ fun run(logger: Logger) {
     val text = message()
     val result: String = logger.log(text)
     val literal: String = logger.log("hello")
+    val inline: String = logger.log(message())
 }
 
 class Page {

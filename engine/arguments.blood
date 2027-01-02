@@ -43,6 +43,9 @@ priv fn SourceFile.value_given(f: SourceFile, a: u64, known: Libraries, own: Set
         return .Truth
     }
     let values = f.values_of(a)
+    if values.len() == 1 && f.entities[values[0]].kind() == CALL {
+        return .Unclear
+    }
     if values.len() != 1 || f.entities[values[0]].kind() != REFERENCE {
         return .Other
     }

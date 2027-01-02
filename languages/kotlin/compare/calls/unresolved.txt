@@ -98,8 +98,9 @@ receivers/a.kt:59:25 load: it is to a.kt 8:9, and mop says unknown
 receivers/a.kt:69:17 load: it is to a.kt 8:9, and mop says unknown
 receivers/c.kt:17:28 load: it is to c.kt 11:5, and mop says unknown
 receivers/d.kt:13:33 log: it is to d.kt 7:12, and mop says ambiguous
-receivers/d.kt:21:25 load: it is to d.kt 29:10, and mop says ambiguous
-receivers/d.kt:25:28 load: it is to d.kt 29:10, and mop says ambiguous
+receivers/d.kt:15:33 log: it is to d.kt 7:12, and mop says ambiguous
+receivers/d.kt:22:25 load: it is to d.kt 30:10, and mop says ambiguous
+receivers/d.kt:26:28 load: it is to d.kt 30:10, and mop says ambiguous
 settled/a.kt:22:9 load: it is to b.kt 5:5, and mop says ambiguous
 settled/a.kt:44:5 convert: it is to b.kt 13:5, and mop says ambiguous
 settled/a.kt:46:5 convert: it is to b.kt 13:5, and mop says ambiguous

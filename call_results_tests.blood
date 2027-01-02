@@ -557,6 +557,10 @@ test "a closer function isn't picked when it's unclear whether it fits and anoth
         for (use, api, more, type) in [
             ("${logger}fun run(logger: Logger) { val text = message()\nval item = logger.log(text) }", "", "", "")
             ("${logger}fun run(logger: Logger) { val text = message()\nval item = logger.log(text) }", "", unused.clone(), "")
+            // The same without a variable.
+            ("${logger}fun run(logger: Logger) { val item = logger.log(message()) }", "", "", "")
+            ("class Page { fun load(x: Int): Boolean = true\nval item = load(message()) }", "${text}fun Page.load(x: String): String = x", "", "")
+            ("${text}class Page { fun load(x: String): String = x\nval item = load(message()) }", "class Other { fun load(x: Int): Boolean = true }", "", "String")
             // What's written is clear, whatever else the project has.
             ("${logger}fun run(logger: Logger) { val item = logger.log(\"\") }", "", "", "String")
             ("${logger}fun run(logger: Logger) { val item = logger.log(\"\") }", "", unused.clone(), "String")
@@ -584,7 +588,7 @@ test "a closer function isn't picked when it's unclear whether it fits and anoth
         ] {
             let files: Vec<(str, str)> = [("app/Use.kt", use.clone()), ("lib/Api.kt", api.clone()), ("more/Unused.kt", more.clone())]
             check_type(files, type)?
-            let found = same_either_way(files, ["Found is property\nFound named \"item\"\nFound contains call Call\nCall calls Fun\nFun is function\nFun returns \"$one\"" for one in ["Boolean", "String"]])?
+            let found = same_either_way(files, ["Found is property\nFound named \"item\"\nFound contains call Call\nCall calls Fun\nFun is function\nnot Fun named \"message\"\nFun returns \"$one\"" for one in ["Boolean", "String"]])?
             if [!one.is_empty() for one in found] != [type == one for one in ["Boolean", "String"]] {
                 let _ = dbg("$use | $api | $more: ${std.text.join(found, ", ")}")
             }

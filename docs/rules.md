@@ -629,8 +629,8 @@ isn't true for any function**, and nothing says so. That happens when:
 
 - two functions fit, such as overloads that only differ in types like `Stop` and `Route`, a protocol's function and its
   default in an extension, or `expect` and `actual`. Of the types of arguments, only texts, numbers and truth values count.
-  They don't when they come from a call, as in `val a = load()` and then `show(a)`, or when the project has its own type with
-  that name, such as a class `Int`
+  They don't when they come from a call, as in `show(load())` or `val a = load()` and then `show(a)`, or when the project has
+  its own type with that name, such as a class `Int`
 - it's unclear in this way whether the closest function fits, and the call could also be to one further out
 - the type of what it's called on isn't [clear from the file](#types), as in `repository.stops().show()`, or is written
   with a `typealias`, or several types have its name
@@ -650,7 +650,7 @@ not Helper contains call Log
 `mop` can pick the wrong function when a library has one with the same name, because it only reads the project's own code.
 It doesn't when [the library's function is declared](libraries.md): if both fit and no import decides, neither is picked.
 It also doesn't know which files belong to one module or target. And for arguments of other types, or ones that are more than a
-name or literal, such as `show(load())`, `mop` only counts them. So it picks the closest function that takes as many, even if
+name, literal or call, such as `show(user.name)`, `mop` only counts them. So it picks the closest function that takes as many, even if
 the types don't fit and the compiler goes on to an extension or a function further out.
 
 - Creating something, as in `Editor()`, isn't a call to a function, and neither is `::edit`.
