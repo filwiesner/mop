@@ -20,6 +20,8 @@ pub enum Value {
     Text
     Number
     Truth
+    /// Possibly one of those: what a call gives, or a type of the project with the name of one.
+    Unclear
     Other
 }
 

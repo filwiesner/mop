@@ -486,9 +486,9 @@ test "a type only tells overloads apart when it's clear that it isn't one of the
             ("kt", here.clone(), "fun other() = 1", "Boolean")
             ("kt", here.clone(), "class Int", "")
             ("kt", here.clone(), "typealias Int = String", "")
-            // It's enough that there is one.
+            // It's enough that there is one, but only for that name.
             ("kt", here.clone(), "private class Int", "")
-            ("kt", here.clone(), "sealed class Value { class Boolean : Value() }", "")
+            ("kt", here.clone(), "sealed class Value { class Boolean : Value() }", "Boolean")
             ("kt", "fun <Int : CharSequence> own(x: Int): Boolean = true\nfun own(x: String): String = \"\"\nval item = own(\"\")", "fun other() = 1", "")
             ("kt", "import lib.Int\n$here", "package lib\nclass Int", "")
             ("kt", "import lib.*\n$here", "package lib\nclass Int", "")
@@ -544,6 +544,51 @@ test "no target is picked by what a type is called, a lambda for an unclear type
                 let _ = dbg("$use: ${found.len()} ${found[0]} ${found[1]} ${found[2]} ${found[3]} ${found[4]} ${found[5]}")
             }
             assert found == expected
+        }
+    }
+}
+
+test "a closer function isn't picked when it's unclear whether it fits and another one could" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let logger = "class Logger { fun log(id: Int): Boolean = false }\nfun Logger.log(text: String): String = text\nfun message(): String = \"\"\n"
+        let text = "fun message(): String = \"\"\n"
+        let unused = "package unused\nprivate class Float"
+        let own = "package unused\nclass Int"
+        for (use, api, more, type) in [
+            ("${logger}fun run(logger: Logger) { val text = message()\nval item = logger.log(text) }", "", "", "")
+            ("${logger}fun run(logger: Logger) { val text = message()\nval item = logger.log(text) }", "", unused.clone(), "")
+            // What's written is clear, whatever else the project has.
+            ("${logger}fun run(logger: Logger) { val item = logger.log(\"\") }", "", "", "String")
+            ("${logger}fun run(logger: Logger) { val item = logger.log(\"\") }", "", unused.clone(), "String")
+            ("${logger}fun run(logger: Logger) { val item = logger.log(\"\") }", "", own.clone(), "")
+            ("class Page { fun load(x: Int): Boolean = true\nval item = load(\"\") }", "fun Page.load(x: String): String = x", unused.clone(), "String")
+            ("class Page { fun load(x: Int): Boolean = true\nval item = load(\"\") }", "fun Page.load(x: String): String = x", own.clone(), "")
+            ("${text}class Page { fun load(x: Int): Boolean = true\nval a = message()\nval item = load(a) }", "fun Page.load(x: String): String = x", "", "")
+            ("class Page { fun load(x: Int): Boolean = true\nval a = message()\nval item = load(a) }", "${text}fun Page.load(x: String): String = x", "", "")
+            // All of the closest ones give the same.
+            ("${text}class Page { fun load(x: Int): Boolean = true\nfun load(x: Long): Boolean = true\nval a = message()\nval item = load(a) }", "fun Page.load(x: String): String = x", "", "")
+            // The other one can be anywhere further out.
+            ("${text}class Page { fun load(x: Int): Boolean = true\nval a = message()\nval item = load(a) }", "fun load(x: String): String = x", "", "")
+            ("${text}class Page { fun load(x: String): String = x\ninner class In { fun load(x: Int): Boolean = true\nval a = message()\nval item = load(a) } }", "", "", "")
+            ("${text}class Page : Base() { inner class In { fun load(x: Int): Boolean = true\nval a = message()\nval item = load(a) } }", "open class Base { fun load(x: String): String = x }", "", "")
+            ("${text}class Page : Middle() { inner class In { fun load(x: Int): Boolean = true\nval a = message()\nval item = load(a) } }", "open class Base { fun load(x: String): String = x }", "open class Middle : Base()", "")
+            ("${text}class Page { companion object : Middle()\nfun load(x: Int): Boolean = true\nval a = message()\nval item = load(a) }", "open class Base { fun load(x: String): String = x }", "open class Middle : Base()", "")
+            ("${text}class Page { companion object { fun load(x: String): String = x }\nfun load(x: Int): Boolean = true\nval a = message()\nval item = load(a) }", "", "", "")
+            ("${text}fun load(x: String): String = x\nfun run() { fun load(x: Int): Boolean = true\nval a = message()\nval item = load(a) }", "", "", "")
+            ("class Page { fun pick(x: Int): Boolean = true\nval item = pick {} }", "fun pick(x: () -> Unit): String = \"\"", own.clone(), "")
+            // Nothing else can be meant.
+            ("${text}open class Page { companion object : Page()\nfun load(x: String): String = x\nval a = message()\nval item = load(a) }", "class Other { fun load(x: Int): Boolean = true }", "", "String")
+            ("${text}class Page { fun load(x: String): String = x\nval a = message()\nval item = load(a) }", "class Other { fun load(x: Int): Boolean = true }", "", "String")
+            ("${text}class Page { fun load(x: String): String = x\nval a = message()\nval item = load(a) }", "fun Page.load(x: Int, y: Int): Boolean = true", "", "String")
+            ("${logger}fun run(logger: Logger) { val text = message()\nval item = logger.log(text, 1) }", "fun Logger.log(text: String, x: Int): String = text\nfun log(x: Int, y: Int): Boolean = true", "", "String")
+        ] {
+            let files: Vec<(str, str)> = [("app/Use.kt", use.clone()), ("lib/Api.kt", api.clone()), ("more/Unused.kt", more.clone())]
+            check_type(files, type)?
+            let found = same_either_way(files, ["Found is property\nFound named \"item\"\nFound contains call Call\nCall calls Fun\nFun is function\nFun returns \"$one\"" for one in ["Boolean", "String"]])?
+            if [!one.is_empty() for one in found] != [type == one for one in ["Boolean", "String"]] {
+                let _ = dbg("$use | $api | $more: ${std.text.join(found, ", ")}")
+            }
+            assert [!one.is_empty() for one in found] == [type == one for one in ["Boolean", "String"]]
         }
     }
 }

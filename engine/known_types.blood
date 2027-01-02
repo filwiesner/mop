@@ -35,9 +35,9 @@ pub struct Calls {
     unread: Set<str> = Set.new()
     /// The same for the whole project. What they stand for isn't looked up, and a type can have the name of one too.
     aliases: Set<str> = Set.new()
-    /// The languages in which the project has something of its own with one of the names of `basic_types`, such as `Int`. That's
-    /// rare, and then those tell nothing apart.
-    own_basics: Vec<Lang> = []
+    /// The `basic_types` that the project has something of its own for, as in "kotlin Int". That's rare, and then it's unclear
+    /// what the name means.
+    own_basics: Set<str> = Set.new()
     /// Kotlin functions that take a lambda with another `this`.
     scopes: Set<str> = Set.new()
     /// For a check that only reads part of the project: the names that the types which functions extend were looked up by, in
@@ -76,8 +76,11 @@ priv fn calls_together(move files: Vec<FileCalls>, packages: Vec<str>, is_part: 
         }
     }
     for lang in [Lang.Kotlin, Lang.Swift] {
-        if basic_types(lang).any({ n => out.by_name.contains("${lang.name()} $n") || out.aliases.contains("${lang.name()} $n") }) {
-            out.own_basics.push(lang)
+        for n in basic_types(lang) {
+            let key = "${lang.name()} $n"
+            if out.by_name.contains(key) || out.aliases.contains(key) {
+                let _ = out.own_basics.insert(key)
+            }
         }
     }
     for k in 0..out.types.len() {
@@ -127,9 +130,11 @@ priv fn calls_together(move files: Vec<FileCalls>, packages: Vec<str>, is_part: 
         let lang = f.lang.name()
         for (name, s) in move std.mem.take(mut f.functions) {
             s.file = i
-            if out.own_basics.contains(f.lang) {
+            if out.own_basics.len() > 0 {
                 for t in mut s.takes {
-                    t.value = .Other
+                    if t.value != .Other && names_in(t.type).any({ n => out.own_basics.contains("$lang $n") }) {
+                        t.value = .Unclear
+                    }
                 }
             }
             s.on = if s.receiver.is_empty() {

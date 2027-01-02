@@ -50,7 +50,7 @@ pub fn Program.resolve(p: Program, f: SourceFile, me: u64, c: u64, mut answers: 
     if p.calls.unread.contains(key) || p.calls.by_name.contains(key) || p.calls.aliases.contains(key) || (!is_alone && receiver == NONE) {
         return .Unknown
     }
-    let given = f.given_to(c, compares_values, p.libraries)
+    let given = f.given_to(c, compares_values, p.libraries, p.calls.own_basics)
     let on_type = if receiver == NONE { "" } else { p.type_of_receiver(f, me, c, receiver, mut answers) }
     if !answers.sought.is_empty() {
         return .Unknown
@@ -108,7 +108,9 @@ pub fn SourceFile.target_here(f: SourceFile, c: u64, known: Libraries, mut answe
             }
             // What tells more than one apart can depend on other files.
             let members = [d for d in same if f.entities[d].parent() == at]
-            return if members.len() == 1 && f.given_to(c, true, known).fits_kotlin(f.takes_of(members[0])) { members[0] } else { NONE }
+            let given = f.given_to(c, true, known)
+            given.is_strict = true
+            return if members.len() == 1 && given.fits_kotlin(f.takes_of(members[0])) { members[0] } else { NONE }
         }
         has_object = has_object || f.is_member_code(at)
         at = answers.nesting[at]
@@ -235,7 +237,7 @@ pub struct Search {
 }
 
 /// What fits the call among some functions with its name.
-priv fn Search.choose(s: Search, among: Vec<u64>) -> Option<Resolution> {
+priv fn Search.choose(s: Search, among: Vec<u64>, mut sought: Vec<str>) -> Option<Resolution> {
     if among.is_empty() {
         return .None
     }
@@ -246,6 +248,14 @@ priv fn Search.choose(s: Search, among: Vec<u64>) -> Option<Resolution> {
             .Yes => all.push(i)
             .Maybe => return .Some(.Unknown)
             .No => others.push(i)
+        }
+    }
+    if s.f.lang == .Kotlin && all.any({ i => s.is_unsure(s.same[i]) }) {
+        // When these don't fit after all, it's to another one.
+        for i in 0..s.same.len() {
+            if !among.contains(i) && s.fits(s.same[i]) && s.may_go_on_to(i, mut sought) {
+                return .Some(.Ambiguous)
+            }
         }
     }
     let fitting = [i for i in all if !all.any({ k => s.hides(k, i) })]
@@ -272,6 +282,46 @@ priv fn Search.choose(s: Search, among: Vec<u64>) -> Option<Resolution> {
     }
 }
 
+/// Whether Kotlin could get to this function when a closer one doesn't fit. What an extension is on isn't compared.
+priv fn Search.may_go_on_to(s: Search, i: u64, mut sought: Vec<str>) -> bool {
+    let one = s.same[i]
+    let is_alone = !s.f.has_part(s.c, RECEIVER)
+    if one.is_local {
+        return is_alone && one.file == s.me
+    }
+    if !one.receiver.is_empty() {
+        // One in a type needs that around the call, which would be a lot to look for.
+        return one.home != NONE || s.sees(i)
+    }
+    if one.is_odd || one.home == NONE {
+        // In an anonymous object, `has_other_this` has had a look already.
+        return is_alone && !one.is_odd && s.sees(i)
+    }
+    if !is_alone {
+        return false
+    }
+    let around = [s.p.calls.type_at(s.me, o) for o in s.f.owners(s.c) if HOME_MARKS.has(s.f.entities[o].kind())]
+    let at: u64 = 0
+    while at < around.len() {
+        let on = around[at]
+        at += 1
+        let .Type(t) = on else { continue }
+        if s.p.is_type_sought(s.f.lang, t, s.key, mut sought) {
+            return true
+        }
+        for up in s.p.calls.with_parents(t) {
+            if one.on == .Type(up) {
+                return true
+            }
+            // A companion can extend its own class.
+            if s.p.calls.types[up].companion is .Some(k) && !around.contains(.Type(k)) {
+                around.push(.Type(k))
+            }
+        }
+    }
+    false
+}
+
 /// Whether a library's function could be meant as much as the project's `target`: imports of everything in two packages say
 /// nothing about which one goes first. In Kotlin, what's in the file's own package does.
 priv fn Search.competes_with_library(s: Search, target: Ref) -> bool {
@@ -289,7 +339,7 @@ priv fn Search.from_inside(s: Search, called: str, mut sought: Vec<str>) -> Opti
     if f.has_nearer(called, s.c) || f.is_bound_in_code(called, s.c, 0) {
         return .Some(.Unknown)
     }
-    if s.locally() is .Some(found) {
+    if s.locally(mut sought) is .Some(found) {
         return .Some(found)
     }
     if s.has_other_this(mut sought) || s.may_be_cast("this") {
@@ -323,11 +373,11 @@ priv fn Search.from_inside(s: Search, called: str, mut sought: Vec<str>) -> Opti
         }
         at = one.parent()
     }
-    s.at_top()
+    s.at_top(mut sought)
 }
 
 /// Local functions, from the inside out. In Kotlin they're only there from their declaration on.
-priv fn Search.locally(s: Search) -> Option<Resolution> {
+priv fn Search.locally(s: Search, mut sought: Vec<str>) -> Option<Resolution> {
     let blocks: Map<u64, Vec<u64>> = Map.new()
     for i in 0..s.same.len() {
         let one = s.same[i]
@@ -349,7 +399,7 @@ priv fn Search.locally(s: Search) -> Option<Resolution> {
         if among.any({ i => !s.same[i].receiver.is_empty() }) {
             return .Some(.Unknown)
         }
-        if s.choose(among) is .Some(found) {
+        if s.choose(among, mut sought) is .Some(found) {
             return .Some(found)
         }
     }
@@ -404,11 +454,11 @@ priv fn Search.on_type(s: Search, on: On, members: Members, mut sought: Vec<str>
         return .Some(.Unknown)
     }
     let among = [i for i in 0..s.same.len() if s.is_member(s.same[i], all, members)]
-    if s.choose(among) is .Some(found) {
+    if s.choose(among, mut sought) is .Some(found) {
         // `row.edit()` is to `fun Row?.edit()` when `row` can be `null`.
         return if !s.f.is_safe_call(s.c) && s.same.any({ x => x.is_for_nothing && s.fits(x) }) { .Some(.Unknown) } else { .Some(found) }
     }
-    if members != .OfType && s.extending(all) is .Some(found) {
+    if members != .OfType && s.extending(all, mut sought) is .Some(found) {
         return .Some(found)
     }
     if members != .OfObject {
@@ -433,7 +483,7 @@ priv fn Search.is_member(s: Search, one: Signature, all: Vec<u64>, members: Memb
 }
 
 /// Kotlin's extensions of any of these types.
-priv fn Search.extending(s: Search, all: Vec<u64>) -> Option<Resolution> {
+priv fn Search.extending(s: Search, all: Vec<u64>, mut sought: Vec<str>) -> Option<Resolution> {
     if s.f.lang != .Kotlin {
         return .None
     }
@@ -456,7 +506,7 @@ priv fn Search.extending(s: Search, all: Vec<u64>) -> Option<Resolution> {
             return .Some(.Unknown)
         }
     }
-    s.choose(among)
+    s.choose(among, mut sought)
 }
 
 /// Whether the file can use this top-level function or extension by its name.
@@ -500,29 +550,29 @@ priv fn Search.imports_property(s: Search) -> bool {
 }
 
 /// Functions that aren't in anything.
-priv fn Search.at_top(s: Search) -> Option<Resolution> {
+priv fn Search.at_top(s: Search, mut sought: Vec<str>) -> Option<Resolution> {
     if s.p.calls.properties.get_view(s.key) is .Some(homes) && homes.contains(.Nothing) {
         return .Some(.Unknown)
     }
     let all = [i for i in 0..s.same.len() if s.same[i].on == .Nothing && !s.same[i].is_local && !s.same[i].is_odd && s.sees(i)]
     if s.f.lang == .Swift {
-        return s.choose(all)
+        return s.choose(all, mut sought)
     }
     if !s.imports.is_empty() {
         // Even when that's from a library, it goes before what's in the package.
-        return if s.imports_library() || s.imports_property() { .Some(.Unknown) } else { .Some(s.choose([i for i in all if s.is_imported(i)]) ?? .Unknown) }
+        return if s.imports_library() || s.imports_property() { .Some(.Unknown) } else { .Some(s.choose([i for i in all if s.is_imported(i)], mut sought) ?? .Unknown) }
     }
     if s.given.labels.is_empty() && s.given.lambdas == 0 {
         // Another one in the package that takes nothing can only be in another module, as in `target_here`.
         let here = [i for i in all if s.same[i].file == s.me && s.same[i].takes.is_empty() && s.same[i].receiver.is_empty() && !s.same[i].is_expected]
         if here.len() == 1 {
-            return s.choose(here)
+            return s.choose(here, mut sought)
         }
     }
-    if s.choose([i for i in all if s.p.packages[s.same[i].file] == s.f.package]) is .Some(found) {
+    if s.choose([i for i in all if s.p.packages[s.same[i].file] == s.f.package], mut sought) is .Some(found) {
         return .Some(found)
     }
-    s.choose([i for i in all if s.p.packages[s.same[i].file] != s.f.package])
+    s.choose([i for i in all if s.p.packages[s.same[i].file] != s.f.package], mut sought)
 }
 
 /// `model.edit()`, which depends on what `model` is.

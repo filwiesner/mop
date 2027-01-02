@@ -8,10 +8,12 @@ pub struct Arguments {
     /// Only when a function with the name can be told apart by them.
     values: Vec<Value> = []
     lambdas: u64 = 0
+    /// Whether only what's sure to fit does.
+    is_strict: bool = false
 }
 
-/// What call `c` gives. Its values are only looked at when `is_asked`.
-pub fn SourceFile.given_to(f: SourceFile, c: u64, is_asked: bool, known: Libraries) -> Arguments {
+/// What call `c` gives. Its values are only looked at when `is_asked`. `own` is `Calls.own_basics`, once that's known.
+pub fn SourceFile.given_to(f: SourceFile, c: u64, is_asked: bool, known: Libraries, own: Set<str> = Set.new()) -> Arguments {
     let out = Arguments {}
     for i in c + 1..f.entities[c].next() {
         let one = f.entities[i]
@@ -20,7 +22,7 @@ pub fn SourceFile.given_to(f: SourceFile, c: u64, is_asked: bool, known: Librari
         }
         if one.kind() == ARGUMENT {
             out.labels.push(one.name.clone())
-            out.values.push(if is_asked { f.value_given(i, known) } else { .Other })
+            out.values.push(if is_asked { f.value_given(i, known, own) } else { .Other })
         } else if one.kind() == LAMBDA {
             out.lambdas += 1
         }
@@ -29,7 +31,7 @@ pub fn SourceFile.given_to(f: SourceFile, c: u64, is_asked: bool, known: Librari
 }
 
 /// What argument `a` is, as far as that's clear. What a call gives can be anything.
-priv fn SourceFile.value_given(f: SourceFile, a: u64, known: Libraries) -> Value {
+priv fn SourceFile.value_given(f: SourceFile, a: u64, known: Libraries, own: Set<str>) -> Value {
     let one = f.entities[a]
     if one.is(STRING) {
         return .Text
@@ -49,12 +51,24 @@ priv fn SourceFile.value_given(f: SourceFile, a: u64, known: Libraries) -> Value
         return .Other
     }
     let found = f.type_at_origin(d, 3, known)
-    if found.pending == NONE { f.value_called(basic_name(found.name, f.lang), d) } else { .Other }
+    let type = basic_name(found.name, f.lang)
+    if found.pending != NONE || own.contains("${f.lang.name()} $type") { .Unclear } else { f.value_called(type, d) }
 }
 
 /// Whether a parameter can be given this. Only texts, numbers and truth values are told apart.
-priv fn Taken.allows(t: Taken, v: Value) -> bool {
-    t.value == .Other || v == .Other || t.value == v
+priv fn Arguments.allows(g: Arguments, t: Taken, v: Value) -> bool {
+    if t.value == .Other || v == .Other {
+        true
+    } else if t.value == .Unclear || v == .Unclear {
+        !g.is_strict
+    } else {
+        t.value == v
+    }
+}
+
+/// Whether a parameter can be given a lambda. A name such as `Action` can stand for a function type.
+priv fn Arguments.allows_lambda(g: Arguments, t: Taken) -> bool {
+    t.value == .Other || (t.value == .Unclear && !g.is_strict)
 }
 
 /// Whether a function that takes this can be called with what's given.
@@ -74,16 +88,16 @@ pub fn Arguments.fits_kotlin(g: Arguments, takes: Vec<Taken>) -> bool {
                 to += 1
             }
         }
-        if to >= takes.len() || !takes[to].allows(g.values[a]) {
+        if to >= takes.len() || !g.allows(takes[to], g.values[a]) {
             return false
         }
         is_given[to] = true
         at = if takes[to].is_repeated && label.is_empty() { to } else { to + 1 }
     }
     if g.lambdas > 0 {
-        // It's for the last one. A name such as `Action` can stand for a function type.
+        // It's for the last one.
         let last = takes.len()
-        if g.lambdas > 1 || last == 0 || is_given[last - 1] || takes[last - 1].value != .Other {
+        if g.lambdas > 1 || last == 0 || is_given[last - 1] || !g.allows_lambda(takes[last - 1]) {
             return false
         }
         is_given[last - 1] = true
@@ -102,7 +116,7 @@ priv fn Arguments.fits_swift(g: Arguments, takes: Vec<Taken>) -> bool {
     for i in 0..takes.len() {
         let t = takes[i]
         if at < g.labels.len() && g.labels[at] == t.label {
-            if !t.allows(g.values[at]) {
+            if !g.allows(t, g.values[at]) {
                 return false
             }
             at += 1
@@ -114,11 +128,11 @@ priv fn Arguments.fits_swift(g: Arguments, takes: Vec<Taken>) -> bool {
         // The ones further on that need a lambda get theirs first.
         let needed: u64 = 0
         for k in i + 1..takes.len() {
-            if !takes[k].has_default && takes[k].value == .Other {
+            if !takes[k].has_default && g.allows_lambda(takes[k]) {
                 needed += 1
             }
         }
-        if at == g.labels.len() && t.value == .Other && left > (if t.has_default { needed } else { 0 }) {
+        if at == g.labels.len() && g.allows_lambda(t) && left > (if t.has_default { needed } else { 0 }) {
             left -= 1
         } else if !t.has_default && !t.is_repeated {
             return false
