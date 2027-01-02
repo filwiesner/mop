@@ -54,7 +54,7 @@ the last run in the pull request. Setup is counted on its own.
 | `parsers` | Our parsers next to the compilers' | | | ✓ |
 | `changes` | What's found in real projects that the base doesn't find, and the other way around | | | ✓ |
 | `benchmark` | [Time and memory](speed/README.md#type-resolution) next to the base | `--cases` | some cases | ✓ |
-| | **Seconds on an M5 Pro with 18 cores** | 5 | 27 | 160 |
+| | **Seconds on an M5 Pro with 18 cores** | 5 with `--tests` | 27 | 160–180 |
 
 - The base is where the branch left `origin/main`, or `--base COMMIT`. It's built the same way.
 - `--only calls generated` runs just those, and `--skip release` leaves one out.
