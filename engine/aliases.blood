@@ -429,6 +429,40 @@ pub fn Program.matches_type(p: Program, a: Atom, f: SourceFile, s: u64, mut answ
         return false
     }
     let found = answers.inferred_at(f, s)
+    if !wants_result && a.term == NULLABLE && found.nullability == .Always {
+        return true
+    }
+    if answers.is_early && found.pending != NONE {
+        for name in f.names_behind(f.entities[found.pending].name) {
+            let bits = answers.results.lookup(name) ?? 0
+            answers.results.insert(name.clone(), bits | a.question_bit())
+        }
+        return false
+    }
+    p.inferred_fits(a, f, found, wants_result, MOST_HOPS, mut answers)
+}
+
+/// Each function's result belongs to its own file, including its imports and alias scope.
+priv fn Program.inferred_fits(p: Program, a: Atom, f: SourceFile, found: Inferred, wants_result: bool, hops: u64, mut answers: Answers) -> bool {
+    if found.pending != NONE {
+        if hops == 0 || !answers.may_read(1) {
+            return false
+        }
+        let me = p.number_of(f.path)
+        let target = p.target_of(f, me, found.pending, me, mut answers)
+        if target == NONE {
+            return false
+        }
+        let (home, fun) = p.at(f, target)
+        let result = home.type_at_origin(fun, hops)
+        if found.nullability != .AsWritten {
+            result.nullability = found.nullability
+        }
+        if elsewhere(target) is .Some(ref) {
+            return answers.within(p.place_of(ref.file())) { mut inner => p.inferred_fits(a, home, result, wants_result, hops - 1, mut inner) }
+        }
+        return p.inferred_fits(a, home, result, wants_result, hops - 1, mut answers)
+    }
     if found.origin != NONE {
         return p.type_fits(a, f, found, wants_result, mut answers)
     }
@@ -436,7 +470,7 @@ pub fn Program.matches_type(p: Program, a: Atom, f: SourceFile, s: u64, mut answ
     if wants_result {
         false
     } else if a.term != NONE {
-        found.name == "<${a.text}>"
+        if a.term == NULLABLE { found.nullability == .Always } else { found.name == "<${a.text}>" }
     } else {
         !found.name.starts_with("<") && p.is_named(a, f, found.name, mut answers)
     }

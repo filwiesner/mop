@@ -41,6 +41,33 @@ test "types that aren't clear are left out" {
     assert inferred(.Swift, "let (a, b) = Foo()\nlet c = { Foo() }()\nlet d = Foo.shared\nlet e = a < b") == ""
 }
 
+priv fn pending_results(lang: Lang, code: str) -> str {
+    let f = read_code(lang, "a", code.clone(), true)
+    let out: Vec<str> = []
+    for i in 0..f.entities.len() {
+        let result = f.inferred_at(i)
+        if result.pending != NONE {
+            assert result.name.is_empty() && result.origin == NONE
+            assert f.entities[result.pending].kind() == CALL
+            out.push("${f.entities[i].name}: ${last_segment(f.entities[result.pending].name)}")
+        }
+    }
+    std.text.join(out, ", ")
+}
+
+test "a pending result keeps the original call through copies and expression bodies" {
+    assert pending_results(.Kotlin, "val a = fetch()\nval b = a\nfun read() = b\nval c = read()") == "a: fetch, b: fetch, read: fetch, c: fetch"
+    assert pending_results(.Swift, "let a = try await fetch()\nlet b = a") == "a: fetch, b: fetch"
+    assert pending_results(.Kotlin, "fun read(repo: Repo) = repo.fetch()\nval a = missing.fetch()") == "read: fetch"
+}
+
+test "known results and uncertain local calls don't need project lookup" {
+    assert pending_results(.Kotlin, "val a = Foo()\nval b = listOf(1)\nval c: Foo = fetch()\nfun read(): Foo = fetch()\nval d = read()") == ""
+    assert pending_results(.Kotlin, "fun read(fetch: () -> Foo) = fetch()\nfun get(x: Int) = load()\nfun get(x: String) = load()\nval a = get(1)") == "get: load, get: load"
+    assert pending_results(.Kotlin, "fun read(fetch: () -> Foo) = fetch.invoke()") == ""
+    assert pending_results(.Swift, "let a = Foo.init()\nlet b = Foo()\nlet c = .make()") == ""
+}
+
 test "the closest declaration with a name counts" {
     assert inferred(.Kotlin, "class A(val x: Foo) {\nfun a(x: Bar) { val b = x }\nfun c() { val d = x }\nfun e() { f { x -> val g = x } }\n}") == "b: Bar, d: Foo"
     assert inferred(.Kotlin, "fun a() {\nif (b) { val x = 1 }\nval c = x\n}\nval x = \"a\"") == "x: Int, c: String, x: String"

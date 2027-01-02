@@ -267,9 +267,7 @@ priv fn Search.on_type(s: Search, on: On, members: Members) -> Option<Resolution
     let among = [i for i in 0..s.same.len() if s.is_member(s.same[i], all, members)]
     if s.choose(among) is .Some(found) {
         // `row.edit()` is to `fun Row?.edit()` when `row` can be `null`.
-        let at = s.f.entities[s.c].at()
-        let is_safe = at > 1 && s.f.src.byte(at - 2) == '?' && s.f.src.byte(at - 1) == '.'
-        return if !is_safe && s.same.any({ x => x.is_for_nothing && s.fits(x) }) { .Some(.Unknown) } else { .Some(found) }
+        return if !s.f.is_safe_call(s.c) && s.same.any({ x => x.is_for_nothing && s.fits(x) }) { .Some(.Unknown) } else { .Some(found) }
     }
     if members != .OfType && s.extending(all) is .Some(found) {
         return .Some(found)

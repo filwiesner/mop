@@ -134,7 +134,7 @@ priv fn read_source(p: Program, root: str, full: str, rules: Vec<u64>, anchored:
     if glance.is_needed {
         f.keep_less()
         out.file = .Some(f)
-    } else if p.asks_for_calls() || !glance.asked.is_empty() {
+    } else if !glance.calls.is_empty() || !glance.asked.is_empty() {
         // Nothing else can need it again.
         out.snapshot = snapshot_of(f.src)
     }

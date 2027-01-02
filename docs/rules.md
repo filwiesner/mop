@@ -52,7 +52,7 @@ rule compose.element-takes-modifier {
 
 ## What code is made of
 
-`mop facts FILE` lists everything rules can see in a file. There are two kinds of things:
+`mop facts FILE` lists what `mop` sees in that file alone. There are two kinds of things:
 
 - **Declarations and calls**, such as `function`, `class`, `struct`, `property`, `parameter`, `call` or `try`. `init`,
   Swift's `deinit` and Kotlin's `constructor` are kinds of their own, not functions. A primary constructor's parameters
@@ -386,7 +386,7 @@ Item is nullable
 - A `type-parameter` has a `type` for each thing it has to be: `T` in `<T : Shape>` has the type `Shape`, and in Swift's
   `<T: Shape & Sendable>` it has two.
 
-Many types aren't written down. `typed` and `returns` also find those that are clear from the rest of the file:
+Many types aren't written down. `typed` and `returns` also find types that `mop` can infer:
 
 ```
 val state = MutableStateFlow(0)     // typed "MutableStateFlow"
@@ -397,8 +397,10 @@ fun load() = listOf("a", "b")       // returns "List"
 - `mop` understands a constructor, a text, number or `true`, a cast, a comparison, a function or property from the
   same file, and Kotlin's own functions such as `listOf`. A call that starts with a capital letter counts as a
   constructor.
-- It doesn't infer a call's result from another file or a library, so `val stops = repository.stops()` has no type.
-  Neither does anything that isn't clear, such as an `if` or a chain of calls.
+- `load` above can be in another project file. When [the call is unambiguous](#from-a-call-to-its-function),
+  `typed` and `returns` use the declared result type (including aliases) or infer it from a simple Kotlin
+  expression body. They follow only short chains of calls and don't substitute argument types for type parameters.
+  Library code stays out of reach.
 - That's why `not Property typed "Foo"` is also true when the type isn't known. To report something because of the type
   it has, say which types are wrong instead of which are right.
 - `has type` and `has result` don't find types that were worked out. To find only those, add `not`:
@@ -420,7 +422,7 @@ fun load() = listOf("a", "b")       // returns "List"
   Keep `Fun is function`: a parameter with a function type can satisfy the other two lines too. Kotlin block bodies
   and Swift functions have a `result` even for an unwritten `"Unit"` or `"Void"`. The second example finds Kotlin
   expression bodies such as `fun load() = listOf("a")`.
-- `mop facts FILE` shows the types it worked out, as in `inferred=List`.
+- `mop facts FILE` shows only types inferred within that file, as in `inferred=List`.
 
 ### Type aliases
 
@@ -592,14 +594,15 @@ folder with `.mop` or `.git`:
 | Condition | What it asks | What it goes by |
 |---|---|---|
 | `Call calls Helper` | Which function is this call to? | types, arguments, visibility and imports |
+| `typed` and `returns` for [call results](#types) | What does the function return? | the same lookup as `Call calls Helper` |
 | `Call calls team.blocking` | Is it to something that the matcher `team.blocking` finds? | name, package and imports |
 | `Fun used-in team.screen` | Does something that `team.screen` finds use this Kotlin function or Swift type? | name |
 | `Fun used-outside team.screen` | Does something else use it? | name |
 | `State is passed` | Does a call give this Swift property a value by name, as in `Row(isOpen: true)`? | names of the type and property |
 | `Param typed "String"`, and others that [follow type aliases](#type-aliases) | Is the type an alias for this? | name, scope and imports |
 
-These conditions can make `mop` read the whole project even when you check one file or folder. For type comparisons
-alone it searches other files in the same language for aliases. Findings are only reported in what you check.
+These conditions can make `mop` read the whole project even when you check one file or folder.
+Findings are only reported in what you check.
 
 ### From a call to its function
 
@@ -870,7 +873,7 @@ A rule that runs into one of these finds too little or too much, and nothing say
   `property` or `parameter` to go with it.
 - **When code runs.** A lambda may run now, later, often or never, and [`runs-before`](#order) doesn't know about rounds
   of a loop.
-- **Most types**, unless they're [clear from the file](#types). Of a library's type aliases, only the name is known.
+- **Most types**, unless they're [clear from the project](#types). Of a library's type aliases, only the name is known.
 - **Declarations in other files.** `Param has type Type` and `Type named Model` find a class only in the same file. Just
   the conditions [about the whole project](#one-file-or-the-whole-project) go further, such as `typed` for
   [type aliases](#type-aliases), and of those only
