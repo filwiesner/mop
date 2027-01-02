@@ -11,7 +11,7 @@ pub struct Arguments {
 }
 
 /// What call `c` gives. Its values are only looked at when `is_asked`, through at most `hops` declarations.
-pub fn SourceFile.given_to(f: SourceFile, c: u64, is_asked: bool, hops: u64 = 4) -> Arguments {
+pub fn SourceFile.given_to(f: SourceFile, c: u64, is_asked: bool, known: Libraries, hops: u64 = 4) -> Arguments {
     let out = Arguments {}
     for i in c + 1..f.entities[c].next() {
         let one = f.entities[i]
@@ -20,7 +20,7 @@ pub fn SourceFile.given_to(f: SourceFile, c: u64, is_asked: bool, hops: u64 = 4)
         }
         if one.kind() == ARGUMENT {
             out.labels.push(one.name.clone())
-            out.values.push(if is_asked { f.value_given(i, hops) } else { .Other })
+            out.values.push(if is_asked { f.value_given(i, known, hops) } else { .Other })
         } else if one.kind() == LAMBDA {
             out.lambdas += 1
         }
@@ -29,7 +29,7 @@ pub fn SourceFile.given_to(f: SourceFile, c: u64, is_asked: bool, hops: u64 = 4)
 }
 
 /// What argument `a` is, as far as that's clear.
-priv fn SourceFile.value_given(f: SourceFile, a: u64, hops: u64) -> Value {
+priv fn SourceFile.value_given(f: SourceFile, a: u64, known: Libraries, hops: u64) -> Value {
     let one = f.entities[a]
     if one.is(STRING) {
         return .Text
@@ -45,7 +45,7 @@ priv fn SourceFile.value_given(f: SourceFile, a: u64, hops: u64) -> Value {
         return .Other
     }
     let d = f.declaration_of(values[0])
-    if d == NONE || f.is_bound_in_code(f.entities[d].name, a, if d < a && f.entities[d].is(LOCAL) { f.entities[d].next() } else { 0 }) { .Other } else { value_of(f.type_of(d, hops - 1)) }
+    if d == NONE || f.is_bound_in_code(f.entities[d].name, a, if d < a && f.entities[d].is(LOCAL) { f.entities[d].next() } else { 0 }) { .Other } else { value_of(basic_name(f.type_of(d, hops - 1, known), f.lang)) }
 }
 
 /// Whether a parameter can be given this. Only texts, numbers and truth values are told apart.

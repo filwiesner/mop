@@ -12,7 +12,7 @@ priv fn steps(files: Vec<SourceFile>) -> str {
         }
     }
     let scopes = TypeScopes.of(files[0].with_aliases())
-    let types = Types { index, file: files[0].with_aliases(), me: 0, scopes }
+    let types = Types { index, libraries: Known.new(files[0].lang), file: files[0].with_aliases(), me: 0, scopes }
     let memo = TypeMemo {}
     let out: Vec<str> = []
     let (from, to) = types.file.places(PROPERTY)

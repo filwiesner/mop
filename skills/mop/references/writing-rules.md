@@ -241,11 +241,15 @@ not {
 `Block contains Save`.
 
 **Many types aren't known.** `not Names typed "List"` is true even when the type is unknown. Say which types are
-wrong. `mop facts FILE | grep inferred` shows only what `mop` inferred within that file.
+wrong. `mop facts FILE | grep inferred` shows only what `mop` inferred within that file or from a library.
 
 For `val names = load()` or `fun names() = load()`, `typed` and `returns` can follow an unambiguous call into
 another project file. They use the declared result type (including aliases) or infer it from a simple Kotlin
 expression body. They follow only short chains of calls and don't substitute argument types for type parameters.
+
+When a rule needs what a library's function returns,
+[declare it](https://github.com/filwiesner/mop/blob/main/docs/libraries.md) in a `.kotlin.mop` or `.swift.mop` file next to
+the rule. Import or declare the types in there too, or only their short names match.
 
 **Inferred types.** Combine type comparisons with the absence of a written type:
 
@@ -363,7 +367,8 @@ Tell the person when one of these matters for the guideline. Also put it in a co
   `val (a, b) = pair`. Only the code that uses them is there, as a `reference`. There's no `property` or `parameter` for
   them.
 - **When a lambda runs**, or whether it does, and what an earlier round of a loop did.
-- **Most types** that aren't written down, and the code of libraries, including its type aliases.
+- **Most types** that aren't written down, and the code of libraries, including its type aliases. You can
+  [declare](https://github.com/filwiesner/mop/blob/main/docs/libraries.md) the aliases and what functions return.
 - **Aliases used as qualifiers.** With `typealias Alias = Box`, mop doesn't expand `Alias` in `Alias.Value`.
   In Swift it can also miss that a value is still optional after unwrapping a nested optional once.
 - **Declarations in other files**, apart from [type aliases and call results](#easy-mistakes). `Param has type Type` and

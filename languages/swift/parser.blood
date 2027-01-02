@@ -21,6 +21,10 @@ pub struct SwiftParser {
     returns_from: u64 = NONE
     /// Brackets don't pair up, so declarations at the start of a line are trusted over braces.
     unbalanced: bool
+    /// Nothing but declarations belongs at the top level. A function in the braces of anything else isn't one of the file's.
+    only_declares: bool = false
+    /// Leave out members that need an object. See `ReadAs`.
+    is_outline: bool = false
     /// About the block that was read last: whether nothing was in it, it ended by leaving, or something in it returns
     /// or throws, where its code is, and the node of its only statement.
     was_empty: bool = false
@@ -40,11 +44,18 @@ pub struct SwiftParser {
 }
 
 pub fn read_swift(path: str, move src: str, snippet: bool) -> Reading {
+    read_swift_as(path, move src, if snippet { .Example } else { .File })
+}
+
+pub fn read_swift_as(path: str, move src: str, as: ReadAs) -> Reading {
+    let is_outline = as == .Outline
     let t = swift_tokens(move src)
     let p = SwiftParser {
-        file: Reading { path: path.clone(), lang: .Swift, snippet, src: std.mem.take(mut t.src), error_at: t.broken_at, entities: Vec.with_capacity<Draft>(t.all.len() / 2) }
+        file: Reading { path: path.clone(), lang: .Swift, snippet: as == .Example, src: std.mem.take(mut t.src), error_at: t.broken_at, entities: Vec.with_capacity<Draft>(t.all.len() / (if is_outline { 32 } else { 2 })) }
         tokens: std.mem.take(mut t.all)
         unbalanced: t.broken_at is .Some(_)
+        only_declares: as is .Declarations | .Outline
+        is_outline
     }
     for (from, to) in t.comments {
         p.file.add_comment(from, to)
@@ -60,10 +71,14 @@ pub fn read_swift(path: str, move src: str, snippet: bool) -> Reading {
     if p.file.error_at is .None {
         p.file.error_at = p.gave_up_at
     }
-    p.file.mentions = p.mentions()
+    if !is_outline {
+        p.file.mentions = p.mentions()
+    }
     p.file.end_cases()
     p.file.place_comments()
-    p.file.set_aliases_aside()
+    if !p.only_declares {
+        p.file.set_aliases_aside()
+    }
     std.mem.replace(mut p.file, Reading { path: "", lang: .Swift })
 }
 
@@ -549,6 +564,10 @@ fn SwiftParser.type_part(mut p: SwiftParser, start: u64) -> TypeForm {
             p.skip(2)
             t.arguments.append_move(p.type_arguments())
         }
+        if p.only_declares && (p.says(p.at - 1, "private") || p.says(p.at - 1, "fileprivate") || p.says(p.at - 1, "internal")) {
+            // The type is missing, and this is for what comes next. A type can have this name in backticks.
+            p.trouble()
+        }
     } else if p.kind() == .Literal {
         // `Matrix<3, 3>`
         t.name = p.text(p.at)
@@ -751,6 +770,9 @@ fn SwiftParser.declaration(mut p: SwiftParser, parent: u64, is_member: bool) -> 
     if k == .Case && !is_member {
         return false
     }
+    if p.is_outline && is_member && p.skip_member(keyword) {
+        return true
+    }
     let start = p.tokens[p.at].start
     let e = p.entity("", parent)
     if k is .Init | .Deinit | .Func | .Let | .Var | .Class | .Struct | .Enum | .Protocol | .Extension | .TypeAlias | .Case || p.says(keyword, "actor") {
@@ -760,7 +782,11 @@ fn SwiftParser.declaration(mut p: SwiftParser, parent: u64, is_member: bool) -> 
     }
     while p.at < keyword {
         if p.kind() == .At {
-            p.attribute(mut e.annotations)
+            if p.is_outline {
+                p.at = std.num.max(p.at + 1, p.after_attribute(p.at))
+            } else {
+                p.attribute(mut e.annotations)
+            }
         } else {
             let after = p.after_modifier(p.at)
             e.modifiers.push(p.file.src[p.tokens[p.at].start..p.tokens[after - 1].end].clone())
@@ -788,6 +814,43 @@ fn SwiftParser.declaration(mut p: SwiftParser, parent: u64, is_member: bool) -> 
         }
         _ => if p.says(p.at, "macro") { p.macro_of(parent) } else if p.says(p.at, "operator") || p.says(p.at, "precedencegroup") { p.operator_of() } else { p.type_declaration(move e) }
     }
+    true
+}
+
+/// Skips the declaration with this keyword when it's a function that's called on an object, or none that code calls by its
+/// name. When it isn't clear where that ends, it's read like any other.
+fn SwiftParser.skip_member(mut p: SwiftParser, keyword: u64) -> bool {
+    let is_static = false
+    for i in p.at..keyword {
+        is_static = is_static || p.kind_at(i) == .Class || p.says(i, "static")
+    }
+    let is_needed = match p.kind_at(keyword) {
+        .Let | .Var | .Init | .Deinit | .Subscript | .Case => false
+        // An operator such as `==` is static too.
+        .Func => is_static && p.is_word(keyword + 1)
+        _ => true
+    }
+    if is_needed {
+        return false
+    }
+    let k = keyword + 1
+    while !(p.kind_at(k) is .CloseBrace | .Semicolon) {
+        let t = p.tokens[k]
+        if t.kind is .End | .Let | .Var | .Func | .Import && !t.newline {
+            return false
+        }
+        if t.newline {
+            if p.declared_at(k) != NONE {
+                break
+            }
+            // Nothing else that starts a line surely belongs to what's above it.
+            if !(t.kind is .Arrow | .Colon | .Assign | .OpenBrace | .Where | .Dot) && !p.is_one_of(k, " async throws rethrows ") {
+                return false
+            }
+        }
+        k = if t.close != NONE { t.close + 1 } else { k + 1 }
+    }
+    p.at = k
     true
 }
 

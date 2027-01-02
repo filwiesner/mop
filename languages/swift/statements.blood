@@ -49,6 +49,9 @@ fn SwiftParser.all_statements(mut p: SwiftParser, parent: u64) {
         if p.declaration(parent, false) {
             first = NONE
         } else {
+            if parent == NONE && p.only_declares && p.kind() != .Hash {
+                p.trouble()
+            }
             // What an `if` gives is dropped when the `if` itself is a statement.
             p.drops = drops && k is .If | .Guard | .Switch | .Do | .For | .While | .Repeat
             value = p.statement(parent)

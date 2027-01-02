@@ -113,7 +113,7 @@ priv fn swift_fits(condition: str, codes: Vec<str>) -> str fails { Problem, BadD
         let answers = Answers.new()
         let g = p.glance(f, [0], mut answers)
         let _ = p.run_sharing(0, f, mut answers)
-        g.take_asked(answers)
+        g.take_asked(p, f, answers)
         glances.push(move g)
     }
     p.learn_from(move glances, [])

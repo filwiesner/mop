@@ -1,9 +1,9 @@
 namespace mop
 
 test "every shipped rule gets its own examples right" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
         let rules: u64 = 0
-        for d in compile("mop-rules", [])?.definitions {
+        for d in compile("mop-rules", Program.empty())?.definitions {
             if d.report is .Some(_) {
                 rules += 1
             }
@@ -14,8 +14,8 @@ test "every shipped rule gets its own examples right" {
 
 /// People and agents copy the good examples, so those have to be fine in every way.
 test "good examples follow all the other rules too" {
-    provide { std.sys.Host } {
-        let p = compile("mop-rules", [])?
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let p = compile("mop-rules", Program.empty())?
         assert std.text.join(p.clashes(p.definitions), "\n") == ""
     }
 }
@@ -30,8 +30,8 @@ priv fn reports(mut p: Program, rule: str, lang: Lang, code: str) -> bool {
 // Cases that are too special to teach anyone the rule, so they aren't examples of it.
 
 test "Kotlin that rules leave alone" {
-    provide { std.sys.Host } {
-        let p = compile("mop-rules", [])?
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let p = compile("mop-rules", Program.empty())?
         let cases: Vec<(str, str)> = [
             ("kotlin.strict.no-empty-catch", "fun a() { try { save() } catch (alreadySaved: IOException) { } }")
             ("kotlin.readable.nested-lambdas", "val a = b { c { d() } }")
@@ -364,8 +364,8 @@ test "Kotlin that rules leave alone" {
 }
 
 test "Kotlin that rules report" {
-    provide { std.sys.Host } {
-        let p = compile("mop-rules", [])?
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let p = compile("mop-rules", Program.empty())?
         let cases: Vec<(str, str)> = [
             ("kotlin.readable.mixed-without-parentheses", "fun a() { if ((b) && c || d) stop() }")
             ("kotlin.readable.mixed-without-parentheses", "fun a() { if (b || c || d && (e)) stop() }")
@@ -441,8 +441,8 @@ test "Kotlin that rules report" {
 }
 
 test "a focus binding leaves unrelated taps in this view and other views reportable" {
-    provide { std.sys.Host } {
-        let p = compile("mop-rules", [])?
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let p = compile("mop-rules", Program.empty())?
         let f = read_code(.Swift, "", """
             struct Editor: View {
                 @FocusState.Binding var isEditing: Bool
@@ -473,8 +473,8 @@ test "a focus binding leaves unrelated taps in this view and other views reporta
 }
 
 test "Swift that rules leave alone" {
-    provide { std.sys.Host } {
-        let p = compile("mop-rules", [])?
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let p = compile("mop-rules", Program.empty())?
         let cases: Vec<(str, str)> = [
             ("swiftui.no-new-id", """
             struct StopRow: View {

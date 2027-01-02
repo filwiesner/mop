@@ -110,7 +110,7 @@ priv fn Search.is_given_plainly(s: Search, at: u64, label: str) -> bool {
 priv fn Search.can_be_to_project(s: Search, at: u64, name: str) -> bool {
     let f = s.f
     let .Some(same) = s.p.calls.functions.get_view("kotlin $name") else { return false }
-    let given = f.given_to(at, false)
+    let given = f.given_to(at, false, s.p.libraries)
     let is_on_something = f.has_part(at, RECEIVER)
     let homes = [s.p.calls.type_at(s.me, o) for o in f.owners(at) if HOME_MARKS.has(f.entities[o].kind())]
     same.any({ x =>

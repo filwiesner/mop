@@ -32,6 +32,7 @@ pub fn Lang.from_name(name: str) -> Option<Lang> {
     }
 }
 
+/// The language of a source file.
 pub fn Lang.from_path(path: str) -> Option<Lang> {
     if path.ends_with(".kt") || path.ends_with(".kts") {
         .Some(.Kotlin)

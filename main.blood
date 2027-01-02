@@ -26,7 +26,8 @@ const USAGE: str = """
 
     For writing rules:
 
-      mop test [PATH]                 test the .mop files in PATH, or this project's own rules
+      mop test [PATH] [--all]         test the .mop files in PATH, or this project's own rules
+                                      --all: list everything in declarations that can't be used
       mop compare VERSION PATH        what the rules in this folder find in PATH that they didn't
                                       at a Git VERSION such as main, and the other way around
       mop verbs                       list the conditions rules can use
@@ -46,7 +47,8 @@ const USAGE: str = """
       rules git@github.com:team/rules.git
       rules .mop/rules
 
-    A repository shares what's in its `mop-rules` folder.
+    A repository shares what's in its `mop-rules` folder. Files there and in the project's own rules that end in
+    `.kotlin.mop` or `.swift.mop` declare what functions of libraries return.
     New rules in a repository arrive within a day, or as often as a line such as `update-hours 6` says.
     With `update-hours 0`, only `mop update` looks for them. Projects on one computer share what was fetched.
     `rules ADDRESS at COMMIT` stays at one commit instead, and `mop update` says when there are newer ones.
@@ -251,7 +253,7 @@ priv fn by_language(all: str) -> str {
 }
 
 /// The rules a project uses, with a warning if they aren't the newest.
-fn Args.rules(a: Args, place: Place) -> Program needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Process } fails { Stop, std.sys.IoError, std.Malformed } {
+fn Args.rules(a: Args, place: Place) -> Program needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Process, std.tasks.Tasks } fails { Stop, std.sys.IoError, std.Malformed } {
     let (program, sources) = a.library(place, false)?
     for s in sources {
         if !s.problem.is_empty() {
@@ -262,7 +264,7 @@ fn Args.rules(a: Args, place: Place) -> Program needs { std.sys.Fs, std.sys.Env,
 }
 
 /// The project's rules, or those from `--rules`, and the Git repositories they came from.
-priv fn Args.library(a: Args, place: Place, force: bool) -> (Program, Vec<Library>) needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process } fails { Stop, std.sys.IoError, std.Malformed } {
+priv fn Args.library(a: Args, place: Place, force: bool) -> (Program, Vec<Library>) needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.tasks.Tasks } fails { Stop, std.sys.IoError, std.Malformed } {
     let given = a.options.lookup("--rules") ?? ""
     if given.is_empty() {
         let config = configuration(place.root)?
@@ -288,6 +290,37 @@ priv fn is_absolute(path: str) -> bool {
     path.starts_with("/") || (std.os.windows() && path.contains(":"))
 }
 
+/// How much is in the rules, such as `12 definitions and 1 file with declarations`.
+priv fn Program.size(p: Program) -> str {
+    let files = p.libraries.declarations.files.len()
+    let declared = if files == 0 { "" } else { " and $files file${if files == 1 { "" } else { "s" }} with declarations" }
+    "${p.authored().len()} definitions$declared"
+}
+
+/// Notes on what mop can't use of the files with declarations. Generated ones can have thousands, so there's one line for
+/// each reason, unless `is_all`.
+priv fn say_unused(p: Program, is_all: bool) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let all = p.libraries.declarations.unused()
+    let lines = ""
+    let i: u64 = 0
+    let is_short = false
+    while i < all.len() {
+        let next = i + 1
+        while !is_all && next < all.len() && all[next].why == all[i].why {
+            next += 1
+        }
+        let more = if next - i > 1 { " and ${next - i - 1} more" } else { "" }
+        is_short = is_short || next - i > 1
+        lines.push("note: ${all[i].file}:${all[i].line}$more: ${all[i].why}\n")
+        i = next
+    }
+    if is_short {
+        lines.push("`mop test --all` lists each of them\n")
+    }
+    if !lines.is_empty() {
+        say(lines)?
+    }
+}
 
 /// Only a note: an example isn't a whole file, so another rule can be wrong about it.
 priv fn say_clashes(move p: Program, tested: Vec<Definition>) needs { std.sys.Stdio } fails { std.sys.IoError } {
@@ -300,7 +333,7 @@ priv fn say_clashes(move p: Program, tested: Vec<Definition>) needs { std.sys.St
 }
 
 /// Tests a project's own rules together with the shared ones they build on, or a folder on its own.
-priv fn test_rules(a: Args) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Process } fails { Stop, std.sys.IoError, std.Malformed } {
+priv fn test_rules(a: Args) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Process, std.tasks.Tasks } fails { Stop, std.sys.IoError, std.Malformed } {
     let path = if a.words.len() > 1 { a.words[1].clone() } else { "." }
     let place = locate(a.folder, path)?
     if std.sys.Fs.exists(std.path.join(place.root, CONFIG_FILE))? {
@@ -312,18 +345,20 @@ priv fn test_rules(a: Args) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio
             let own = p.authored().filter({ d => !config.sources.contains(d.place) })
             check_example_order(own)?
             say_clashes(p.clone(), own)?
-            say("${p.authored().len()} definitions work\n")?
+            say_unused(p, a.has("--all"))?
+            say("${p.size()} work\n")?
             return 0
         }
     }
-    let p = compile(path, [])?
+    let p = compile(path, Program.empty())?
     check_example_order(p.authored())?
     say_clashes(p.clone(), p.authored())?
-    say("${p.authored().len()} definitions work\n")?
+    say_unused(p, a.has("--all"))?
+    say("${p.size()} work\n")?
     0
 }
 
-priv fn update(a: Args) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Process } fails { Stop, std.sys.IoError, std.Malformed } {
+priv fn update(a: Args) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Process, std.tasks.Tasks } fails { Stop, std.sys.IoError, std.Malformed } {
     let (program, fetched) = a.library(locate(a.folder, ".")?, true)?
     let commits: Vec<str> = []
     for l in fetched {
@@ -333,7 +368,7 @@ priv fn update(a: Args) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, st
         commits.push(short(l.commit))
     }
     let version = if commits.is_empty() { "local folders" } else { "commit ${std.text.join(commits, " and ")}" }
-    say("${program.authored().len()} definitions, from $version\n")?
+    say("${program.size()}, from $version\n")?
     for l in fetched {
         let (address, pinned) = pin_of(l.url)
         if pinned.is_empty() {
@@ -347,12 +382,15 @@ priv fn update(a: Args) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, st
     0
 }
 
-priv fn facts(a: Args) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { Stop, std.sys.IoError, std.Malformed } {
+priv fn facts(a: Args) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Process, std.tasks.Tasks } fails { Stop, std.sys.IoError, std.Malformed } {
     let place = locate(a.folder, a.word(1, "a path")?)?
     if a.has("--calls") {
         return called_functions(place)?
     }
-    for full in source_paths(place) {
+    let paths = source_paths(place)
+    let known = a.matchers(place)?.libraries
+    known.learn_project(place, paths)
+    for full in paths {
         let rel = std.path.relative(place.root, full)
         let .Some(lang) = Lang.from_path(full) else { continue }
         let f = try {
@@ -372,7 +410,7 @@ priv fn facts(a: Args) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks 
             let (line, column) = position(f.src, at)
             say("$rel\t$line:$column\tnot-fully-checked\n")?
         }
-        say(f.describe())?
+        say(f.describe(known))?
     }
     0
 }
@@ -411,7 +449,7 @@ priv fn called_functions(place: Place) -> u8 needs { std.sys.Fs, std.sys.Stdio, 
     0
 }
 
-priv fn show(a: Args) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Process } fails { Stop, std.sys.IoError, std.Malformed } {
+priv fn show(a: Args) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Process, std.tasks.Tasks } fails { Stop, std.sys.IoError, std.Malformed } {
     let name = a.word(1, "the name of a rule or matcher")?
     for v in verbs() {
         if v.word == name {
@@ -501,18 +539,18 @@ priv fn find(a: Args) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.
     0
 }
 
-/// The matchers a search can use. It still works when the project's can't be read.
-priv fn Args.matchers(a: Args, place: Place) -> Vec<Definition> needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Process } fails { Stop, std.sys.IoError, std.Malformed } {
+/// The matchers and declarations that a search can use. It still works when the project's can't be read.
+priv fn Args.matchers(a: Args, place: Place) -> Program needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Process, std.tasks.Tasks } fails { Stop, std.sys.IoError, std.Malformed } {
     if a.has("--rules") {
-        return a.rules(place)?.authored()
+        return a.rules(place)?
     }
     if !(std.sys.Fs.exists(std.path.join(place.root, CONFIG_FILE)) ?? false) {
-        return []
+        return only_own_words()?
     }
-    try { a.rules(place)?.authored() } catch {
+    try { a.rules(place)? } catch {
         Stop { why, .. } => {
-            warn("mop: searching without this project's matchers: $why")
-            []
+            warn("mop: going on without this project's matchers and declarations: $why")
+            only_own_words()?
         }
         e => fail e
     }
@@ -520,7 +558,19 @@ priv fn Args.matchers(a: Args, place: Place) -> Vec<Definition> needs { std.sys.
 
 priv fn check(a: Args) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Process, std.tasks.Tasks } fails { Stop, std.sys.IoError, std.Malformed } {
     let place = locate_all(a.folder, a.words[1..])?
-    let s = scan(a.rules(place)?, place, a.use_too, false)?
+    // Finding the files takes longer than reading the rules, and neither needs the other. Without rules it can't go on.
+    let has_rules = a.has("--rules") || (std.sys.Fs.exists(std.path.join(place.root, CONFIG_FILE)) ?? false)
+    let (rules, wanted) = scope {
+        let listing = fork { if has_rules { source_paths(place) } else { [] } }
+        let rules = a.rules(place) catch {
+            e => {
+                listing.cancel()
+                fail e
+            }
+        }
+        (rules, listing.join_ok())
+    }
+    let s = scan_listed(move rules, place, wanted, a.use_too, false)?
     let checked = a.only_changed(mut s)?
     if a.has("--rules") {
         // What's for the project's other rules looks unneeded then.
@@ -543,28 +593,31 @@ priv fn check(a: Args) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std
     if a.has("--json") {
         say(json_report(s, hits, ignored))?
     } else {
+        // There can be thousands of these, and each `say` is a write.
+        let lines = ""
         let explained: Set<str> = Set.new()
         for h in hits {
             let mark = if h.ignored { " (ignored)" } else { "" }
-            say("${h.line_of_text()}$mark\n")?
+            lines.push("${h.line_of_text()}$mark\n")
             // Once per rule is enough.
             if explained.insert(h.rule.clone()) {
-                say("    why: ${indented(h.reason, 9)}\n")?
+                lines.push("    why: ${indented(h.reason, 9)}\n")
             }
         }
         for p in s.partial {
-            say("${single_line(p.place)}: not fully checked: ${p.why}\n")?
+            lines.push("${single_line(p.place)}: not fully checked: ${p.why}\n")
         }
         for p in s.stale {
-            say("$p: nothing to ignore here any more; delete this entry\n")?
+            lines.push("$p: nothing to ignore here any more; delete this entry\n")
         }
         for u in s.useless {
-            say("$CONFIG_FILE: there's no rule called `$u`, so `use $u` does nothing\n")?
+            lines.push("$CONFIG_FILE: there's no rule called `$u`, so `use $u` does nothing\n")
         }
         for u in s.unstated {
-            say("$CONFIG_FILE: some rules only run when this says which version of $u the project uses, as in `$u ${if u == "kotlin" { "2.3" } else if u == "swift" { "6.2" } else { "16" }}`\n")?
+            lines.push("$CONFIG_FILE: some rules only run when this says which version of $u the project uses, as in `$u ${if u == "kotlin" { "2.3" } else if u == "swift" { "6.2" } else { "16" }}`\n")
         }
-        say("$checked: ${s.hits.len() - ignored} findings, $ignored ignored, ${s.partial.len()} not fully checked\n")?
+        lines.push("$checked: ${s.hits.len() - ignored} findings, $ignored ignored, ${s.partial.len()} not fully checked\n")
+        say(lines)?
     }
     if failed { 1 } else { 0 }
 }
@@ -576,7 +629,7 @@ priv fn compare(a: Args) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, s
     let config = project_config(here.root)?
     // A project's own rules use the shared ones. A repository of rules only has its own.
     let (old, new) = if config.sources.is_empty() {
-        (rules_at(".", version, [])?, compile(".", [])?)
+        (rules_at(".", version, Program.empty())?, compile(".", Program.empty())?)
     } else {
         let (now, shared) = a.library(here, false)?
         (put_together(here.root, config.sources, shared, version)?, now)

@@ -9,7 +9,7 @@
 | `scan.blood` | Running rules on a project, and which findings it ignores |
 | `docs/` | These pages |
 | `mop-rules/` | The general guidelines, and [how to change them](../mop-rules/README.md) |
-| `engine/` | The rule language, matching, running examples, fetching them and ignoring findings |
+| `engine/` | The rule language, matching, running examples, fetching them, ignoring findings and what's known of libraries |
 | `languages/` | What rules can see in a file: functions, parameters, calls and so on |
 | `languages/kotlin/` | Reading Kotlin with our own parser, and comparing it with the Kotlin compiler's |
 | `languages/swift/` | Reading Swift with our own parser, and comparing it with the Swift compiler's |
@@ -36,6 +36,16 @@ After changing how `Call calls Helper` finds a function, compare that with the c
 
 Some differences between the parsers are fine, because the compilers' side also has to choose what to call things. When
 mop's reading is the right one, fix the script.
+
+## What mop knows of libraries
+
+`engine/own_declarations.blood` has the functions and types of the languages' own libraries that `mop` knows without any
+rules. They're written and read like [the ones that come with rules](libraries.md). To add a function, declare all of its
+overloads there, and add a case to `engine/declarations_tests.blood`. Only add what every project can use without an
+import. Anything else belongs in a file next to the rules that need it.
+
+Other lists in the code are about more than types, such as which lambdas change `this` in `engine/lambdas.blood`. They can
+move once declarations are used for that too.
 
 ## Building
 

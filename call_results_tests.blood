@@ -255,3 +255,54 @@ test "a call on a known receiver keeps optional chaining and Swift binding" {
         }
     }
 }
+
+test "a call in another file can be to a library, unless the project has its own" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.with_prefix("mop")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = portable(dir.path())
+        let lib: Vec<(str, str)> = [("lib.kotlin.mop", "package lib\nclass User\ntypealias Member = User\nfun currentUser(): User\nfun member(): Member\nobject Session { typealias Owner = User\nfun current(): User }")]
+        for (use, api, other, type, is_found) in [
+            ("val x = load()", "import lib.*\nfun load() = currentUser()", "val y = 1", "lib.User", true)
+            ("val x = load()", "import lib.*\nfun load() = currentUser()", "fun currentUser(): Int = 1", "lib.User", false)
+            ("val x = load()", "import lib.*\nfun load() = currentUser()", "fun currentUser(): Int = 1", "Int", true)
+            ("val x = load()", "import lib.*\nfun load() = currentUser()", "val currentUser = { 1 }", "lib.User", false)
+            ("val x = load()", "import lib.*\nfun load() = member()", "class Member", "lib.User", true)
+            ("val x = load()", "import lib.*\nfun load() = Session.current()", "val y = 1", "lib.User", true)
+            ("val x = load()", "import lib.*\nfun load() = Session.current()", "object Session", "lib.User", false)
+            // What the other file calls a library's type or function is up to its own imports.
+            ("val x = load()", "import lib.*\nfun load(): Member = y", "val y = 1", "lib.User", true)
+            ("val x = load()", "import lib.*\nfun load(): Member = y", "class Member", "lib.User", false)
+            ("val x = load()", "import lib.*\nfun load(): Session.Owner = y", "val y = 1", "lib.User", true)
+            ("val x = load()", "import lib.*\nfun load(): Session.Owner = y", "class Session", "lib.User", false)
+            ("val x = load()", "fun load(): Member = y", "val y = 1", "lib.User", false)
+            ("val x = Item().load()", "import lib.currentUser as me\nclass Item : Base() { fun load() = me() }", "open class Base", "lib.User", true)
+            ("val x = Item().load()", "import lib.currentUser as me\nclass Item : Base() { fun load() = me() }", "open class Base { fun me(): Int = 1 }", "lib.User", false)
+            // The same function in the file that's checked.
+            ("import lib.*\nval x = currentUser()", "val y = 1", "fun currentUser(): Int = 1", "Int", true)
+            ("import lib.*\nval x = currentUser()", "val y = 1", "fun currentUser(): Int = 1", "lib.User", false)
+            ("import lib.currentUser\nval x = currentUser()", "val y = 1", "fun currentUser(): Int = 1", "lib.User", true)
+            ("import lib.*\nval x = currentUser()", "val y = 1", "fun currentUser(a: Int): Int = 1", "Int", false)
+        ] {
+            let files: Vec<(str, str)> = [("a.kt", "package app\n$use"), ("b.kt", "package app\n$api"), ("c.kt", "package app\n$other")]
+            for (condition, expected) in [("Found typed \"$type\"", is_found), ("not Found typed \"$type\"", !is_found)] {
+                let said = found_everywhere(root, "Found is property\nFound named \"x\"\n$condition", "", lib, files)?
+                if said.is_empty() == expected {
+                    let _ = dbg("$use | $api | $other | $condition: $said")
+                }
+                assert said.is_empty() != expected
+            }
+        }
+        // The folder has the function, but not the type that hides what it gives.
+        for (other, is_user) in [("val y = 1", true), ("class Member", false)] {
+            let said = found_everywhere(root, "Found is property\nFound named \"x\"\nFound typed \"lib.User\"", "", lib, [("a.kt", "package app\nval x = load()"), ("b.kt", "package app\nimport lib.*\nfun load(): Member = y"), ("../other/c.kt", "package app\n$other")])?
+            assert said.is_empty() != is_user
+        }
+        std.sys.Fs.remove_tree(std.path.join(root, "other"))?
+        let swift: Vec<(str, str)> = [("Lib.swift.mop", "struct User {}\ntypealias Member = User\nfunc currentUser() -> User")]
+        for (api, other, is_user) in [("func load() -> Member { y }", "let y = 1", true), ("func load() -> Member { y }", "struct Member {}", false)] {
+            let said = found_everywhere(root, "Found is property\nFound named \"x\"\nFound typed \"Lib.User\"", "", swift, [("a.swift", "let x = load()"), ("b.swift", "import Lib\n$api"), ("c.swift", other.clone())])?
+            assert said.is_empty() != is_user
+        }
+    }
+}

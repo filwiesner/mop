@@ -5,6 +5,12 @@ pub fn read_code(lang: Lang, path: str, move src: str, snippet: bool) -> SourceF
     (move r).finish()
 }
 
+/// Reads code that only declares things, as `.Declarations` or an `.Outline` of those.
+pub fn read_declarations(lang: Lang, move src: str, as: ReadAs) -> SourceFile {
+    let r = if lang == .Kotlin { read_kotlin_as("", move src, as) } else { read_swift_as("", move src, as) }
+    (move r).finish()
+}
+
 /// Reads a file with everything there is to know about it.
 pub fn read_all(lang: Lang, path: str, move src: str, snippet: bool) -> Reading {
     match lang {
@@ -22,6 +28,9 @@ pub struct ExampleResult {
 /// Runs a rule over its own examples: bad ones must be reported, good ones must not.
 pub fn Program.try_examples(mut p: Program, rule: u64) -> Vec<ExampleResult> {
     let out: Vec<ExampleResult> = []
+    // Most rules don't need the declarations of libraries, and there can be a lot of those.
+    let asks = p.asks_for_types
+    p.asks_for_types = asks && p.depends_on_types(rule)
     for e in p.definitions[rule].examples {
         let f = read_code(e.lang, e.path, e.code.clone(), true)
         p.learn([f.clone()])
@@ -38,6 +47,9 @@ pub fn Program.try_examples(mut p: Program, rule: u64) -> Vec<ExampleResult> {
         }
         out.push(ExampleResult { example: e.clone(), why })
     }
+    // Examples aren't part of any project.
+    p.learn([])
+    p.asks_for_types = asks
     out
 }
 
@@ -61,5 +73,6 @@ pub fn Program.clashes(mut p: Program, tested: Vec<Definition>) -> Vec<str> {
             }
         }
     }
+    p.learn([])
     out
 }

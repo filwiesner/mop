@@ -778,7 +778,7 @@ test "function types and tuples have no name" {
 /// What `conditions` find in some code, and whether the file itself says that the types of just these are clear but not written.
 priv fn clear_ones(lang: Lang, code: str, kind: u64, conditions: str) -> str fails { Problem, BadDefinition } {
     let f = read_code(lang, "a.kt", code.clone(), true)
-    let clear = [f.entities[e].name.clone() for e in 0..f.entities.len() if f.entities[e].kind() == kind && !f.inferred_type(e).is_empty()]
+    let clear = [f.entities[e].name.clone() for e in 0..f.entities.len() if f.entities[e].kind() == kind && !f.inferred_type(e, Libraries.new(Declarations.new([]))).is_empty()]
     let found = if lang == .Kotlin { reported(conditions, code)? } else { found_in_swift(conditions, code)? }
     assert found == std.text.join(clear, " ")
     found
@@ -1246,7 +1246,7 @@ test "learning again without type comparisons forgets the aliases" {
         let answers = Answers.new()
         let g = p.glance(f, [0, 1], mut answers)
         let _ = p.run_sharing(0, f, mut answers)
-        g.take_asked(answers)
+        g.take_asked(p, f, answers)
         glances.push(move g)
     }
     p.learn_from(move glances, [])
@@ -1309,7 +1309,7 @@ test "a file is only checked again when an alias could change what a rule says o
         let answers = Answers.new()
         let g = p.glance(f, [0], mut answers)
         let _ = p.run_sharing(0, f, mut answers)
-        g.take_asked(answers)
+        g.take_asked(p, f, answers)
         glances.push(move g)
     }
     p.learn_from(move glances, [])
@@ -1331,7 +1331,7 @@ test "a long alias chain is rechecked but only followed as far as the limit" {
     let answers = Answers.new()
     let g = p.glance(use, [0], mut answers)
     let _ = p.run_sharing(0, use, mut answers)
-    g.take_asked(answers)
+    g.take_asked(p, use, answers)
     p.learn_from([move g, p.glance(aliases, [], mut Answers.new())], [])
     assert p.is_unsettled(0)
     assert [use.entities[hit.entity].name.clone() for hit in p.run(0, use)] == ["near"]

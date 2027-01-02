@@ -80,6 +80,7 @@ pub struct TypeMemo {
 @derive(Copy)
 pub struct Types {
     index: view AliasIndex
+    libraries: view Known
     /// The file that's checked, with its aliases, and its number and scopes. Of others, only their aliases are known.
     file: view SourceFile
     me: u64
@@ -110,15 +111,26 @@ pub fn Circle.closes_at(mut c: Circle, t: Type) -> bool {
     false
 }
 
+/// The aliases of another file, or of some code that declares a library.
+priv fn Types.source_of(types: Types, file: u64) -> Option<view AliasSource> {
+    if file == types.me {
+        return .None
+    }
+    if types.index.sources.get_view(file) is .Some(source) {
+        return .Some(source)
+    }
+    types.libraries.types.sources.get_view(file)
+}
+
 pub fn Types.file_at(types: Types, file: u64) -> view SourceFile {
-    if file != types.me && types.index.sources.get_view(file) is .Some(source) {
+    if types.source_of(file) is .Some(source) {
         return source.file
     }
     types.file
 }
 
 priv fn Types.scopes_at(types: Types, file: u64) -> view TypeScopes {
-    if file != types.me && types.index.sources.get_view(file) is .Some(source) {
+    if types.source_of(file) is .Some(source) {
         return source.scopes
     }
     types.scopes
@@ -138,6 +150,19 @@ pub fn SourceFile.type_at(f: SourceFile, file: u64, at: u64, frame: u64) -> Type
 pub fn Types.alias_at(types: Types, n: TypeName, mut memo: TypeMemo) -> Option<Type> {
     let alias = types.entity_in(n)
     if alias == NONE { .None } else { .Some(types.type_at(n.file, alias, memo.enter(Frame { file: n.file, alias }))) }
+}
+
+/// Whether this could be an alias of the project or a library.
+pub fn Types.could_be(types: Types, f: SourceFile, name: str) -> bool {
+    name.starts_with(".") || types.index.could_be(f, name) || types.libraries.could_be(f, name)
+}
+
+/// A library's alias, when nothing is known of where it's used.
+pub fn Known.type_of_alias(k: Known, id: u64, mut memo: TypeMemo) -> Option<Type> {
+    let n = k.types.names.at(id)
+    let .Some(source) = k.types.sources.get_view(n.file) else { return .None }
+    let alias = source.numbers.binary_search(n.entity) ?? return .None
+    .Some(source.file.type_at(n.file, alias, memo.enter(Frame { file: n.file, alias })))
 }
 
 /// What calling this gives, when it's a function type itself and not an alias for one.
@@ -165,7 +190,7 @@ pub fn Types.expand(types: Types, t: Type, mut memo: TypeMemo) -> Step {
         if target != NONE {
             step = .To(types.type_at(t.file, target, t.frame))
         }
-    } else if !t.name.is_empty() && !f.entities[t.at].is(BUILTIN_NAME) && (t.frame != NONE || types.index.could_be(f, t.name)) {
+    } else if !t.name.is_empty() && !f.entities[t.at].is(BUILTIN_NAME) && (t.frame != NONE || types.could_be(f, t.name)) {
         let key = (t.file, t.at, t.frame)
         if memo.steps.lookup(key) is .Some(known) {
             step = known
@@ -206,14 +231,7 @@ priv fn Types.meaning_of(types: Types, t: Type, mut memo: TypeMemo) -> Step {
             return .Open
         }
     }
-    if !types.index.could_be(f, t.name) {
-        return .Ends
-    }
-    let id = types.index.resolve(f, t.file, t.at, types.number_at(t), t.name, types.scopes_at(t.file))
-    if id == NONE {
-        return .Ends
-    }
-    let n = types.index.names.at(id)
+    let .Some(n) = types.alias_for(t) else { return .Ends }
     let alias = types.entity_in(n)
     if alias == NONE || memo.is_in_use(t.frame, n.file, alias) {
         return .Ends
@@ -239,6 +257,25 @@ priv fn Types.meaning_of(types: Types, t: Type, mut memo: TypeMemo) -> Step {
         }
     }
     .To(types.type_at(n.file, alias, memo.enter(move frame)))
+}
+
+/// The alias that a name is to. A library's code already says which type it means, so the project has no say in that. In the
+/// project's code, what the project declares goes first.
+priv fn Types.alias_for(types: Types, t: Type) -> Option<view TypeName> {
+    let f: view SourceFile = types.file_at(t.file)
+    let known: view TypeIndex = types.libraries.types.names
+    if t.file >= FIRST_LIBRARY_FILE && t.file != NONE {
+        let id = types.libraries.alias_named(t.name)
+        return if id == NONE { .None } else { .Some(known.at(id)) }
+    }
+    if !types.could_be(f, t.name) {
+        return .None
+    }
+    if types.index.names.lookup(f, t.file, t.at, types.number_at(t), t.name, types.scopes_at(t.file)) is .Some(own) {
+        return if own == NONE || !types.index.names.at(own).alias { .None } else { .Some(types.index.names.at(own)) }
+    }
+    let id = types.libraries.alias_called(f, t.name)
+    if id == NONE { .None } else { .Some(known.at(id)) }
 }
 
 /// The type parameter of an alias, or of a type around it, that `t` in that alias is to, or `NONE`.
@@ -291,7 +328,7 @@ priv fn Types.number_at(types: Types, t: Type) -> u64 {
     if t.file == types.me {
         return t.at
     }
-    if types.index.sources.get_view(t.file) is .Some(source) { source.numbers[t.at] } else { NONE }
+    if types.source_of(t.file) is .Some(source) { source.numbers[t.at] } else { NONE }
 }
 
 /// Where a declaration is in what `file_at` gives.
@@ -299,6 +336,6 @@ priv fn Types.entity_in(types: Types, n: TypeName) -> u64 {
     if n.file == types.me {
         return n.entity
     }
-    let .Some(source) = types.index.sources.get_view(n.file) else { return NONE }
+    let .Some(source) = types.source_of(n.file) else { return NONE }
     source.numbers.binary_search(n.entity) ?? NONE
 }

@@ -6,7 +6,7 @@ priv fn matcher(head: str, conditions: str) -> str {
 
 /// Reads files that are each written as one text, called `0.mop`, `1.mop` and so on.
 priv fn read(texts: Vec<str>) -> Program fails { Stop } {
-    read_rules("team", [("team/$i.mop", texts[i].clone()) for i in 0..texts.len()], [])?
+    read_rules("team", [("team/$i.mop", texts[i].clone()) for i in 0..texts.len()], Program.empty())?
 }
 
 test "private matchers belong to their file" {
@@ -74,9 +74,9 @@ test "matchers that say the same" {
 
 test "private matchers survive the copy of shared rules" {
     let p = read(["${matcher("private matcher later(Code)", "Code calls \"post\"")}${matcher("matcher team.first(Code)", "later(Code)")}", "${matcher("private matcher later(Code)", "Code calls \"thread\"")}${matcher("matcher team.second(Code)", "later(Code)")}"])?
-    let copy = definitions_in(copy_text("abc", p.authored()), "address")?
+    let copy = definitions_in(copy_text("abc", p.authored(), []), "address")?
     assert [d.name.clone() for d in copy] == ["later in 0.mop of address", "team.first", "later in 1.mop of address", "team.second"]
     assert copy[3].uses() == ["later in 1.mop of address"]
     // Saving it again gives the same text.
-    assert copy_text("abc", copy) == copy_text("abc", p.authored())
+    assert copy_text("abc", copy, []) == copy_text("abc", p.authored(), [])
 }

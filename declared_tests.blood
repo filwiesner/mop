@@ -31,7 +31,7 @@ test "a file could declare a type only where its name comes after a word for typ
 test "a file could declare a function or property where its name comes before what it takes or is" {
     let kotlin: Vec<(str, bool)> = [
         ("fun load() = 1", true), ("fun <T> load()", true), ("fun <T : Map<A, (B) -> C>>\n    List<T>.load()", true), ("fun Row.\nload()", true), ("fun (A.() -> Unit).load()", true)
-        ("fun ((A) -> B)?.load()", true), ("fun @Plain(1) Row.load()", true), ("fun `load`()", true), ("fun/* a(b) */load()", true), ("val load: () -> A", true)
+        ("fun ((A) -> B)?.load()", true), ("fun @Plain(1) Row.load()", true), ("fun @Plain({ a; b }) load()", true), ("fun `load`()", true), ("fun/* a(b) */load()", true), ("val load: () -> A", true)
         ("val <T> List<T>.load get() = 1", true), ("val (a, load) = b", true), ("class A(private val load: () -> B)", true), ("lateinit var load: A", true)
         ("// payload", false), ("// load", false), ("load()", false), ("fun a() = load()", false), ("fun a(load: Int) {}", false), ("val a = load()", false), ("val a: load", false)
         ("a.load { }", false), ("fun reload()", false), ("funload()", false), ("f(a, load = 1)", false)

@@ -28,7 +28,7 @@ pub fn Program.inferred_fits(p: Program, a: Atom, f: SourceFile, found: Inferred
         return p.known_fits(a, f, known, wants_result, mut answers)
     }
     let (home, fun) = p.at(f, target)
-    let result = home.type_at_origin(fun, hops)
+    let result = home.type_at_origin(fun, hops, p.libraries)
     result.goes_through(found.after)
     if elsewhere(target) is .Some(ref) {
         answers.within(p.place_of(ref.file())) { mut inner => p.inferred_fits(a, home, result, wants_result, hops - 1, mut inner) }
@@ -37,13 +37,21 @@ pub fn Program.inferred_fits(p: Program, a: Atom, f: SourceFile, found: Inferred
     }
 }
 
-/// The same, going by what one file says.
+/// The same, going by what one file and the libraries say.
 priv fn Program.known_fits(p: Program, a: Atom, f: SourceFile, found: Inferred, wants_result: bool, mut answers: Answers) -> bool {
     if !wants_result && a.term == NULLABLE && found.nullability == .Always {
         return true
     }
     if found.origin != NONE {
         return p.type_fits(a, f, found, wants_result, mut answers)
+    }
+    let known: view Known = p.libraries.declarations.of(f.lang)
+    let id = known.alias_named(found.name)
+    if id != NONE {
+        // The library's own code says what it's for, and nothing in the project can change that.
+        let .Some(t) = known.type_of_alias(id, mut answers.types) else { return false }
+        t.nullability = found.nullability
+        return p.leads_to(a, f, NONE, t, wants_result, mut answers)
     }
     // A literal has a type without a place, and so do functions that only agree on its name.
     if wants_result {
@@ -102,7 +110,7 @@ pub fn Program.open_results(p: Program, n: u64, g: Glance, mut outlook: Map<str,
             if fits == NONE {
                 fits = 0
                 for q in p.questions {
-                    if same.any({ x => p.could_give(q, x) }) {
+                    if same.any({ x => p.could_give(q, x, g.lang) }) {
                         fits = fits | q.question_bit()
                     }
                 }
@@ -115,12 +123,12 @@ pub fn Program.open_results(p: Program, n: u64, g: Glance, mut outlook: Map<str,
 }
 
 /// Whether a comparison could be true of what this function gives, going by what it says itself.
-priv fn Program.could_give(p: Program, a: Atom, one: Signature) -> bool {
+priv fn Program.could_give(p: Program, a: Atom, one: Signature, lang: Lang) -> bool {
     match one.gives {
         .Unclear => false
         .Inferred => true
         .Written(name, could_be_null) => {
-            if p.aliases.aliases.contains(name) || a.pattern != NONE {
+            if p.aliases.aliases.contains(name) || p.libraries.declarations.of(lang).alias_paths.contains(name) || a.pattern != NONE {
                 true
             } else if a.term != NONE {
                 a.term == NULLABLE && could_be_null
@@ -141,7 +149,7 @@ pub struct Lead {
 
 /// What has to be known besides each function, type and inferred type in the file to say what calls give. `resolve` looks up
 /// everything by name, so having all declarations with these names is as good as having the whole project.
-pub fn SourceFile.leads(f: SourceFile, mut answers: Answers) -> Vec<Lead> {
+pub fn SourceFile.leads(f: SourceFile, known: Libraries, mut answers: Answers) -> Vec<Lead> {
     let out: Vec<Lead> = []
     for e in 0..f.entities.len() {
         let one = f.entities[e]
@@ -173,9 +181,9 @@ pub fn SourceFile.leads(f: SourceFile, mut answers: Answers) -> Vec<Lead> {
             }
         }
         if kind == PROPERTY || kind == FUNCTION {
-            let found = answers.inferred_at(f, e)
+            let found = answers.inferred_at(f, e, known)
             if found.pending != NONE {
-                add_leads(mut out, if kind == FUNCTION { one.name.clone() } else { "" }, f.names_for_call(found.pending, mut answers))
+                add_leads(mut out, if kind == FUNCTION { one.name.clone() } else { "" }, f.names_for_call(found.pending, known, mut answers))
             }
         }
     }
@@ -198,11 +206,28 @@ priv fn add_leads(mut out: Vec<Lead>, from: str, move names: Vec<str>) {
 
 /// The leads in a file, when a rule compares types that can come from a call.
 pub fn Program.leads_in(p: Program, f: SourceFile, mut answers: Answers) -> Vec<Lead> {
-    if p.inferred_in.contains(f.lang) { f.leads(mut answers) } else { [] }
+    if p.inferred_in.contains(f.lang) { f.leads(p.libraries, mut answers) } else { [] }
+}
+
+/// The names of what the project could declare instead of something in a library that the file uses.
+pub fn Program.rivals_of(p: Program, f: SourceFile) -> Vec<str> {
+    let out: Set<str> = Set.new()
+    for (_, name) in p.libraries.doubts(f, true) {
+        let _ = out.insert(last_segment(name))
+    }
+    let known: view Known = p.libraries.declarations.of(f.lang)
+    for e in f.entities {
+        if (TYPE_FORMS.has(e.kind()) || e.kind() == CALL) && !e.name.is_empty() && known.could_be(f, e.name) {
+            for name in f.names_hiding(e.name) {
+                let _ = out.insert(name.clone())
+            }
+        }
+    }
+    out.items_view().to_vec()
 }
 
 /// The names that `resolve` can look up for call `c`.
-priv fn SourceFile.names_for_call(f: SourceFile, c: u64, mut answers: Answers) -> Vec<str> {
+priv fn SourceFile.names_for_call(f: SourceFile, c: u64, known: Libraries, mut answers: Answers) -> Vec<str> {
     let out = f.names_behind(f.entities[c].name)
     let _ = answers.nesting_of(f)
     let at = answers.nesting[c]
@@ -221,29 +246,29 @@ priv fn SourceFile.names_for_call(f: SourceFile, c: u64, mut answers: Answers) -
     let receiver = f.part_of(c, RECEIVER)
     if receiver != NONE {
         for v in f.values_of(receiver) {
-            f.add_names_of_value(v, c, 3, mut out)
+            f.add_names_of_value(v, c, 3, known, mut out)
         }
     }
     out
 }
 
 /// The names of the types that value `v`, which call `c` is on, can have.
-priv fn SourceFile.add_names_of_value(f: SourceFile, v: u64, c: u64, hops: u64, mut out: Vec<str>) {
+priv fn SourceFile.add_names_of_value(f: SourceFile, v: u64, c: u64, hops: u64, known: Libraries, mut out: Vec<str>) {
     let one = f.entities[v]
     if one.kind() == OPERATION {
         out.append_move(f.type_names_behind(f.type_of_operation(v)))
         let operand = f.part_of(v, OPERAND)
         if operand != NONE && hops > 0 {
             for inner in f.values_of(operand) {
-                f.add_names_of_value(inner, c, hops - 1, mut out)
+                f.add_names_of_value(inner, c, hops - 1, known, mut out)
             }
         }
     } else if one.kind() == CALL {
-        out.append_move(f.type_names_behind(f.type_of_call(v, v, 3)))
+        out.append_move(f.type_names_behind(f.type_of_call(v, v, 3, known)))
     } else if one.kind() == REFERENCE {
         let is_member = one.name.starts_with("self.") || one.name.starts_with("this.")
         let d = if is_member { f.member_at(one.name[5..], c) } else { f.declaration_of(v) }
-        out.append_move(f.type_names_behind(if d == NONE { one.name.clone() } else { f.type_of(d, 3) }))
+        out.append_move(f.type_names_behind(if d == NONE { one.name.clone() } else { f.type_of(d, 3, known) }))
     }
 }
 

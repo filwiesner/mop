@@ -1,8 +1,8 @@
 namespace mop
 
 /// The names a search finds in some Kotlin, joined with spaces, or why it can't be run.
-priv fn found(conditions: str, show: str) -> str fails { Problem } {
-    let known = parse_definitions("""
+priv fn found(conditions: str, show: str) -> str fails { Problem, BadDefinition } {
+    let known = Program.link(parse_definitions("""
         matcher t.launching(Fun) {
         reason "r"
         when { Fun is function
@@ -13,7 +13,7 @@ priv fn found(conditions: str, show: str) -> str fails { Problem } {
         reason "r"
         when { Fun is class }
         }
-        """)?
+        """)?)?
     let code = "suspend fun a() { launch { } }\nfun b() { launch { }\nwork() }\nfun c(x: Int, y: Int) { }\n"
     let r = read_kotlin("a.kt", code, false)
     let f = (move r).finish()
@@ -49,7 +49,7 @@ test "a search with many combinations finishes" {
     let conditions = "Fun is function\n${std.text.join(["Fun has parameter $n\n" for n in names], "")}${std.text.join(["P$i before P${i + 1}\n" for i in 10..19], "")}"
     let r = read_kotlin("a.kt", code, false)
     let f = (move r).finish()
-    let p = search_program([], conditions, "Fun")?
+    let p = search_program(Program.empty(), conditions, "Fun")?
     let answers = Answers.new()
     let count: u64 = 0
     for i in 0..p.definitions.len() {
@@ -66,7 +66,7 @@ test "a search with too many combinations says so" {
     let calls = std.text.join(["a()" for _ in 0..700], "; ")
     let r = read_kotlin("a.kt", "fun many() { $calls }\n", false)
     let f = (move r).finish()
-    let p = search_program([], "One is call\nTwo is call\nOne before Two", "")?
+    let p = search_program(Program.empty(), "One is call\nTwo is call\nOne before Two", "")?
     let answers = Answers.new()
     for i in 0..p.definitions.len() {
         assert p.run_sharing(i, f, mut answers).is_empty()
