@@ -33,7 +33,7 @@ test "types that aren't clear are left out" {
     assert inferred(.Kotlin, "val a: Foo = Bar()\nval b by lazy { Foo() }\nval c get() = Foo()\nval d = { Foo() }\nval (e, f) = Foo()") == ""
     // More than one, or something unknown.
     assert inferred(.Kotlin, "val a = if (x) Foo() else \"a\"\nval b = x ?: Foo()\nval c = Foo().size()\nval d = other.load()\nval e = x?.Foo()\nval f = null") == ""
-    assert inferred(.Kotlin, "fun a(x: Int): Foo {}\nfun a(x: String): Bar {}\nfun <T> b(): T {}\nfun Foo.c(): Foo {}\nval d = a(1)\nval e = b()\nval f = c()") == ""
+    assert inferred(.Kotlin, "fun a(x: Int): Foo {}\nfun a(x: String): Bar {}\nfun <T> b(): T {}\nfun Foo.c(): Foo {}\nval d = a(x)\nval e = b()\nval f = c()") == ""
     // It takes something else, or a parameter has the same name.
     assert inferred(.Kotlin, "fun load(x: Int): Foo {}\nval a = load()\nfun b(load: () -> Int) { val c = load() }") == ""
     assert inferred(.Kotlin, "fun a() = b()\nfun b() = a()\nval c = 10_000_000_000") == ""
@@ -47,7 +47,6 @@ priv fn pending_results(lang: Lang, code: str) -> str {
     for i in 0..f.entities.len() {
         let result = f.inferred_at(i)
         if result.pending != NONE {
-            assert result.name.is_empty() && result.origin == NONE
             assert f.entities[result.pending].kind() == CALL
             out.push("${f.entities[i].name}: ${last_segment(f.entities[result.pending].name)}")
         }
@@ -61,9 +60,18 @@ test "a pending result keeps the original call through copies and expression bod
     assert pending_results(.Kotlin, "fun read(repo: Repo) = repo.fetch()\nval a = missing.fetch()") == "read: fetch"
 }
 
-test "known results and uncertain local calls don't need project lookup" {
-    assert pending_results(.Kotlin, "val a = Foo()\nval b = listOf(1)\nval c: Foo = fetch()\nfun read(): Foo = fetch()\nval d = read()") == ""
-    assert pending_results(.Kotlin, "fun read(fetch: () -> Foo) = fetch()\nfun get(x: Int) = load()\nfun get(x: String) = load()\nval a = get(1)") == "get: load, get: load"
+test "a function that can't take what's given says nothing about the call" {
+    let overloads = "fun a(x: Int): Foo {}\nfun a(x: String): Bar {}\nfun a(x: Int, all: Boolean): Baz {}\n"
+    assert inferred(.Kotlin, "${overloads}val b = a(1)\nval c = a(\"\")\nval d = a(1, all = true)\nval e = a(true)\nval f = a(1, no = true)\nval g = \"\"\nval h = a(g)") == "b: Foo, c: Bar, d: Baz, g: String, h: Bar"
+    assert inferred(.Swift, "func a(x: Int) -> Foo {}\nfunc a(y: Int) -> Bar {}\nlet b = a(y: 1)\nlet c = a(1)") == "b: Bar"
+    // Each is given the other one.
+    assert inferred(.Kotlin, "${overloads}val b = a(c)\nval c = a(b)") == ""
+}
+
+test "a call that this file answers can still be to an overload in another one" {
+    assert pending_results(.Kotlin, "val a = Foo()\nval b = listOf(1)\nval c: Foo = fetch()\nfun read(): Foo = fetch()\nval d = read()") == "d: read"
+    assert inferred(.Kotlin, "fun read(): Foo = fetch()\nval d = read()") == "d: Foo"
+    assert pending_results(.Kotlin, "fun read(fetch: () -> Foo) = fetch()\nfun get(x: Int) = load()\nfun get(x: String) = load()\nval a = get(1)") == "get: load, get: load, a: get"
     assert pending_results(.Kotlin, "fun read(fetch: () -> Foo) = fetch.invoke()") == ""
     assert pending_results(.Swift, "let a = Foo.init()\nlet b = Foo()\nlet c = .make()") == ""
 }

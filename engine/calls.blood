@@ -9,6 +9,8 @@ pub enum Resolution {
     To(Ref)
     /// More than one function in the project fits.
     Ambiguous
+    /// The same, and all of them are in the file that the call is in.
+    Overloaded
     /// There's too little to go by, or nothing in the project fits.
     Unknown
 }
@@ -137,7 +139,7 @@ priv fn Search.choose(s: Search, among: Vec<u64>) -> Option<Resolution> {
         }
     }
     if fitting.len() > 1 {
-        .Some(.Ambiguous)
+        .Some(if fitting.all({ i => s.same[i].file == s.me }) { .Overloaded } else { .Ambiguous })
     } else if fitting.len() == 1 {
         let one = s.same[fitting[0]]
         // One that's replaced isn't there anymore, even if what replaces it doesn't fit.

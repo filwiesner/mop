@@ -50,9 +50,20 @@ pub struct TypeFacts {
     companion_of: u64 = NONE
 }
 
+/// What a function says it gives, without anything else that the type could stand for.
+pub enum Gives {
+    /// Nothing says what it is, so a call to it is as unclear as one to an unknown function.
+    Unclear
+    /// That takes looking at the function.
+    Inferred
+    /// The last part of a type's name, and whether it could be nullable.
+    Written(str, bool)
+}
+
 pub struct Signature {
     file: u64 = NONE
     entity: u64
+    gives: Gives = .Unclear
     takes: Vec<Taken> = []
     /// Its type parameters, and what a Swift function gives, as they're written. Two that take the same can differ in it.
     rest: str = ""
@@ -193,7 +204,7 @@ priv fn calls_in(f: SourceFile) -> FileCalls {
 }
 
 /// The next thing that's in the same thing as `e`, without going through what's in `e`.
-priv fn SourceFile.beside(f: SourceFile, e: u64) -> u64 {
+pub fn SourceFile.beside(f: SourceFile, e: u64) -> u64 {
     std.num.max(f.entities[e].next(), e + 1)
 }
 
@@ -215,7 +226,6 @@ priv fn SourceFile.signature(f: SourceFile, e: u64) -> Signature {
         rest: if f.lang == .Swift && f.has_modifier(e, "async") { "async" } else { "" }
     }
     let any_type: Vec<str> = []
-    let parameters: Vec<u64> = []
     let i = e + 1
     while i < one.next() {
         let part = f.entities[i]
@@ -227,7 +237,6 @@ priv fn SourceFile.signature(f: SourceFile, e: u64) -> Signature {
                 any_type.push(part.name.clone())
                 out.rest.push(" <${f.written(i)}")
             } else if part.kind() == PARAMETER {
-                parameters.push(i)
                 let type = f.part_of(i, TYPE)
                 out.gives_scope = out.gives_scope || (type != NONE && f.has_part(type, RECEIVER))
             } else if part.kind() == RESULT && f.lang == .Swift {
@@ -236,10 +245,8 @@ priv fn SourceFile.signature(f: SourceFile, e: u64) -> Signature {
         }
         i = f.beside(i)
     }
-    out.takes = Vec.with_capacity(parameters.len())
-    for param in parameters {
-        out.takes.push(f.taken(param))
-    }
+    out.takes = f.takes_of(e)
+    out.gives = f.gives(e, any_type)
     // `fun <T> T.edit()` is on anything.
     if !any_type.is_empty() {
         // `where T: A` isn't part of anything.
@@ -251,6 +258,39 @@ priv fn SourceFile.signature(f: SourceFile, e: u64) -> Signature {
         }
     }
     out.is_odd = (home != NONE && !is_member && !out.is_local) || (!out.receiver.is_empty() && home != NONE) || any_type.contains(out.receiver)
+    out
+}
+
+/// What function `e` gives, where `any_type` are its type parameters.
+priv fn SourceFile.gives(f: SourceFile, e: u64, any_type: Vec<str>) -> Gives {
+    let result = f.part_of(e, RESULT)
+    if result == NONE {
+        return if f.values_of(e).len() == 1 { .Inferred } else { .Unclear }
+    }
+    let name = last_segment(f.entities[result].name)
+    let text = f.written(result)
+    // What an import calls it isn't its name.
+    if name.is_empty() || any_type.contains(name) || f.declared_name(name) != name || f.entities[result].is(FUNCTION_TYPE) || f.entities[result].is(TUPLE) {
+        .Inferred
+    } else {
+        .Written(name, text.contains("?") || text.contains("!") || text.contains("Optional"))
+    }
+}
+
+/// What function `e` takes.
+pub fn SourceFile.takes_of(f: SourceFile, e: u64) -> Vec<Taken> {
+    let parameters: Vec<u64> = []
+    let i = e + 1
+    while i < f.entities[e].next() {
+        if f.entities[i].inside() == e && f.entities[i].kind() == PARAMETER {
+            parameters.push(i)
+        }
+        i = f.beside(i)
+    }
+    let out: Vec<Taken> = Vec.with_capacity(parameters.len())
+    for param in parameters {
+        out.push(f.taken(param))
+    }
     out
 }
 

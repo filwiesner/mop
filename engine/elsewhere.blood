@@ -53,7 +53,7 @@ pub fn Program.remember(mut p: Program, move found: Map<u64, Resolution>) {
 }
 
 /// The function that call `c` in file `f`, number `me`, is to. Each call is only worked out once.
-priv fn Program.resolved_in(p: Program, f: SourceFile, me: u64, c: u64, mut answers: Answers) -> Resolution {
+pub fn Program.resolved_in(p: Program, f: SourceFile, me: u64, c: u64, mut answers: Answers) -> Resolution {
     if me == NONE {
         return .Unknown
     }

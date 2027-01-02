@@ -10,8 +10,8 @@ pub struct Arguments {
     lambdas: u64 = 0
 }
 
-/// What call `c` gives. Its values are only looked at when `is_asked`.
-pub fn SourceFile.given_to(f: SourceFile, c: u64, is_asked: bool) -> Arguments {
+/// What call `c` gives. Its values are only looked at when `is_asked`, through at most `hops` declarations.
+pub fn SourceFile.given_to(f: SourceFile, c: u64, is_asked: bool, hops: u64 = 4) -> Arguments {
     let out = Arguments {}
     for i in c + 1..f.entities[c].next() {
         let one = f.entities[i]
@@ -20,7 +20,7 @@ pub fn SourceFile.given_to(f: SourceFile, c: u64, is_asked: bool) -> Arguments {
         }
         if one.kind() == ARGUMENT {
             out.labels.push(one.name.clone())
-            out.values.push(if is_asked { f.value_given(i) } else { .Other })
+            out.values.push(if is_asked { f.value_given(i, hops) } else { .Other })
         } else if one.kind() == LAMBDA {
             out.lambdas += 1
         }
@@ -29,7 +29,7 @@ pub fn SourceFile.given_to(f: SourceFile, c: u64, is_asked: bool) -> Arguments {
 }
 
 /// What argument `a` is, as far as that's clear.
-priv fn SourceFile.value_given(f: SourceFile, a: u64) -> Value {
+priv fn SourceFile.value_given(f: SourceFile, a: u64, hops: u64) -> Value {
     let one = f.entities[a]
     if one.is(STRING) {
         return .Text
@@ -41,16 +41,21 @@ priv fn SourceFile.value_given(f: SourceFile, a: u64) -> Value {
         return .Truth
     }
     let values = f.values_of(a)
-    if values.len() != 1 || f.entities[values[0]].kind() != REFERENCE {
+    if hops == 0 || values.len() != 1 || f.entities[values[0]].kind() != REFERENCE {
         return .Other
     }
     let d = f.declaration_of(values[0])
-    if d == NONE || f.is_bound_in_code(f.entities[d].name, a, if d < a && f.entities[d].is(LOCAL) { f.entities[d].next() } else { 0 }) { .Other } else { value_of(f.type_of(d, 3)) }
+    if d == NONE || f.is_bound_in_code(f.entities[d].name, a, if d < a && f.entities[d].is(LOCAL) { f.entities[d].next() } else { 0 }) { .Other } else { value_of(f.type_of(d, hops - 1)) }
 }
 
 /// Whether a parameter can be given this. Only texts, numbers and truth values are told apart.
 priv fn Taken.allows(t: Taken, v: Value) -> bool {
     t.value == .Other || v == .Other || t.value == v
+}
+
+/// Whether a function that takes this can be called with what's given.
+pub fn Arguments.fits(g: Arguments, lang: Lang, takes: Vec<Taken>) -> bool {
+    if lang == .Kotlin { g.fits_kotlin(takes) } else { g.fits_swift(takes) }
 }
 
 pub fn Arguments.fits_kotlin(g: Arguments, takes: Vec<Taken>) -> bool {
@@ -87,7 +92,7 @@ pub fn Arguments.fits_kotlin(g: Arguments, takes: Vec<Taken>) -> bool {
     true
 }
 
-pub fn Arguments.fits_swift(g: Arguments, takes: Vec<Taken>) -> bool {
+priv fn Arguments.fits_swift(g: Arguments, takes: Vec<Taken>) -> bool {
     let at: u64 = 0
     let left = g.lambdas
     for i in 0..takes.len() {

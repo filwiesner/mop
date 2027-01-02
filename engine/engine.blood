@@ -729,12 +729,12 @@ pub struct Glance {
     renamed: Vec<str> = []
     /// By `asked_names`.
     asked: Vec<u64> = []
-    /// Function names that could settle a type comparison, and which comparisons depend on each.
-    results: Map<str, u64> = Map.new()
+    /// The functions that type comparisons depend on, by name.
+    results: Map<str, ResultAsked> = Map.new()
+    /// Only for a scan that doesn't read the whole project.
+    leads: Vec<Lead> = []
     /// A comparison reached only after resolving an alias could ask about a call.
     may_infer: bool = false
-    /// False if lookup might need receiver types, or if a call can expose another name.
-    simple_calls: bool = false
     path: str
     lang: Lang
     package: str
@@ -784,28 +784,6 @@ pub fn Program.glance(p: Program, f: SourceFile, rules: Vec<u64>, mut answers: A
         out.take_asked(answers)
     }
     out
-}
-
-/// A free call at file scope can't have an implicit receiver. All its possible targets,
-/// including other overloads and shadowing declarations, have to mention its name.
-pub fn SourceFile.has_simple_calls(f: SourceFile, results: Map<str, u64>) -> bool {
-    let (first, last) = f.places(CALL)
-    for i in first..last {
-        let c = f.at_place(i)
-        let name = f.entities[c].name
-        if f.has_part(c, RECEIVER) || name.contains(".") || !results.contains(name) {
-            return false
-        }
-        let parent = f.entities[c].parent()
-        while parent != NONE {
-            let kind = f.entities[parent].kind()
-            if HOME_MARKS.has(kind) || kind == LAMBDA || (kind == FUNCTION && f.has_part(parent, RECEIVER)) {
-                return false
-            }
-            parent = f.entities[parent].parent()
-        }
-    }
-    true
 }
 
 /// Takes what's been asked about the file so far. Rules can ask more after the glance.
@@ -920,14 +898,11 @@ priv fn Program.take_aliases(mut p: Program, mut glances: Vec<Glance>) {
     }
     let outlook = Outlook {}
     p.alias_questions = p.questions_about_aliases(mut outlook)
+    let results: Map<str, u64> = Map.new()
     for i in 0..glances.len() {
         let asked = std.mem.take(mut glances[i].asked)
         let open = p.open_questions(i, asked, mut outlook)
-        for name in glances[i].results.keys_view() {
-            if p.calls.functions.contains("${glances[i].lang.name()} $name") {
-                open = open | (glances[i].results.lookup(name) ?? 0)
-            }
-        }
+        open = open | p.open_results(i, glances[i], mut results)
         if open == 0 {
             continue
         }
@@ -1646,7 +1621,8 @@ pub struct Answers {
     /// were taken for ordinary types are in `asked`, so if none of them is an alias, everything here is right.
     is_early: bool = false
     asked: Map<u64, u64> = Map.new()
-    results: Map<str, u64> = Map.new()
+    /// The same for the functions that calls are to, by name.
+    results: Map<str, ResultAsked> = Map.new()
     /// From the first time that one of the file's names could be an alias.
     own_types: Vec<OwnTypes> = []
     /// What types in the file are aliases for.

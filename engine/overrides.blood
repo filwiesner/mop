@@ -92,7 +92,7 @@ priv enum Fit {
 
 /// Whether the call can be to a function that takes this.
 pub fn Search.fits(s: Search, one: Signature) -> bool {
-    if s.f.lang == .Kotlin { s.given.fits_kotlin(one.takes) } else { s.given.fits_swift(one.takes) }
+    s.given.fits(s.f.lang, one.takes)
 }
 
 /// A Kotlin function has the defaults of the one that it overrides, and can't write them itself.
