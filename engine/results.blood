@@ -42,6 +42,9 @@ priv fn Program.without_target(p: Program, f: SourceFile, me: u64, found: Inferr
         names.append_move(f.names_behind(head_of(called)))
         let _ = p.is_sought(f.lang, names, mut answers.sought)
     }
+    if found.goes_by_values && (p.is_sought(f.lang, basic_types(f.lang), mut answers.sought) || p.calls.own_basics.contains(f.lang.name())) {
+        return Inferred { nullability: found.after }
+    }
     let is_right = found.behind.is_empty() && !answers.is_cut && match p.resolved_in(f, me, c, mut answers) {
         .Overloaded => true
         // A library's function starts with a dot. Whether the project has its own is known by now.
@@ -55,7 +58,7 @@ priv fn Program.without_target(p: Program, f: SourceFile, me: u64, found: Inferr
 priv fn Program.may_be_to_another(p: Program, f: SourceFile, me: u64, c: u64) -> bool {
     let name = last_segment(f.entities[c].name)
     let .Some(same) = p.calls.functions.get_view("${f.lang.name()} $name") else { return false }
-    let given = f.given_to(c, true, p.libraries)
+    let given = p.given_in(f, me, c)
     // A member or an extension could be reached through what a class extends or a lambda is on, and `resolve` couldn't rule it out.
     same.any({ x =>
         let package: view str = p.packages[x.file]

@@ -9,6 +9,8 @@ pub struct Arguments {
     values: Vec<Value> = []
     /// The values that come from a call, by their places. Until it's clear which function that is to, they can be anything.
     unsettled: Vec<(u64, Inferred)> = []
+    /// The types of the values that aren't literals, by their places.
+    named: Vec<(u64, str)> = []
     lambdas: u64 = 0
 }
 
@@ -26,6 +28,10 @@ pub fn SourceFile.given_to(f: SourceFile, c: u64, is_asked: bool, known: Librari
             if is_asked {
                 match f.value_given(i, known, hops) {
                     .Clear(one) => value = one
+                    .Named(type) => {
+                        value = f.value_called(type)
+                        out.named.push((out.values.len(), type))
+                    }
                     .From(found) => out.unsettled.push((out.values.len(), found))
                 }
             }
@@ -37,8 +43,30 @@ pub fn SourceFile.given_to(f: SourceFile, c: u64, is_asked: bool, known: Librari
     out
 }
 
+/// The same without what tells overloads with other types apart.
+pub fn Arguments.without_values(g: Arguments) -> Arguments {
+    Arguments { labels: g.labels.clone(), values: [.Other for _ in g.values], lambdas: g.lambdas }
+}
+
+/// What call `c` in file `f`, number `me`, gives, where the project's own `Int` isn't a number.
+pub fn Program.given_in(p: Program, f: SourceFile, me: u64, c: u64) -> Arguments {
+    let out = f.given_to(c, true, p.libraries)
+    for (at, type) in out.named {
+        out.values[at] = p.value_in(f, me, type)
+    }
+    out
+}
+
+/// What something of this type can be told apart by in file `f`, number `me`.
+pub fn Program.value_in(p: Program, f: SourceFile, me: u64, type: str) -> Value {
+    let value = f.value_called(type)
+    if value != .Other && p.calls.could_be_own(f, me, p.packages, type) { .Other } else { value }
+}
+
 priv enum Argument {
     Clear(Value)
+    /// Something with this type.
+    Named(str)
     /// A variable with what a call gives.
     From(Inferred)
 }
@@ -64,7 +92,7 @@ priv fn SourceFile.value_given(f: SourceFile, a: u64, known: Libraries, hops: u6
         return .Clear(.Other)
     }
     let found = f.type_at_origin(d, hops - 1, known)
-    if found.pending == NONE { .Clear(value_of(basic_name(found.name, f.lang))) } else { .From(found) }
+    if found.pending == NONE { .Named(basic_name(found.name, f.lang)) } else { .From(found) }
 }
 
 /// Whether a parameter can be given this. Only texts, numbers and truth values are told apart.

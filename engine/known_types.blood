@@ -35,6 +35,8 @@ pub struct Calls {
     unread: Set<str> = Set.new()
     /// The same for the whole project. What they stand for isn't looked up, and a type can have the name of one too.
     aliases: Set<str> = Set.new()
+    /// The names of `basic_types` that the project has for something else, such as its own `Int`. Nearly always empty.
+    own_basics: Map<str, Vec<str>> = Map.new()
     /// Kotlin functions that take a lambda with another `this`.
     scopes: Set<str> = Set.new()
     /// For a check that only reads part of the project: the names that the types which functions extend were looked up by, in
@@ -72,6 +74,12 @@ priv fn calls_together(move files: Vec<FileCalls>, packages: Vec<str>, is_part: 
             let _ = out.unread.insert("$lang $n")
         }
     }
+    for lang in [Lang.Kotlin, Lang.Swift] {
+        let own = [n.clone() for n in basic_types(lang) if out.by_name.contains("${lang.name()} $n") || out.aliases.contains("${lang.name()} $n")]
+        if !own.is_empty() {
+            out.own_basics.insert(lang.name(), own)
+        }
+    }
     for k in 0..out.types.len() {
         let around = out.types[k].facts.companion_of
         if around != NONE && out.type_at(out.types[k].file, around) is .Type(class_) {
@@ -80,6 +88,7 @@ priv fn calls_together(move files: Vec<FileCalls>, packages: Vec<str>, is_part: 
     }
     // What extends what, now that all types are known. Extensions can add to that.
     for k in 0..files.len() {
+        out.tell_apart(mut files[k], packages)
         let i = files[k].file
         let lang = files[k].lang
         let place = TypePlace { lang, file: i, imports: files[k].imports, packages }
@@ -151,6 +160,62 @@ priv fn calls_together(move files: Vec<FileCalls>, packages: Vec<str>, is_part: 
         }
     }
     out
+}
+
+/// Makes sure that nothing in a file is taken for a text, number or truth value when its type could be one of the project's.
+priv fn Calls.tell_apart(k: Calls, mut f: FileCalls, packages: Vec<str>) {
+    let .Some(all) = k.own_basics.get_view(f.lang.name()) else { return }
+    let extends = f.types.any({ t => !t.parents.is_empty() })
+    let imports = f.imports.clone()
+    let place = TypePlace { lang: f.lang, file: f.file, imports, packages }
+    let own = [n.clone() for n in all if k.is_own(place, n, extends)]
+    if own.is_empty() {
+        return
+    }
+    for (_, s) in mut f.functions {
+        for t in mut s.takes {
+            if t.value != .Other && names_in(t.type).any({ n => own.contains(n) }) {
+                t.value = .Other
+            }
+        }
+        if s.gives is .Written(type, _) && own.contains(type) {
+            s.gives = .Inferred
+        }
+    }
+}
+
+/// Whether one of `basic_types` could be a type of the project in file `f`, number `me`.
+pub fn Calls.could_be_own(k: Calls, f: SourceFile, me: u64, packages: Vec<str>, name: str) -> bool {
+    if k.own_basics.get_view(f.lang.name()) is .Some(own) && own.contains(name) {
+        let (from, to) = f.places(SUPERTYPE)
+        k.is_own(TypePlace { lang: f.lang, file: me, imports: f.imports, packages }, name, from != to)
+    } else {
+        false
+    }
+}
+
+/// Whether a file could mean a type or alias of the project by this name. `extends` is for when something in the file has a
+/// supertype, which could have the type in it.
+priv fn Calls.is_own(k: Calls, place: TypePlace, name: str, extends: bool) -> bool {
+    let key = "${place.lang.name()} $name"
+    if k.aliases.contains(key) {
+        return true
+    }
+    let same: view Vec<u64> = k.by_name.get_view(key) ?? return false
+    same.any({ t =>
+        let one = k.types[t]
+        let home: view str = place.packages[one.file]
+        let outer = path_around(one.facts.path)
+        if one.file == place.file {
+            true
+        } else if one.facts.is_hidden {
+            false
+        } else if place.lang == .Swift || (outer.is_empty() && home == place.packages[place.file]) {
+            true
+        } else {
+            (extends && !outer.is_empty()) || place.imports.any({ x => x.name.is_empty() && x.path == (if outer.is_empty() { home.to_owned() } else if home.is_empty() { outer.to_owned() } else { "$home.$outer" }) })
+        }
+    })
 }
 
 /// Where a type's name is written, which says what it can mean.

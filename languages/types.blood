@@ -43,6 +43,8 @@ pub struct Inferred {
     after: Nullability = .AsWritten
     /// The calls in functions of this file that what it says comes from, which can depend on other files too.
     behind: Vec<u64> = []
+    /// Whether it's only clear because texts, numbers and truth values are different types, going by their names.
+    goes_by_values: bool = false
 }
 
 /// Goes on with what the code around something makes of it.
@@ -328,12 +330,15 @@ priv fn SourceFile.result_of(f: SourceFile, name: str, c: u64, hops: u64, known:
     }
     let takes = [f.takes_of(d) for d in same]
     let given = f.given_to(c, takes.any({ t => t.any({ x => x.value != .Other }) }), known, hops)
+    let shape = given.without_values()
+    let goes_by_values = false
     let is_first = true
     let result = Inferred {}
     let behind: Vec<u64> = []
     for i in 0..same.len() {
         // Another one with the name can be in another file.
         if !given.fits(f.lang, takes[i]) {
+            goes_by_values = goes_by_values || shape.fits(f.lang, takes[i])
             continue
         }
         // What an extension is called on isn't known.
@@ -356,7 +361,9 @@ priv fn SourceFile.result_of(f: SourceFile, name: str, c: u64, hops: u64, known:
         }
     }
     result.behind = behind
-    (true, f.pending_call(c, result))
+    let out = f.pending_call(c, result)
+    out.goes_by_values = goes_by_values
+    (true, out)
 }
 
 /// Two identical result annotations in the same scope mean the same thing. A local declaration

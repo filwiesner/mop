@@ -434,3 +434,95 @@ test "what this file says doesn't count when a member elsewhere could be meant" 
         }
     }
 }
+
+test "what `this` has goes before a function that isn't in anything" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let top = "fun load(): String = \"\""
+        for (use, api, type) in [
+            ("class Page { val item = load() }", "fun Page.load(): Int = 1", "Int")
+            ("class Page { val item = load() }", "fun Page.load(x: Int): Int = x", "String")
+            ("class Page { val item = load() }", "fun Other.load(): Int = 1\nclass Other", "String")
+            ("class Page { val item = load() }", "fun Any.load(): Int = 1", "")
+            // Both can be in one package when they're in different modules.
+            ("class Page { val item = load() }", "fun load(): Int = 1", "String")
+            ("val item = load()", "fun load(): Int = 1", "String")
+            ("class Page { fun load(): Boolean = true\nval item = load() }", "fun Page.load(): Int = 1", "Boolean")
+            ("class Page { fun load(x: Int): Boolean = true\nval item = load(\"\") }", "fun Page.load(x: String): Int = 1", "Int")
+            ("object Page { val item = load() }", "fun Page.load(): Int = 1", "Int")
+            ("class Page\nval Page.more: Int get() { val item = load()\nreturn 1 }", "fun Page.load(): Int = 1", "Int")
+            // There's no object yet where these are.
+            ("class Page(val x: Lazy<String> = lazy { val item = load()\nitem })", "fun Page.load(): Int = 1", "String")
+            // An anonymous object has what it extends.
+            ("val page = object : Page() { init { val item = load() } }", "open class Page { fun load(): Int = 1 }", "")
+            ("fun page(): Any { return object : Page() { val item = load() } }", "open class Page { fun load(): Int = 1 }", "")
+            ("val page = object { val item = load() }", "fun other(): Int = 1", "String")
+        ] {
+            let files: Vec<(str, str)> = [("app/Use.kt", "$top\n$use"), ("lib/Api.kt", api.clone())]
+            check_type(files, type)?
+        }
+    }
+}
+
+test "a type only tells overloads apart when it's clear that it isn't one of the project" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let kotlin = "fun convert(x: Int): Boolean = true\nfun convert(x: CharSequence): String = \"\"\nval a = make()\nval item = convert(a)"
+        let swift = "func convert(_ x: Int) -> Boolean { true }\nfunc convert(_ x: Words) -> String { \"\" }\nlet a = make()\nlet item = convert(a)"
+        let here = "fun own(x: Int): Boolean = true\nfun own(x: String): String = \"\"\nfun go(a: Int) { val item = own(a) }"
+        for (ext, use, api, type) in [
+            ("kt", kotlin.clone(), "interface Decimal : CharSequence\nfun make(): Decimal = TODO()", "")
+            ("kt", kotlin.clone(), "interface Int : CharSequence\nfun make(): Int = TODO()", "")
+            ("kt", kotlin.clone(), "typealias Long = String\nfun make(): Long = \"\"", "")
+            ("kt", kotlin.clone(), "import other.Long\nfun make(): Long = TODO()", "")
+            ("kt", kotlin.clone(), "fun make(): Long = 1", "Boolean")
+            ("kt", kotlin.clone(), "fun make(): String = \"\"", "String")
+            ("swift", swift.clone(), "protocol Words {}\nstruct Decimal: Words {}\nfunc make() -> Decimal { Decimal() }", "")
+            ("swift", swift.clone(), "protocol Words {}\nstruct Int: Words {}\nfunc make() -> Int { Int() }", "")
+            // Everything is in this file, apart from what says that `Int` isn't Kotlin's.
+            ("kt", here.clone(), "fun other() = 1", "Boolean")
+            ("kt", here.clone(), "class Int", "")
+            ("kt", here.clone(), "typealias Int = String", "")
+            ("kt", here.clone(), "private class Int", "Boolean")
+            ("kt", here.clone(), "sealed class Value { class Int : Value() }", "Boolean")
+            ("kt", "fun <Int : CharSequence> own(x: Int): Boolean = true\nfun own(x: String): String = \"\"\nval item = own(\"\")", "fun other() = 1", "")
+            ("kt", "import lib.Int\n$here", "package lib\nclass Int", "")
+            ("kt", "import lib.*\n$here", "package lib\nclass Int", "")
+            ("kt", "import lib.Value.*\n$here", "package lib\nclass Value { class Int }", "")
+            ("kt", here.clone(), "package lib\nclass Int", "Boolean")
+            ("kt", "class Use : Value() {\n$here\n}", "open class Value { class Int }", "")
+        ] {
+            let files: Vec<(str, str)> = [("app/Use.$ext", use.clone()), ("lib/Api.$ext", api.clone())]
+            check_type(files, type)?
+        }
+    }
+}
+
+test "a file that's read for an alias can still have a function that's asked for later" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let space = " ".repeat(5000)
+        for (ext, use, types, result) in [
+            ("kt", "fun show(x: Label) {\nval item = load()\n}", "typealias Label = String\nfun load(): Int = 1", "Int")
+            ("swift", "func show(x: Label) {\nlet item = load()\n}", "typealias Label = String\nfunc load() -> Int { 1 }", "Int")
+            ("kt", "fun show(x: Label) {\nval item = load()\n}", "typealias Label = String\nfun load(): Boolean = true", "Boolean")
+            ("kt", "class Page\nfun show(x: Label) {\nval item = Page().load()\n}", "typealias Label = String\nfun Page.load(): Int = 1", "Int")
+        ] {
+            // Small files are kept after the search, and others are read again.
+            for more in ["", "// $space"] {
+                let files: Vec<(str, str)> = [("app/Use.$ext", use.clone()), ("Types.$ext", "$types\n$more")]
+                let show = "Fun is function\nFun has parameter Param\nParam typed \"String\"\nFun contains property Found\n"
+                let found = same_either_way(files, ["${show}Found typed \"Int\"", "${show}not Found typed \"Int\"", "${show}Found typed \"Boolean\""])?
+                assert [!one.is_empty() for one in found] == [result == "Int", result != "Int", result == "Boolean"]
+                check_type(files, result)?
+            }
+        }
+    }
+}
+
+/// Checks that `item` has this type, or none that's clear, whatever part of these files is checked.
+priv fn check_type(files: Vec<(str, str)>, type: str) needs { std.sys.Fs, std.sys.Env, std.tasks.Tasks } fails { Stop, Problem, BadDefinition, std.sys.IoError, std.Malformed } {
+    let found = same_either_way(files, types_asked("item"))?
+    let expected = [!one.is_empty() for one in answers_for(type, "here")]
+    if [!one.is_empty() for one in found] != expected {
+        let _ = dbg("${files[0].1} | ${files[1].1}: ${std.text.join(found, ", ")}")
+    }
+    assert [!one.is_empty() for one in found] == expected
+}

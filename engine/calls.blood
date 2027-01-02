@@ -45,9 +45,14 @@ pub fn Program.resolve(p: Program, f: SourceFile, me: u64, c: u64, mut answers: 
     if p.calls.unread.contains(key) || p.calls.by_name.contains(key) || p.calls.aliases.contains(key) || (!is_alone && receiver == NONE) {
         return .Unknown
     }
-    let given = f.given_to(c, same.any({ x => x.takes.any({ t => t.value != .Other }) }), p.libraries)
+    let compares_values = same.any({ x => x.takes.any({ t => t.value != .Other }) })
+    if compares_values && p.is_sought(f.lang, basic_types(f.lang), mut answers.sought) {
+        // The project could have an `Int` of its own.
+        return .Unknown
+    }
+    let given = if compares_values { p.given_in(f, me, c) } else { f.given_to(c, false, p.libraries) }
     for (at, found) in std.mem.take(mut given.unsettled) {
-        given.values[at] = value_of(basic_name(p.settled_name(f, me, found, true, MOST_HOPS, mut answers), f.lang))
+        given.values[at] = p.value_in(f, me, basic_name(p.settled_name(f, me, found, true, MOST_HOPS, mut answers), f.lang))
     }
     let on_type = if receiver == NONE { "" } else { p.type_of_receiver(f, me, c, receiver, mut answers) }
     if !answers.sought.is_empty() {
@@ -66,8 +71,9 @@ pub fn Program.resolve(p: Program, f: SourceFile, me: u64, c: u64, mut answers: 
 }
 
 /// The function that call `c` is to, whatever the rest of the project has, or `NONE`. In Kotlin, nothing goes before a member
-/// of a class that extends nothing. Before a function in the file itself that takes nothing go only what the call is in and
-/// imports: another one like it in the same package wouldn't compile.
+/// of a class that extends nothing. Before a function in the file itself that takes nothing go only imports and what a `this`
+/// has, such as an extension in another file. So that one is only certain where there's no `this`: another function like it in
+/// the same package wouldn't compile.
 pub fn SourceFile.target_here(f: SourceFile, c: u64, known: Libraries, mut answers: Answers) -> u64 {
     let name = f.entities[c].name.clone()
     if f.lang != .Kotlin || f.error_at is .Some(_) || name.contains(".") || f.has_part(c, RECEIVER) || !f.declared.could_have(name) {
@@ -95,39 +101,27 @@ pub fn SourceFile.target_here(f: SourceFile, c: u64, known: Libraries, mut answe
     if !given.unsettled.is_empty() {
         return NONE
     }
-    let is_bare = given.labels.is_empty() && given.lambdas == 0
-    let holders: u64 = 0
-    let is_closest = true
+    let has_object = false
     let at = answers.nesting[c]
     while at != NONE {
         let one = f.entities[at]
-        let kind = one.kind()
-        if kind == LAMBDA || (kind == FUNCTION && (f.has_part(at, RECEIVER) || (one.parent() != NONE && !one.is(LOCAL) && !HOME_MARKS.has(f.entities[one.parent()].kind())))) {
+        if one.kind() == LAMBDA || f.extended_around(at) != NONE || f.is_in_object(at) {
             // `this` can be something else there.
             return NONE
         }
-        if kind == PROPERTY {
-            // It could be in an anonymous object that a property has.
-            holders += 1
-            if holders > 1 {
+        if HOME_MARKS.has(one.kind()) {
+            if !has_object || f.extends_something(at) || f.companion_of(at) is .Some(_) {
                 return NONE
             }
+            // With more than one, it depends on what the types of their parameters are.
+            let shape = given.without_values()
+            let fitting = [d for d in same if f.entities[d].parent() == at && shape.fits_kotlin(f.takes_of(d))]
+            return if fitting.len() == 1 && given.fits_kotlin(f.takes_of(fitting[0])) { fitting[0] } else { NONE }
         }
-        if HOME_MARKS.has(kind) {
-            if f.extends_something(at) || f.companion_of(at) is .Some(_) {
-                return NONE
-            }
-            let members = [d for d in same if f.entities[d].parent() == at]
-            if !members.is_empty() {
-                let fitting = [d for d in members if given.fits_kotlin(f.takes_of(d))]
-                // Only an `inner` class can use what's in the objects of one further out.
-                return if is_closest && fitting.len() == 1 { fitting[0] } else { NONE }
-            }
-            is_closest = false
-        }
+        has_object = has_object || f.is_member_code(at)
         at = answers.nesting[at]
     }
-    if !is_bare {
+    if !given.labels.is_empty() || given.lambdas > 0 {
         return NONE
     }
     let exact = [d for d in same if f.entities[d].parent() == NONE && !f.has_part(d, PARAMETER)]
@@ -294,7 +288,7 @@ priv fn Search.competes_with_library(s: Search, target: Ref) -> bool {
     if !one || !s.imports.is_empty() || (f.lang == .Kotlin && s.p.packages[target.file()] == f.package) {
         return false
     }
-    s.p.libraries.could_give(f, s.name(), f.given_to(s.c, true, s.p.libraries))
+    s.p.libraries.could_give(f, s.name(), s.p.given_in(f, s.me, s.c))
 }
 
 /// `edit()`, which is the closest one around it.
@@ -312,15 +306,20 @@ priv fn Search.from_inside(s: Search, called: str, mut sought: Vec<str>) -> Opti
     let is_static = false
     // Whether the types further out have an object here, and not only what's static.
     let has_object = true
+    // What a Kotlin class gives to its supertype, and the defaults of its constructor, come before there's an object.
+    let is_inside = f.lang == .Swift
     let at = f.entities[s.c].parent()
     while at != NONE {
         let one = f.entities[at]
-        let extended = if one.kind() == FUNCTION { f.part_of(at, RECEIVER) } else { NONE }
+        let extended = f.extended_around(at)
         if extended != NONE && s.on_type(s.p.type_in(f, s.me, f.entities[extended].name, f.scope_at(at), mut sought), .OfObject, mut sought) is .Some(found) {
             return .Some(found)
         }
+        is_inside = is_inside || f.is_member_code(at)
         is_static = is_static || f.is_static(at)
         if HOME_MARKS.has(one.kind()) {
+            is_static = is_static || !is_inside
+            is_inside = true
             let is_on_object = (has_object && !is_static) || one.kind() == OBJECT
             let members: Members = if !is_on_object { .OfType } else if is_static || !has_object || f.lang == .Kotlin { .Both } else { .OfObject }
             if s.on_type(s.p.calls.type_at(s.me, at), members, mut sought) is .Some(found) {
@@ -333,6 +332,12 @@ priv fn Search.from_inside(s: Search, called: str, mut sought: Vec<str>) -> Opti
         at = one.parent()
     }
     s.at_top()
+}
+
+/// The type that `this` is of in a function or property which extends one, or `NONE`.
+priv fn SourceFile.extended_around(f: SourceFile, e: u64) -> u64 {
+    let kind = f.entities[e].kind()
+    if kind == FUNCTION || kind == PROPERTY { f.part_of(e, RECEIVER) } else { NONE }
 }
 
 /// Local functions, from the inside out. In Kotlin they're only there from their declaration on.
@@ -521,6 +526,13 @@ priv fn Search.at_top(s: Search) -> Option<Resolution> {
         // Even when that's from a library, it goes before what's in the package.
         return if s.imports_library() || s.imports_property() { .Some(.Unknown) } else { .Some(s.choose([i for i in all if s.is_imported(i)]) ?? .Unknown) }
     }
+    if s.given.labels.is_empty() && s.given.lambdas == 0 {
+        // Another one in the package that takes nothing can only be in another module, as in `target_here`.
+        let here = [i for i in all if s.same[i].file == s.me && s.same[i].takes.is_empty() && s.same[i].receiver.is_empty() && !s.same[i].is_expected]
+        if here.len() == 1 {
+            return s.choose(here)
+        }
+    }
     if s.choose([i for i in all if s.p.packages[s.same[i].file] == s.f.package]) is .Some(found) {
         return .Some(found)
     }
@@ -612,7 +624,7 @@ priv fn Search.on_this(s: Search, is_type: bool, mut sought: Vec<str>) -> Option
     let is_static = is_type
     let at = f.entities[s.c].parent()
     while at != NONE {
-        let extended = if f.entities[at].kind() == FUNCTION { f.part_of(at, RECEIVER) } else { NONE }
+        let extended = f.extended_around(at)
         if extended != NONE {
             return s.on_type(s.p.type_in(f, s.me, f.entities[extended].name, f.scope_at(at), mut sought), .OfObject, mut sought)
         }

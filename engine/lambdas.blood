@@ -27,16 +27,25 @@ pub fn Search.has_other_this(s: Search, mut sought: Vec<str>) -> bool {
         if one.kind() == LAMBDA && (s.is_user_sought(at, mut sought) || !s.keeps_this(at)) {
             return true
         }
-        if one.kind() == FUNCTION && !one.is(LOCAL) {
-            let around = one.parent()
-            if around != NONE && !HOME_MARKS.has(f.entities[around].kind()) && !s.is_all_around() {
-                // It's a member of an anonymous object.
-                return true
-            }
+        if f.is_in_object(at) && !s.is_all_around() {
+            return true
         }
         at = s.nesting[at]
     }
     s.has_unnamed && f.has_unnamed_receiver(if at == NONE { 0 } else { f.entities[at].at() }, f.entities[s.c].at())
+}
+
+const MEMBER_CODE: Marks = marks(" function property init constructor ")
+
+/// Whether `e` is part of a type or object in a way that gives it a `this`, if it's in one at all.
+pub fn SourceFile.is_member_code(f: SourceFile, e: u64) -> bool {
+    MEMBER_CODE.has(f.entities[e].kind()) && !f.entities[e].is(LOCAL)
+}
+
+/// Whether `e` is a member of an anonymous object, or an `init` of one. Nothing in the file's entities stands for the object.
+pub fn SourceFile.is_in_object(f: SourceFile, e: u64) -> bool {
+    let around = f.entities[e].parent()
+    f.is_member_code(e) && around != NONE && !HOME_MARKS.has(f.entities[around].kind())
 }
 
 /// Whether nobody has looked yet for the function that lambda `l` is given to, or for what this depends on then.

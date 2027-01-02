@@ -5,10 +5,14 @@ namespace mop
 /// Kinds that mean the same as `this`, inside of a type.
 const HOME_MARKS: Marks = TYPE_MARKS.with(EXTENSION)
 
-/// Types that a text, number or truth value can be told apart by.
-const TEXTS: str = " String Character Char Substring CharSequence "
-const NUMBERS: str = " Int Int8 Int16 Int32 Int64 UInt UInt8 UInt16 UInt32 UInt64 Long Short Byte ULong UShort UByte Float Double CGFloat Decimal "
-const TRUTHS: str = " Bool Boolean "
+/// Types that a text, number or truth value can be told apart by. Only what every file can use without an import is here: a
+/// `Decimal` can be anything.
+const KOTLIN_TEXTS: str = " String Char CharSequence "
+const KOTLIN_NUMBERS: str = " Int Long Short Byte UInt ULong UShort UByte Float Double "
+const KOTLIN_TRUTHS: str = " Boolean "
+const SWIFT_TEXTS: str = " String Character Substring "
+const SWIFT_NUMBERS: str = " Int Int8 Int16 Int32 Int64 UInt UInt8 UInt16 UInt32 UInt64 Float Double "
+const SWIFT_TRUTHS: str = " Bool "
 
 /// What a text, number or truth value can be told apart by.
 @derive(Copy, Eq)
@@ -285,7 +289,8 @@ priv fn SourceFile.gives(f: SourceFile, e: u64, any_type: Vec<str>) -> Gives {
     let name = last_segment(f.entities[result].name)
     let text = f.written(result)
     // What an import calls it isn't its name.
-    if name.is_empty() || any_type.contains(name) || f.declared_name(name) != name || f.entities[result].is(FUNCTION_TYPE) || f.entities[result].is(TUPLE) {
+    let is_import = f.value_called(name) != value_of(name, f.lang)
+    if name.is_empty() || any_type.contains(name) || f.declared_name(name) != name || is_import || f.entities[result].is(FUNCTION_TYPE) || f.entities[result].is(TUPLE) {
         .Inferred
     } else {
         .Written(name, text.contains("?") || text.contains("!") || text.contains("Optional"))
@@ -314,7 +319,7 @@ priv fn SourceFile.taken(f: SourceFile, param: u64) -> Taken {
     Taken {
         label: if f.lang == .Swift { f.label_of(param) } else { f.entities[param].name.clone() }
         type: if type == NONE { "" } else { f.written(type) }
-        value: if type == NONE { .Other } else { value_of(f.entities[type].name) }
+        value: if type == NONE { .Other } else { f.value_called(f.entities[type].name) }
         has_default: f.has_part(param, DEFAULT)
         is_repeated: f.has_modifier(param, "vararg") || f.has_modifier(param, "...")
     }
@@ -363,6 +368,28 @@ priv fn declared_words(src: str, word: str) -> Vec<str> {
     }
 }
 
-priv fn value_of(type: str) -> Value {
-    if is_listed(TEXTS, type) { .Text } else if is_listed(NUMBERS, type) { .Number } else if is_listed(TRUTHS, type) { .Truth } else { .Other }
+/// The types that `value_of` knows.
+pub fn basic_types(lang: Lang) -> Vec<str> {
+    std.text.split_whitespace(if lang == .Kotlin { "$KOTLIN_TEXTS$KOTLIN_NUMBERS$KOTLIN_TRUTHS" } else { "$SWIFT_TEXTS$SWIFT_NUMBERS$SWIFT_TRUTHS" })
+}
+
+/// What a type can be told apart by, going by its name. The project can have its own type with that, see `could_be_own`.
+priv fn value_of(type: str, lang: Lang) -> Value {
+    let (texts, numbers, truths) = if lang == .Kotlin { (KOTLIN_TEXTS, KOTLIN_NUMBERS, KOTLIN_TRUTHS) } else { (SWIFT_TEXTS, SWIFT_NUMBERS, SWIFT_TRUTHS) }
+    if is_listed(texts, type) { .Text } else if is_listed(numbers, type) { .Number } else if is_listed(truths, type) { .Truth } else { .Other }
+}
+
+/// The same for a name in this file, unless an import or type parameter gives that to something else.
+pub fn SourceFile.value_called(f: SourceFile, type: str) -> Value {
+    let value = value_of(type, f.lang)
+    if value == .Other || f.imports.any({ i => i.name == type && i.path != "kotlin.$type" }) {
+        return .Other
+    }
+    let (from, to) = f.places(TYPE_PARAMETER)
+    for place in from..to {
+        if f.entities[f.at_place(place)].name == type {
+            return .Other
+        }
+    }
+    value
 }

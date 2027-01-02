@@ -628,7 +628,8 @@ however many calls there are.
 isn't true for any function**, and nothing says so. That happens when:
 
 - two functions fit, such as overloads that only differ in types like `Stop` and `Route`, a protocol's function and its
-  default in an extension, or `expect` and `actual`. Of the types of arguments, only texts, numbers and truth values count
+  default in an extension, or `expect` and `actual`. Of the types of arguments, only texts, numbers and truth values count,
+  and those don't either where the project has its own type with that name, such as a class `Int`
 - the type of what it's called on isn't [clear from the file](#types), as in `repository.stops().show()`, or is written
   with a `typealias`, or several types have its name
 - it's in a Kotlin lambda that may have another `this`, as in `with(model) { edit() }`. `mop` knows the lambdas of the

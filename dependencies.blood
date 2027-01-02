@@ -248,7 +248,7 @@ priv fn learn_by_name(mut p: Program, place: Place, paths: Vec<str>, asked: Set<
             if (!g.asked.is_empty() || !called.is_empty()) && !langs.contains(g.lang) {
                 langs.push(g.lang)
             }
-            others.all.push(Searched { full: paths[i].clone(), names: std.mem.take(mut g.declares), snapshot: first[i].snapshot, number: glances.len(), has_calls: !g.calls.is_empty(), has_all_calls: g.has_all_calls })
+            others.all.push(Searched { full: paths[i].clone(), names: std.mem.take(mut g.declares), has_names: true, snapshot: first[i].snapshot, number: glances.len(), has_calls: !g.calls.is_empty(), has_all_calls: g.has_all_calls })
             places.push(i)
             others.added.push(first[i].snapshot)
             glances.push(g)
@@ -418,6 +418,8 @@ priv struct Searched {
     full: str
     /// What it declares, by `name_key`, once that's asked for.
     names: Vec<u64> = []
+    /// Whether that's known. A file can already have a number before, because of an alias in it.
+    has_names: bool = false
     has_aliases: bool = false
     /// Nothing when it has to be read again. Then it has to be the same as `snapshot` says.
     text: Option<std.bytes.Bytes> = .None
@@ -443,7 +445,7 @@ pub fn bytes_of(full: str) -> Option<std.bytes.Bytes> needs { std.sys.Fs } {
 
 priv fn search(full: str, wants_names: bool) -> Searched needs { std.sys.Fs } {
     let (.Some(text), .Some(lang)) = (bytes_of(full), Lang.from_path(full)) else { return Searched { full: full.clone(), is_gone: true } }
-    let out = Searched { full: full.clone(), names: if wants_names { declared_in(text, lang) } else { [] }, has_aliases: std.bytes.find(text, 0, text.len(), "typealias") < text.len() }
+    let out = Searched { full: full.clone(), names: if wants_names { declared_in(text, lang) } else { [] }, has_names: wants_names, has_aliases: std.bytes.find(text, 0, text.len(), "typealias") < text.len() }
     out.snapshot = snapshot_of(text)
     if text.len() <= KEPT_TEXT {
         out.text = .Some(text)
@@ -453,11 +455,12 @@ priv fn search(full: str, wants_names: bool) -> Searched needs { std.sys.Fs } {
 
 /// Looks for what all files declare that aren't known yet. False when one of them isn't what it was.
 priv fn find_names(mut others: Vec<Searched>) -> bool needs { std.sys.Fs, std.tasks.Tasks } {
-    let left = [i for i in 0..others.len() if !others[i].is_gone && others[i].number == NONE]
+    let left = [i for i in 0..others.len() if !others[i].is_gone && !others[i].has_names]
     let at: u64 = 0
     for group in move std.tasks.for_n_bounded(groups_of(left.len()), FILES_AT_ONCE, { g => [others[left[i]].declares() for i in files_in(g, left.len())] }) {
         for one in move group {
             others[left[at]].names = one ?? return false
+            others[left[at]].has_names = true
             at += 1
         }
     }
