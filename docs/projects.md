@@ -133,10 +133,8 @@ A rule about one library fits better in the [project's or team's own rules](rule
 
 ## Limits
 
-- A single-file or directory check can search other project files for call results. For simple calls, `mop find`
-  and `mop check` cache fingerprints of files that didn't mention the names or any aliases. Mop checks file identity,
-  size and timestamps before reusing a fingerprint. The `discovery` folder in mop's cache holds no source text and
-  can be deleted. Without a writable cache, mop still checks the project.
+- Checking one file or directory can still open every other Kotlin or Swift file, to look for type aliases and for the
+  functions that calls are to. Only the ones that declare a name that matters are parsed.
 - Types are only known when they're written down or [clear from the project](rules.md#types), and libraries' code isn't
   read. A library's composable, for example, is assumed to draw something unless its name ends in `Effect`, `Provider`
   or the like.

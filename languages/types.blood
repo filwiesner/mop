@@ -35,9 +35,29 @@ pub struct Inferred {
     name: str = ""
     /// The annotation or constructor that gave the name, for its scope and type arguments, or `NONE`.
     origin: u64 = NONE
-    /// The call whose result the project can still look up when this file gives no name.
-    pending: u64 = NONE
     nullability: Nullability = .AsWritten
+    /// The call that gives it, or `NONE`. Which function that is to can depend on other files, and then all of the above is
+    /// only what this file says about it.
+    pending: u64 = NONE
+    /// What the code around that call makes of its result, whatever function it is to.
+    after: Nullability = .AsWritten
+}
+
+/// Goes on with what the code around something makes of it.
+pub fn Inferred.goes_through(mut t: Inferred, around: Nullability) {
+    match around {
+        .AsWritten => {}
+        .Always => {
+            t.nullability = .Always
+            t.after = .Always
+        }
+        .Never => {
+            // `if let a = b` takes one null away. After `as?` that's the cast's own, and its target can still be nullable. An
+            // optional chain never has more than one.
+            t.nullability = if t.nullability == .Always && t.after != .Always { .AsWritten } else { .Never }
+            t.after = .Never
+        }
+    }
 }
 
 /// What type `t` is called. One without a name goes by mop's word for it, as in `<tuple>`. Names in code can't start
@@ -128,8 +148,7 @@ priv fn SourceFile.type_of_value(f: SourceFile, e: u64, hops: u64) -> Inferred {
         out = f.call_type_at(c, e, hops)
     }
     if one.kind() == PROPERTY && one.inside() != NONE && f.entities[one.inside()].kind() == CONDITION {
-        // `if let a = b` takes one null away. After `as?` that's the cast's own, and its target can still be nullable.
-        out.nullability = if out.nullability == .Always && out.pending == NONE { .AsWritten } else { .Never }
+        out.goes_through(.Never)
     }
     out
 }
@@ -203,7 +222,7 @@ priv fn SourceFile.call_type_at(f: SourceFile, c: u64, user: u64, hops: u64) -> 
         if name.starts_with("self.") {
             name = name[5..].clone()
         } else if f.entities[f.part_of(c, RECEIVER)].name != "this" {
-            return if f.variable_invoked(c) != NONE { Inferred {} } else { f.pending_call(c) }
+            return if f.variable_invoked(c) != NONE { Inferred {} } else { f.pending_call(c, Inferred {}) }
         }
     }
     if name.is_empty() || name.contains(".") {
@@ -214,11 +233,11 @@ priv fn SourceFile.call_type_at(f: SourceFile, c: u64, user: u64, hops: u64) -> 
         return found
     }
     if has_receiver {
-        return f.pending_call(c)
+        return f.pending_call(c, Inferred {})
     }
     if !is_type {
         let known = if f.lang == .Kotlin { library_type(name) } else { "" }
-        return if known.is_empty() { f.pending_call(c) } else { Inferred { name: known } }
+        return if known.is_empty() { f.pending_call(c, Inferred {}) } else { Inferred { name: known } }
     }
     // `@Composable fun Title() = Text("a")` doesn't give anyone a `Text`.
     if f.entities[user].kind() == FUNCTION && f.is_composable(user) { Inferred {} } else { Inferred { name, origin: c } }
@@ -237,12 +256,14 @@ pub fn SourceFile.is_safe_call(f: SourceFile, c: u64) -> bool {
     end > 0 && end <= f.src.len() && f.src.byte(end - 1) == '?'
 }
 
-priv fn SourceFile.pending_call(f: SourceFile, c: u64) -> Inferred {
+/// What call `c` gives, with what this file says about that so far.
+priv fn SourceFile.pending_call(f: SourceFile, c: u64, known: Inferred) -> Inferred {
+    let out = Inferred { name: known.name.clone(), origin: known.origin, nullability: known.nullability }
     if f.entities[c].kind() == CALL && !last_segment(f.entities[c].name).is_empty() && f.may_resolve(c) {
-        Inferred { pending: c, nullability: if f.is_safe_call(c) { .Always } else { .AsWritten } }
-    } else {
-        Inferred {}
+        out.pending = c
+        out.goes_through(if f.is_safe_call(c) { .Always } else { .AsWritten })
     }
+    out
 }
 
 priv fn starts_large(name: str) -> bool {
@@ -270,37 +291,42 @@ priv fn SourceFile.result_of(f: SourceFile, name: str, c: u64, hops: u64) -> (bo
             }
         }
     }
-    let is_declared = false
-    let result = Inferred {}
+    let same: Vec<u64> = []
     let (from, to) = f.places(FUNCTION)
     for place in from..to {
         let d = f.at_place(place)
-        if f.entities[d].name != name || !f.is_visible(d, c) {
+        if f.entities[d].name == name && f.is_visible(d, c) {
+            same.push(d)
+        }
+    }
+    if same.is_empty() {
+        return (false, Inferred {})
+    }
+    let takes = [f.takes_of(d) for d in same]
+    let given = f.given_to(c, takes.any({ t => t.any({ x => x.value != .Other }) }), hops)
+    let is_first = true
+    let result = Inferred {}
+    for i in 0..same.len() {
+        // Another one with the name can be in another file.
+        if !given.fits(f.lang, takes[i]) {
             continue
         }
-        // A different overload may be in another file. Let call resolution choose.
-        if !f.takes_arguments(d, c) {
-            return (true, f.pending_call(c))
-        }
         // What an extension is called on isn't known.
-        let one = if f.has_part(d, RECEIVER) || hops == 0 { Inferred {} } else { f.type_at_origin(d, hops) }
-        // A pending result can pass through one expression body, never a choice of overloads.
-        if one.name.is_empty() && (one.pending == NONE || is_declared) {
-            return (true, Inferred {})
-        }
-        if is_declared && one.name != result.name {
-            return (true, Inferred {})
-        }
-        // Once two overloads disagree, a later one can't restore the lost origin.
-        if !is_declared {
+        let one = if f.has_part(same[i], RECEIVER) || hops == 0 { Inferred {} } else { f.type_at_origin(same[i], hops) }
+        if is_first {
             result = one
+        } else if one.name != result.name {
+            result = Inferred {}
+            break
         } else if result.nullability != one.nullability || !f.same_result(result.origin, one.origin) {
             result = Inferred { name: one.name.clone() }
         }
-        is_declared = true
+        is_first = false
+        if result.name.is_empty() {
+            break
+        }
     }
-    // Arity alone can't tell which overload to follow. Resolve the outer call first.
-    (is_declared, if result.pending != NONE { f.pending_call(c) } else { result })
+    (true, f.pending_call(c, result))
 }
 
 /// Two identical result annotations in the same scope mean the same thing. A local declaration
@@ -324,33 +350,6 @@ priv fn SourceFile.same_result(f: SourceFile, a: u64, b: u64) -> bool {
 pub fn SourceFile.is_visible(f: SourceFile, d: u64, c: u64) -> bool {
     let around = f.entities[d].parent()
     around == NONE || (around < c && c < f.entities[around].next())
-}
-
-/// Whether function `d` can be called with as many arguments as call `c` has.
-priv fn SourceFile.takes_arguments(f: SourceFile, d: u64, c: u64) -> bool {
-    let given: u64 = 0
-    for i in c + 1..f.entities[c].next() {
-        if f.entities[i].inside() == c && (f.entities[i].kind() == ARGUMENT || f.entities[i].kind() == LAMBDA) {
-            given += 1
-        }
-    }
-    let (least, most): (u64, u64) = (0, 0)
-    for i in d + 1..f.entities[d].next() {
-        if f.entities[i].kind() != PARAMETER || f.entities[i].inside() != d {
-            continue
-        }
-        if f.has_modifier(i, "vararg") || f.has_modifier(i, "...") {
-            most = NONE
-            continue
-        }
-        if most != NONE {
-            most += 1
-        }
-        if !f.has_part(i, DEFAULT) {
-            least += 1
-        }
-    }
-    given >= least && given <= most
 }
 
 /// The property, variable or parameter that reference `r` is to, if this file declares it.

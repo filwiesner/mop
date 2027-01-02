@@ -4,7 +4,7 @@ namespace mop
 // with all aliases known, and the scan has to find the same. So does a scan of only one file or directory.
 
 /// Rules `team.r0`, `team.r1` and so on, one for each of the conditions.
-priv fn rules_for(conditions: Vec<str>) -> str {
+pub fn rules_for(conditions: Vec<str>) -> str {
     let out = ""
     for i in 0..conditions.len() {
         out.push("rule team.r$i {\nfiled 2026-12-31\nreason \"r\"\nwhen {\n${conditions[i]}\n}\ninfo at Found \"m\"\nkotlin { bad \"x\" }\nswift { bad \"x\" }\n}\n")
@@ -259,21 +259,22 @@ test "a shared result name alone doesn't settle generic arguments, scope or null
             ("app/Use.swift", """
                 func a(_ x: Int) -> Same<String> { "" }
                 func a(_ x: Bool) -> Same<Int> { 1 }
-                let first = a(1)
+                let first = a(unknown)
                 func b(_ x: Int) -> String? { nil }
                 func b(_ x: Bool) -> String { "" }
                 func b(_ x: Float) -> String? { nil }
-                let second = b(1)
+                let second = b(unknown)
                 func c(_ x: Int) -> Label { nil }
                 struct S {
                     typealias Label = Int
                     func c(_ x: Bool) -> Label { 1 }
-                    func f() { let third = c(true) }
+                    func f() { let third = c(unknown) }
                 }
                 """)
         ]
         let found = same_either_way(files, ["Found is property\nFound typed $t" for t in ["\"String\"", "\"Int\"", "nullable", "\"Same\"", "\"Label\""]])?
-        assert found == ["app/Use.swift:7", "", "", "app/Use.swift:3", "app/Use.swift:12"]
+        // Swift takes the `c` in `S`, whatever the one outside takes.
+        assert found == ["app/Use.swift:7", "app/Use.swift:12", "", "app/Use.swift:3", "app/Use.swift:12"]
     }
 }
 
@@ -333,18 +334,6 @@ test "a class right after a byte order mark still hides an alias" {
             files.push(("Key.$ext", hides.clone()))
             assert same_either_way(files, conditions)? == [""]
         }
-    }
-}
-
-test "only what could be a name makes a file worth parsing" {
-    let names: Set<str> = Set.new()
-    let _ = names.insert("Key")
-    for (code, could) in [
-        ("\u{FEFF}class Key", true), ("\u{A0}class Key", true), ("•class Key", true), ("class\u{A0}Key", true), ("class Key\u{A0}{ }", true)
-        ("class Key…", true), ("class\n#if DEBUG\nKey", true), ("éclass Key", true), ("class Größe", true), ("class Key$", true), ("class $$Key", true)
-        ("// größer\nclass Other { val a: Key }", false), ("val a = Key::class.java", false), ("class Other { val ä: Key }", false)
-    ] {
-        assert could_declare(code, names) == could
     }
 }
 

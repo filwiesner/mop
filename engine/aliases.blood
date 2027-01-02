@@ -125,7 +125,7 @@ priv fn add_question_bits(conditions: Vec<Condition>, mut out: u64) {
 
 /// A number of 32 bits for a name that a file asks about. If two names get the same one, a file is only checked again for
 /// nothing.
-priv fn asked_name(lang: Lang, name: str) -> u64 {
+pub fn asked_name(lang: Lang, name: str) -> u64 {
     let n: u64 = if lang == .Kotlin { 14695981039346656037 } else { 1099511628211 }
     for i in 0..name.len() {
         n = (n ^ name.byte(i).to_u64()).wrapping_mul(1099511628211)
@@ -133,7 +133,7 @@ priv fn asked_name(lang: Lang, name: str) -> u64 {
     (n ^ (n >> 32)) & LOW_BITS
 }
 
-priv const LOW_BITS: u64 = 4294967295
+pub const LOW_BITS: u64 = 4294967295
 
 /// The names that were taken for ordinary types, and in the upper half of each the bits of what asked. A large project has
 /// hundreds of thousands of them.
@@ -305,7 +305,7 @@ pub fn AliasIndex.resolve(index: AliasIndex, f: SourceFile, me: u64, at: u64, nu
     if found != NONE && index.names.at(found).alias { found } else { NONE }
 }
 
-priv fn Answers.inferred_at(mut answers: Answers, f: SourceFile, s: u64) -> Inferred {
+pub fn Answers.inferred_at(mut answers: Answers, f: SourceFile, s: u64) -> Inferred {
     if answers.inferred.lookup(s) is .Some(known) {
         return known
     }
@@ -431,53 +431,9 @@ pub fn Program.matches_type(p: Program, a: Atom, f: SourceFile, s: u64, mut answ
     p.inferred_fits(a, f, found, wants_result, MOST_HOPS, mut answers)
 }
 
-/// Each function's result belongs to its own file, including its imports and alias scope.
-priv fn Program.inferred_fits(p: Program, a: Atom, f: SourceFile, found: Inferred, wants_result: bool, hops: u64, mut answers: Answers) -> bool {
-    if !wants_result && a.term == NULLABLE && found.nullability == .Always {
-        return true
-    }
-    if found.pending != NONE {
-        if answers.is_early {
-            for name in f.names_behind(f.entities[found.pending].name) {
-                let bits = answers.results.lookup(name) ?? 0
-                answers.results.insert(name.clone(), bits | a.question_bit())
-            }
-            return false
-        }
-        if hops == 0 || !answers.may_read(1) {
-            return false
-        }
-        let me = p.number_of(f.path)
-        let target = p.target_of(f, me, found.pending, me, mut answers)
-        if target == NONE {
-            return false
-        }
-        let (home, fun) = p.at(f, target)
-        let result = home.type_at_origin(fun, hops)
-        if found.nullability != .AsWritten {
-            result.nullability = found.nullability
-        }
-        if elsewhere(target) is .Some(ref) {
-            return answers.within(p.place_of(ref.file())) { mut inner => p.inferred_fits(a, home, result, wants_result, hops - 1, mut inner) }
-        }
-        return p.inferred_fits(a, home, result, wants_result, hops - 1, mut answers)
-    }
-    if found.origin != NONE {
-        return p.type_fits(a, f, found, wants_result, mut answers)
-    }
-    // A literal has a type without a place, and so do functions that only agree on its name.
-    if wants_result {
-        false
-    } else if a.term != NONE {
-        found.name == "<${a.text}>"
-    } else {
-        !found.name.starts_with("<") && p.is_named(a, f, found.name, mut answers)
-    }
-}
-
 /// Whether a comparison is true of the type at `found.origin`, or of what that's an alias for. With `gives_result`, it's about
 /// what calling that type gives.
-priv fn Program.type_fits(p: Program, a: Atom, f: SourceFile, found: Inferred, gives_result: bool, mut answers: Answers) -> bool {
+pub fn Program.type_fits(p: Program, a: Atom, f: SourceFile, found: Inferred, gives_result: bool, mut answers: Answers) -> bool {
     // Without a project, only the file's own aliases are known.
     let can_be_alias = !answers.is_early && (p.numbers.is_empty() || p.alias_questions & a.question_bit() != 0)
     let me = if can_be_alias { p.numbers.lookup(f.path) ?? NONE } else { NONE }

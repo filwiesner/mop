@@ -9,7 +9,7 @@ const SEARCHED_AT_ONCE: u64 = 16
 /// rest, and even thousands of them take little memory.
 const KEPT_TEXT: u64 = 4096
 
-/// How many of those go on at the same time. Nearly all of their time goes into opening files, and macOS takes longer for
+/// How many of those searches go on at the same time. Nearly all of their time goes into opening files, and macOS takes longer for
 /// that the more threads do it. On an M5 Pro, 4 are as fast as 10 for 2,000 small files, and take less than half of the
 /// processor time.
 const SEARCHES_AT_ONCE: u64 = 4
@@ -36,14 +36,16 @@ pub struct Sources {
 }
 
 /// Reads what the rules need to check a place. That's everything in the project, or only the files that were asked about.
-pub fn read_for(mut p: Program, place: Place, wanted: Vec<str>, asked: Set<str>, running: Running, cache: str = "") -> Sources needs { std.sys.Fs, std.tasks.Tasks } {
-    let first = read_sources(p, place.root, wanted, true, running)
+pub fn read_for(mut p: Program, place: Place, wanted: Vec<str>, asked: Set<str>, running: Running) -> Sources needs { std.sys.Fs, std.tasks.Tasks } {
+    let is_part = p.needs_project() && place.path != place.root && running.from_afar.is_empty()
+    let first = read_sources(p, place.root, wanted, true, running, is_part)
     if !p.needs_project() || place.path == place.root {
         return Sources { paths: wanted.clone(), reads: first }
     }
-    // Aliases and free calls can share a search by name. Members may need the whole inheritance graph.
-    if running.from_afar.is_empty() && !first.any({ r => r.file is .Some(_) || (r.glance is .Some(g) && !g.results.is_empty() && !g.simple_calls) }) {
-        if learn_types(mut p, place, asked, mut first, cache) is .Some(learning) {
+    // When nothing that depends on others could be found in these files, only names that they ask about can still change
+    // something.
+    if is_part && !first.any({ r => r.file is .Some(_) }) {
+        if learn_by_name(mut p, place, asked, mut first) is .Some(learning) {
             return Sources { paths: wanted.clone(), reads: first, learning: .Some(learning) }
         }
         first = read_sources(p, place.root, wanted, true, running)
@@ -71,24 +73,21 @@ pub fn read_for(mut p: Program, place: Place, wanted: Vec<str>, asked: Set<str>,
     Sources { paths, reads: out }
 }
 
-priv fn read_sources(p: Program, root: str, paths: Vec<str>, is_asked: bool, running: Running) -> Vec<Read> needs { std.sys.Fs, std.tasks.Tasks } {
-    std.tasks.for_n_bounded(paths.len(), FILES_AT_ONCE, { i => read_source(p, root, paths[i], running.on(paths[i], is_asked), running.anchored) })
+priv fn read_sources(p: Program, root: str, paths: Vec<str>, is_asked: bool, running: Running, is_part: bool = false) -> Vec<Read> needs { std.sys.Fs, std.tasks.Tasks } {
+    std.tasks.for_n_bounded(paths.len(), FILES_AT_ONCE, { i => read_source(p, root, paths[i], running.on(paths[i], is_asked), running.anchored, is_part) })
 }
 
-/// Learns from the files that were asked about, and from the types in others. Nothing when a rule could need more of those.
+/// Learns from the files that were asked about, and from those others that declare a name that matters to them. Nothing when a
+/// rule could need more of those.
 ///
-/// An alias can be in any file, but only in one that says `typealias`. Other types only matter when they can hide one, and
-/// then the file declares its name. So most files don't have to be parsed.
-priv fn learn_types(mut p: Program, place: Place, asked: Set<str>, mut first: Vec<Read>, cache: str) -> Option<Learning> needs { std.sys.Fs, std.tasks.Tasks } {
+/// An alias can be in any file, but only in one that says `typealias`. Functions and other types only matter by their names. So
+/// most files don't have to be parsed.
+priv fn learn_by_name(mut p: Program, place: Place, asked: Set<str>, mut first: Vec<Read>) -> Option<Learning> needs { std.sys.Fs, std.tasks.Tasks } {
     let glances: Vec<Glance> = []
     let langs: Vec<Lang> = []
-    let calls: Set<str> = Set.new()
     for i in 0..first.len() {
         if std.mem.replace(mut first[i].glance, .None) is .Some(g) {
-            for name in g.results.keys_view() {
-                let _ = calls.insert(name.clone())
-            }
-            if (!g.asked.is_empty() || !g.results.is_empty()) && !langs.contains(g.lang) {
+            if (!g.asked.is_empty() || g.results.len() > 0) && !langs.contains(g.lang) {
                 langs.push(g.lang)
             }
             glances.push(g)
@@ -97,120 +96,204 @@ priv fn learn_types(mut p: Program, place: Place, asked: Set<str>, mut first: Ve
     if langs.is_empty() {
         return .Some(p.start_learning(move glances))
     }
-    // Repeated byte searches stop paying off for large sets of names.
-    if calls.len() > SEARCHED_AT_ONCE {
-        return .None
-    }
     let everything = source_paths(Place { root: place.root.clone(), path: place.root.clone(), more: [] })
     // Kotlin never means a Swift type, or the other way around.
-    let others = [f.clone() for f in everything if !asked.contains(f) && Lang.from_path(f) is .Some(lang) && langs.contains(lang)]
+    let paths = [f.clone() for f in everything if !asked.contains(f) && Lang.from_path(f) is .Some(lang) && langs.contains(lang)]
+    // Names only matter to an alias once it turns out to change something, and going through all code for them takes a while.
+    let has_names = glances.any({ g => g.results.len() > 0 })
+    let others: Vec<Searched> = Vec.with_capacity(paths.len())
+    for group in move std.tasks.for_n_bounded(groups_of(paths.len()), SEARCHES_AT_ONCE, { g => [search(paths[i], has_names) for i in files_in(g, paths.len())] }) {
+        others.append_move(group)
+    }
+    let trail = Trail {}
+    for g in glances {
+        trail.learn(g.leads)
+    }
     let requested = glances.len()
-    let rest: Vec<Unparsed> = []
-    let candidates: Vec<Unparsed> = []
-    let filter = FileFilter.open(cache, place.root, others.len(), calls)
-    let saved = std.bytes.Bytes.new()
-    for group in move std.tasks.for_n_bounded(groups_of(others.len()), SEARCHES_AT_ONCE, { g => [filter.search(place.root, others[i], i, calls) for i in files_in(g, others.len())] }) {
-        for (one, record) in move group {
-            if !filter.path.is_empty() {
-                saved.push_u64_le(record.stamp)
-                saved.push_u64_le(record.snapshot)
-            }
+    let held: Vec<SourceFile> = []
+    let wanted = [i for i in 0..others.len() if others[i].has_aliases]
+    let is_started = false
+    loop {
+        for one in move std.tasks.for_n_bounded(wanted.len(), FILES_AT_ONCE, { k => look_into(p, place.root, others[wanted[k]]) }) {
             match move one {
-                .Types(g) => glances.push(g)
-                .Candidate(f) => candidates.push(f)
-                .Without(f) => rest.push(f)
-                .Unreadable => {}
+                .Ok(.Some((g, f))) => {
+                    trail.learn(g.leads)
+                    glances.push(g)
+                    held.push(f)
+                }
+                .Ok(.None) => {}
+                // What's known so far can be wrong, so everything is read again.
+                .Err(_) => return .None
             }
         }
-    }
-    let _ = filter.save(mut saved)
-    // A common substring can occur in nearly every file. Bound how many parsed files we keep.
-    if candidates.len() > SEARCHED_AT_ONCE {
-        return .None
-    }
-    let targets: Vec<SourceFile> = []
-    for candidate in move candidates {
-        let text = candidate.text ?? bytes_of(candidate.full) ?? return .None
-        if candidate.snapshot != 0 && snapshot_of(text) != candidate.snapshot {
-            return .None
+        for i in wanted {
+            others[i].is_known = true
         }
-        let lang = Lang.from_path(candidate.full) ?? return .None
-        let code = text.to_str() catch { std.Malformed { .. } => continue }
-        let f = read_code(lang, std.path.relative(place.root, candidate.full), move code, false)
-        // A second call can need names we didn't search for. The project scan handles it.
-        let (from, to) = f.places(FUNCTION)
-        for j in from..to {
-            let at = f.at_place(j)
-            if calls.contains(f.entities[at].name) && f.type_at_origin(at, MOST_HOPS).pending != NONE {
+        if !is_started {
+            // All aliases are known now, so it's clear which files have to be checked again. That can ask about everything in
+            // them.
+            is_started = true
+            for i in files_to_check_again(glances, requested, others) {
+                for one in glances[i].leads {
+                    trail.follow(one.to)
+                }
+            }
+        }
+        let names = trail.take_next()
+        if names.len() == 0 {
+            break
+        }
+        if !has_names {
+            has_names = true
+            if !find_names(mut others) {
                 return .None
             }
         }
-        glances.push(p.glance(f, [], mut Answers.new()))
-        targets.push(f)
+        wanted = [i for i in 0..others.len() if !others[i].is_known && others[i].could_declare(names)]
     }
     let count = glances.len()
     // An ordinary type can hide an alias anywhere along a chain. Search for all alias and import
     // names once; following the chain here would duplicate the resolver and require another read.
-    let names: Set<str> = Set.new()
+    let names: Set<u64> = Set.new()
     for g in glances {
         for n in g.renamed {
-            let _ = names.insert(n.clone())
+            let _ = names.insert(name_key(n))
         }
         for t in g.type_names {
             if t.alias {
-                let _ = names.insert(last_segment(t.path))
+                let _ = names.insert(name_key(last_segment(t.path)))
             }
         }
     }
     // Without the types that could hide an alias, this can only have too many of them.
-    // A successful alias comparison can expose a later condition about a call for the first time.
-    let callers = [i for i in 0..requested if glances[i].may_infer && !glances[i].simple_calls]
     let learning = p.start_learning(move glances)
     if p.unsettled.is_empty() {
         return .Some(learning)
     }
-    if !p.left_to_hold().is_empty() || callers.any({ i => p.is_unsettled(i) }) {
+    if !p.left_to_hold().is_empty() {
         // With that alias, a rule could find something that depends on all the others.
         return .None
     }
-    // Only the requested files can be rechecked. The candidates are already available to target_of.
-    for f in move targets {
+    for f in move held {
         p.hold(f)
     }
     if p.aliases.aliases.len() == 0 {
         return .Some(learning)
     }
-    for group in move std.tasks.for_n_bounded(groups_of(rest.len()), FILES_AT_ONCE, { g => [types_if_named(place.root, rest[i], names) for i in files_in(g, rest.len())] }) {
-        for one in move group {
-            match move one {
-                .Ok(types) => {
-                    if types is .Some(t) {
-                        p.aliases.add(count, t.package, t.type_names)
-                        count += 1
-                    }
+    if !has_names && !find_names(mut others) {
+        return .None
+    }
+    let hiding = [f.clone() for f in others if !f.is_known && f.could_declare(names)]
+    for one in move std.tasks.for_n_bounded(hiding.len(), FILES_AT_ONCE, { i => types_in(place.root, hiding[i]) }) {
+        match move one {
+            .Ok(types) => {
+                if types is .Some((package, all)) {
+                    p.aliases.add(count, package, all)
+                    count += 1
                 }
-                // What's known so far can be wrong, so everything is read again.
-                .Err(_) => return .None
             }
+            .Err(_) => return .None
         }
     }
     .Some(learning)
 }
 
-/// A file that may be needed after the byte search.
-priv struct Unparsed {
-    full: str
-    /// Nothing when it has to be read again. Then it has to be the same as `snapshot` says.
-    text: Option<std.bytes.Bytes> = .None
-    snapshot: u64 = 0
+/// Which of the first files something can turn out differently in: a name that they took for a type is an alias, or there's a
+/// function that a call could be to.
+priv fn files_to_check_again(glances: Vec<Glance>, requested: u64, others: Vec<Searched>) -> Vec<u64> {
+    let aliases: Set<u64> = Set.new()
+    for g in glances {
+        for t in g.type_names {
+            if t.alias {
+                let _ = aliases.insert(asked_name(g.lang, last_segment(t.path)))
+            }
+        }
+    }
+    let called: Set<u64> = Set.new()
+    for i in 0..requested {
+        for name in glances[i].results.keys_view() {
+            let _ = called.insert(name_key(name))
+        }
+    }
+    // The file that has each of those, or `NONE` when it isn't only in one of the first.
+    let homes: Map<u64, u64> = Map.new()
+    for f in others {
+        for n in f.names {
+            if called.contains(n) {
+                homes.insert(n, NONE)
+            }
+        }
+    }
+    for i in 0..requested {
+        for c in glances[i].calls {
+            for (name, _) in c.functions {
+                let key = name_key(name)
+                if called.contains(key) {
+                    homes.insert(key, if (homes.lookup(key) ?? i) == i { i } else { NONE })
+                }
+            }
+        }
+    }
+    [i for i in 0..requested if (glances[i].may_infer && glances[i].asked.any({ n => aliases.contains(n & LOW_BITS) })) ||
+        glances[i].results.keys_view().any({ name =>
+            let one = glances[i].results.lookup(name) ?? ResultAsked {}
+            homes.lookup(name_key(name)) is .Some(home) && (one.unclear != 0 || one.unsure != 0 || home != i)
+        })]
 }
 
-priv enum Searched {
-    /// It has aliases.
-    Types(Glance)
-    Candidate(Unparsed)
-    Without(Unparsed)
-    Unreadable
+/// The names that lead to others, as far as files have said so.
+priv struct Trail {
+    /// By the name that something has to ask about first.
+    leads: Map<str, Vec<str>> = Map.new()
+    followed: Set<str> = Set.new()
+    /// The ones that nobody has looked for yet, by `name_key`.
+    next: Set<u64> = Set.new()
+}
+
+priv fn Trail.learn(mut t: Trail, leads: Vec<Lead>) {
+    for one in leads {
+        if one.from.is_empty() {
+            continue
+        }
+        if t.followed.contains(one.from) {
+            t.follow(one.to)
+        } else {
+            t.leads.push_entry(one.from.clone(), one.to.clone())
+        }
+    }
+}
+
+priv fn Trail.follow(mut t: Trail, name: str) {
+    let left: Vec<str> = [name.clone()]
+    while !left.is_empty() {
+        let one = left.pop() ?? return
+        if t.followed.insert(one.clone()) {
+            let _ = t.next.insert(name_key(one))
+            left.append_move(t.leads.remove(one) ?? [])
+        }
+    }
+}
+
+priv fn Trail.take_next(mut t: Trail) -> Set<u64> {
+    std.mem.replace(mut t.next, Set.new())
+}
+
+/// What a search found in a file that wasn't asked about.
+priv struct Searched {
+    full: str
+    /// What it declares, by `name_key`, once that's asked for.
+    names: Vec<u64> = []
+    has_aliases: bool = false
+    /// Nothing when it has to be read again. Then it has to be the same as `snapshot` says.
+    text: Option<std.bytes.Bytes> = .None
+    /// By `snapshot_of`.
+    snapshot: u64 = 0
+    /// Whether it has been read again, or can't be.
+    is_known: bool = false
+}
+
+priv fn Searched.could_declare(s: Searched, names: Set<u64>) -> bool {
+    s.names.any({ n => names.contains(n) })
 }
 
 /// Opens a file only once, unlike `read_file`. What that refuses can't be read here either.
@@ -218,26 +301,68 @@ pub fn bytes_of(full: str) -> Option<std.bytes.Bytes> needs { std.sys.Fs } {
     try { .Some(std.sys.Fs.read_regular_bounded(full, MAX_FILE)?) } catch { std.sys.IoError { .. } => .None }
 }
 
-priv fn search(root: str, full: str, calls: Set<str> = Set.new()) -> Searched needs { std.sys.Fs } {
-    let .Some(text) = bytes_of(full) else { return .Unreadable }
-    let candidate = calls.items_view().any({ name => std.bytes.find(text, 0, text.len(), name) < text.len() })
-    if !candidate && std.bytes.find(text, 0, text.len(), "typealias") < text.len() {
-        return if types_in(root, full, text) is .Some(g) { .Types(g) } else { .Unreadable }
+priv fn search(full: str, wants_names: bool) -> Searched needs { std.sys.Fs } {
+    let (.Some(text), .Some(lang)) = (bytes_of(full), Lang.from_path(full)) else { return Searched { full: full.clone(), is_known: true } }
+    let out = Searched { full: full.clone(), names: if wants_names { declared_in(text, lang) } else { [] }, has_aliases: std.bytes.find(text, 0, text.len(), "typealias") < text.len() }
+    if text.len() <= KEPT_TEXT {
+        out.text = .Some(text)
+    } else {
+        out.snapshot = snapshot_of(text)
     }
-    let f = if text.len() <= KEPT_TEXT { Unparsed { full: full.clone(), text: .Some(text) } } else { Unparsed { full: full.clone(), snapshot: snapshot_of(text) } }
-    if candidate { .Candidate(f) } else { .Without(f) }
+    out
 }
 
-/// The types in a file, if it could declare one of these names. An error when it isn't what it was.
-priv fn types_if_named(root: str, f: Unparsed, names: Set<str>) -> Result<Option<Glance>, str> needs { std.sys.Fs } {
-    if f.text is .Some(kept) {
-        return .Ok(if could_declare(kept, names) { types_in(root, f.full, kept) } else { .None })
+/// Looks for what all files declare that aren't known yet. False when one of them isn't what it was.
+priv fn find_names(mut others: Vec<Searched>) -> bool needs { std.sys.Fs, std.tasks.Tasks } {
+    let left = [i for i in 0..others.len() if !others[i].is_known]
+    let at: u64 = 0
+    for group in move std.tasks.for_n_bounded(groups_of(left.len()), FILES_AT_ONCE, { g => [others[left[i]].declares() for i in files_in(g, left.len())] }) {
+        for one in move group {
+            others[left[at]].names = one ?? return false
+            at += 1
+        }
     }
-    let text = bytes_of(f.full) ?? return .Err(f.full.clone())
-    if snapshot_of(text) != f.snapshot {
-        return .Err(f.full.clone())
+    true
+}
+
+priv fn Searched.declares(s: Searched) -> Option<Vec<u64>> needs { std.sys.Fs } {
+    let lang = Lang.from_path(s.full) ?? return .Some([])
+    if s.text is .Some(kept) {
+        return .Some(declared_in(kept, lang))
     }
-    .Ok(if could_declare(text, names) { types_in(root, f.full, text) } else { .None })
+    let text = bytes_of(s.full) ?? return .None
+    if snapshot_of(text) == s.snapshot { .Some(declared_in(text, lang)) } else { .None }
+}
+
+/// Parses a file that was searched. Nothing when it isn't text, and an error when it isn't what it was.
+priv fn Searched.open(s: Searched, root: str) -> Result<Option<SourceFile>, str> needs { std.sys.Fs } {
+    let lang = Lang.from_path(s.full) ?? return .Ok(.None)
+    if s.text is .Some(kept) {
+        return .Ok(.Some(read_code(lang, std.path.relative(root, s.full), kept.to_str() catch { std.Malformed { .. } => return .Ok(.None) }, false)))
+    }
+    let text = bytes_of(s.full) ?? return .Err(s.full.clone())
+    if snapshot_of(text) != s.snapshot {
+        return .Err(s.full.clone())
+    }
+    let code = text.to_str() catch { std.Malformed { .. } => return .Ok(.None) }
+    .Ok(.Some(read_code(lang, std.path.relative(root, s.full), move code, false)))
+}
+
+/// What a file tells the ones that were asked about, and the file itself, since a call can be to something in it.
+priv fn look_into(p: Program, root: str, s: Searched) -> Result<Option<(Glance, SourceFile)>, str> needs { std.sys.Fs } {
+    let found = s.open(root)?
+    let .Some(f) = found else { return .Ok(.None) }
+    let answers = Answers.new()
+    let g = p.glance(f, [], mut answers)
+    g.leads = p.leads_in(f, mut answers)
+    .Ok(.Some((g, f)))
+}
+
+/// The package of a file and the types in it.
+priv fn types_in(root: str, s: Searched) -> Result<Option<(str, Vec<TypeName>)>, str> needs { std.sys.Fs } {
+    let found = s.open(root)?
+    let .Some(f) = found else { return .Ok(.None) }
+    .Ok(.Some((f.package.clone(), type_names(f))))
 }
 
 /// How many groups this many files make, and the files in group `g`.
@@ -247,77 +372,6 @@ priv fn groups_of(count: u64) -> u64 {
 
 priv fn files_in(g: u64, count: u64) -> Vec<u64> {
     [i for i in g * SEARCHED_AT_ONCE..std.num.min(count, (g + 1) * SEARCHED_AT_ONCE)]
-}
-
-/// Where the next word of ASCII letters, digits and `_` starts and ends, from byte `from` on. They're the same when there is
-/// none.
-priv fn next_word(text: [u8], from: u64) -> (u64, u64) {
-    let start = from
-    while start < text.len() && !is_plain(text[start]) {
-        start += 1
-    }
-    let end = start
-    while end < text.len() && is_plain(text[end]) {
-        end += 1
-    }
-    (start, end)
-}
-
-priv fn is_plain(c: u8) -> bool {
-    std.text.is_ascii_alnum(c) || c == '_'
-}
-
-/// Whether a name can go on, end or be split at this byte, depending on the language. Only the lexers know which characters
-/// outside ASCII are letters. Swift has names with `$`, and `#if` can come before a name.
-priv fn is_unclear(c: u8) -> bool {
-    c >= 128 || c == '$' || c == '#'
-}
-
-/// Whether some code could declare a type with one of these names. In both languages, the name comes right after one of these
-/// words. Many more files only use the type. A name in backticks can have anything in it, so one that isn't a word could be
-/// any of them. So could one with a character that `is_unclear` in it or next to it.
-priv fn could_declare(text: [u8], names: Set<str>) -> bool {
-    let (from, to) = next_word(text, 0)
-    while from < to {
-        let (start, end) = next_word(text, to)
-        if text[from] >= 'a' && text[from] <= 's' && is_type_word(text[from..to]) {
-            // There can be a comment before the name, and Kotlin has a name for a companion without one.
-            if std.bytes.find_byte(text, to, start, '/') < start || names.contains("Companion") {
-                return true
-            }
-            if text[to..start].any({ c => is_unclear(c) }) || (end < text.len() && is_unclear(text[end])) {
-                return true
-            }
-            if std.bytes.find_byte(text, to, start, '`') < start && (text[start - 1] != '`' || end == text.len() || text[end] != '`') {
-                return true
-            }
-            let name = std.text.from_utf8_slice(text[start..end]) catch { std.Malformed { .. } => return true }
-            if names.contains(name) {
-                return true
-            }
-        }
-        from = start
-        to = end
-    }
-    false
-}
-
-priv fn is_type_word(word: [u8]) -> bool {
-    ["class", "interface", "object", "enum", "struct", "protocol", "actor", "associatedtype"].any({ w => w.len() == word.len() && std.bytes.find(word, 0, word.len(), w) == 0 && !word.is_empty() })
-}
-
-/// What a file tells others about types, or nothing when it can't be read.
-priv fn types_in(root: str, full: str, code: std.bytes.Bytes) -> Option<Glance> {
-    let .Some(lang) = Lang.from_path(full) else { return .None }
-    let text = code.to_str() catch { std.Malformed { .. } => return .None }
-    let f = read_code(lang, std.path.relative(root, full), move text, false)
-    let g = Glance { path: f.path.clone(), lang, package: f.package.clone(), uses: FileUses {}, calls: [], finds: [], unsure: [], is_needed: false }
-    g.type_names = type_names(f)
-    g.renamed = [a.name.clone() for a in f.aliases]
-    if alias_source(f) is .Some(source) {
-        g.alias_source.push(source)
-    }
-    .Some(g)
 }
 
 /// Tells whether a file still has the same code. What's known about it has places in that code.

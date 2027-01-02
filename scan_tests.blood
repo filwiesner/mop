@@ -145,23 +145,6 @@ test "rules that don't run don't make files with aliases be held" {
     }
 }
 
-test "a file could declare a type only where its name comes after a word for types" {
-    let names: Set<str> = Set.new()
-    for n in ["Key", "über", "_a"] {
-        let _ = names.insert(n.clone())
-    }
-    for (code, could) in [
-        ("class Key", true), ("enum class\n  Key<T>", true), ("fun interface Key", true), ("class `Key`", true), ("class `Other`", false), ("class `My Type`", true), ("struct `a.Key`", true), ("class `+Other`", true), ("class `+`", true), ("class `Other", true), ("val a: `My Type`", false), ("class /* Other */ Key", true), ("class // a\nKey", true),
-        ("indirect enum über {", true), ("actor _a", true), ("protocol A { associatedtype Key }", true), ("object Key : Other", true), ("class A { struct Key }", true),
-        ("val a: Key", false), ("Key()", false), ("class Keys", false), ("class A(val b: Key)", false), ("subclass Key", false), ("classy Key", false), ("class", false), ("", false)
-    ] {
-        assert could_declare(code, names) == could
-    }
-    let _ = names.insert("Companion")
-    assert could_declare("class A { companion object { } }", names)
-    assert !could_declare("val a = A.Companion", names)
-}
-
 test "a file that isn't what it was can't be used again" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
         let dir = std.r#test.TempDir.with_prefix("mop")?
@@ -188,22 +171,20 @@ test "a large file that was searched and then changed isn't used" {
         defer std.r#test.TempDir.close_quiet(move dir)
         let root = portable(dir.path())
         let full = std.path.join(root, "a.kt")
-        let names: Set<str> = Set.new()
-        let _ = names.insert("Key")
         for is_large in [false, true] {
             let code = "class Key\n"
             while is_large && code.len() <= KEPT_TEXT {
                 code.push("// more\n")
             }
             std.sys.write_text(full, code)?
-            let .Without(f) = search(root, full) else { assert false }
-            assert f.text.is_none() == is_large
-            assert types_if_named(root, f, names) is .Ok(.Some(_))
+            let found = search(full, true)
+            assert types_in(root, found) is .Ok(.Some(_))
             std.sys.write_text(full, "${code}class Other\n")?
             // What was kept still goes with the rest.
-            assert types_if_named(root, f, names).is_err() == is_large
+            assert types_in(root, found).is_err() == is_large
             std.sys.Fs.remove(full)?
-            assert types_if_named(root, f, names).is_err() == is_large
+            assert types_in(root, found).is_err() == is_large
+            assert search(full, true).is_known
         }
     }
 }

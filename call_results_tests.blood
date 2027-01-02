@@ -1,43 +1,113 @@
 namespace mop
 
-test "a repeated free call search only indexes candidates and sees edits and shadowing" {
+test "only files that could declare something a call needs are parsed" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
         let dir = std.r#test.TempDir.with_prefix("mop")?
         defer std.r#test.TempDir.close_quiet(move dir)
         let root = portable(dir.path())
-        let cache = std.path.join(root, "cache")
         let use = std.path.join(root, "Use.kt")
         std.sys.Fs.make_dir_all(std.path.join(root, ".mop"))?
-        std.sys.write_text(use, "val item = load()")?
         for i in 0..40 {
-            std.sys.write_text(std.path.join(root, "Other$i.kt"), "class C$i { fun other(): Int = 0 }")?
+            std.sys.write_text(std.path.join(root, "Other$i.kt"), "// payload, and load too\nclass C$i { fun other(): Int = load()\ncompanion object }")?
         }
-        let rule = "rule team.text {\nfiled 2026-12-31\nreason \"r\"\nwhen kotlin {\nProp is property\nProp typed \"String\"\n}\ninfo at Prop \"m\"\nkotlin { bad \"x\" }\n}"
-        let place = locate(root, "Use.kt")?
+        std.sys.write_text(std.path.join(root, "Base.kt"), "open class Base : Root()")?
+        std.sys.write_text(std.path.join(root, "Root.kt"), "open class Root { fun load() = make() }")?
         let asked: Set<str> = Set.new()
         let _ = asked.insert(use.clone())
+        std.sys.write_text(use, "")?
+        let place = locate(root, "Use.kt")?
         let running = Running { kotlin: [0], swift: [], from_afar: [], anchored: Set.new() }
-        let steps: Vec<(str, u64)> = [("fun noop(): String = \"\"", 0), ("fun load(): String = \"\"", 1), ("fun noop(): String = \"\"", 0)]
-        for (code, hits) in steps {
-            std.sys.write_text(std.path.join(root, "Other0.kt"), code)?
-            let p = Program.link(parse_definitions(rule)?)?
+        let cases: Vec<(str, Vec<str>)> = [
+            ("val item = missing()", [])
+            ("fun unrelated() { println(1) }\nclass A { val item = missing() }", [])
+            ("class A : Base() {\nfun unrelated() { println(1) }\nval item = load()\n}", ["Api.kt", "Base.kt", "Root.kt"])
+            ("class A {\ncompanion object { val item = make() }\n}", ["Api.kt"])
+        ]
+        std.sys.write_text(std.path.join(root, "Api.kt"), "fun make(): String = \"\"")?
+        for (code, needed) in cases {
+            std.sys.write_text(use, code)?
+            let p = Program.link(parse_definitions(rules_for(["Found is property\nFound typed \"String\""]))?)?
             p.run_only([0])
-            assert scan(p.clone(), place, [], false, cache)?.hits.len() == hits
-            let selected = read_for(mut p, place, [use.clone()], asked, running, cache)
-            assert selected.learning is .Some(_)
-            assert p.number_of("Use.kt") != NONE
-            assert (p.number_of("Other0.kt") != NONE) == (hits == 1)
-            assert p.calls.functions.len() == hits
-            for i in 1..40 {
-                assert p.number_of("Other$i.kt") == NONE
-            }
+            assert scan(p.clone(), place, [], false)?.hits.len() == (if needed.is_empty() { 0 } else { 1 })
+            let sources = read_for(mut p, place, [use.clone()], asked, running)
+            assert sources.learning is .Some(_)
+            let read = [f.clone() for f in p.numbers.keys_view() if f != "Use.kt"]
+            read.sort()
+            assert read == needed
         }
-        std.sys.write_text(std.path.join(root, "Other0.kt"), "fun load(): Label = \"\"")?
-        std.sys.write_text(std.path.join(root, "Other1.kt"), "typealias Label = String")?
-        let p = Program.link(parse_definitions(rule)?)?
-        assert scan(p.clone(), place, [], false, cache)?.hits.len() == 1
-        std.sys.write_text(std.path.join(root, "Other2.kt"), "class Label")?
-        assert scan(p, place, [], false, cache)?.hits.is_empty()
+    }
+}
+
+test "a call goes through every file in between, whatever part of the project is checked" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let files: Vec<(str, str)> = [("app/Use.kt", "val item = relay()"), ("app/Relay.kt", "fun relay() = load()"), ("Api.kt", "fun load(): String = \"\"")]
+        assert same_either_way(files, ["Found is property\nFound typed \"String\"", "Found is property\nnot Found typed \"String\"", "Found is function\nFound returns \"String\""])? == [
+            "app/Use.kt:1", "", "Api.kt:1 app/Relay.kt:1"
+        ]
+    }
+}
+
+test "what a call gives follows the overload that the call is to" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let conditions = ["Found is property\n$c" for c in ["Found typed \"String\"", "not Found typed \"String\"", "Found typed \"Boolean\"", "not Found typed \"Boolean\""]]
+        for (ext, api, other, use) in [
+            ("kt", "fun pick(x: Int): String = \"\"\nfun relay() = pick(\"x\")", "fun pick(x: String): Boolean = true", "val")
+            ("swift", "func pick(_ x: Int) -> String { \"\" }\nfunc relay() -> Boolean { pick(\"x\") }", "func pick(_ x: String) -> Boolean { true }", "let")
+        ] {
+            let files: Vec<(str, str)> = [("Use.$ext", "$use item = relay()"), ("Api.$ext", api.clone()), ("Other.$ext", other.clone())]
+            assert same_either_way(files, conditions)? == ["", "Use.$ext:1", "Use.$ext:1", ""]
+            // The same where the overload that doesn't fit is next to the call.
+            let near: Vec<(str, str)> = [("Api.$ext", "${api.lines()[0]}\n$use item = pick(\"x\")"), ("Other.$ext", other.clone())]
+            assert same_either_way(near, conditions)? == ["", "Api.$ext:2", "Api.$ext:2", ""]
+            // Both fit, so nobody knows.
+            let both: Vec<(str, str)> = [("Api.$ext", "${api.lines()[0]}\n$use item = pick(other)"), ("Other.$ext", other.clone())]
+            assert same_either_way(both, conditions)? == ["", "Api.$ext:2", "", "Api.$ext:2"]
+        }
+    }
+}
+
+test "a member that a call needs is found through what its type extends" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let files: Vec<(str, str)> = [
+            ("app/Screen.kt", "class Screen(val repo: Repo) : Base() {\nval a = load()\nval b = repo.fetch()\nfun show() { scoped { val c = load() } }\n}")
+            ("app/Repo.kt", "interface Repo : Source")
+            ("lib/Source.kt", "interface Source { fun fetch(): Label }")
+            ("lib/Base.kt", "open class Base : Root()\nclass Scope { fun load(): Int = 1 }")
+            ("lib/Root.kt", "open class Root { fun load(): Label = \"\" }")
+            ("lib/Types.kt", "typealias Label = String")
+            ("lib/Scoped.kt", "fun scoped(block: Scope.() -> Unit) {}")
+            ("lib/Free.kt", "fun load(): Int = 1")
+        ]
+        assert same_either_way(files, ["Found is property\nFound typed \"String\"", "Found is property\nFound typed \"Int\""])? == ["app/Screen.kt:2 app/Screen.kt:3", ""]
+    }
+}
+
+test "an unrelated file doesn't change what's known about a library's type" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let condition: Vec<str> = ["Found is property\nFound typed \"String\""]
+        let use = ("app/Use.kt", "fun Lib.go() { val item = load() }")
+        let api = ("lib/Api.kt", "fun load(): String = \"\"")
+        // `Lib` could extend `Other`, which is from a library too. Whether `Mine` is there says nothing about that.
+        let library: Vec<(str, str)> = [use.clone(), api.clone(), ("lib/Other.kt", "fun Other.load(): Int = 1"), ("lib/Mine.kt", "class Mine : Lib()")]
+        assert same_either_way(library, condition)? == [""]
+        // It can't extend a class of this project.
+        let own: Vec<(str, str)> = [use.clone(), api.clone(), ("lib/Repo.kt", "fun Repo.load(): Int = 1"), ("lib/Mine.kt", "class Mine : Lib()\nclass Repo")]
+        assert same_either_way(own, condition)? == ["app/Use.kt:1"]
+    }
+}
+
+test "what a companion inherits is found through its class" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        for name in ["", "Factory "] {
+            let files: Vec<(str, str)> = [
+                ("app/Use.kt", "val item = Screen.load()")
+                ("app/Inside.kt", "class Inside {\ncompanion object $name: Middle() {\nval own = load()\n}\n}")
+                ("lib/Screen.kt", "class Screen {\ncompanion object $name: Middle()\n}")
+                ("lib/Middle.kt", "open class Middle : Base()")
+                ("lib/Base.kt", "open class Base { fun load(): String = \"\" }")
+            ]
+            assert same_either_way(files, ["Found is property\nFound typed \"String\""])? == ["app/Inside.kt:3 app/Use.kt:1"]
+        }
     }
 }
 

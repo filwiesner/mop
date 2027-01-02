@@ -1,0 +1,55 @@
+namespace mop
+
+priv fn could_declare(lang: Lang, code: str, name: str) -> bool {
+    declared_in(std.bytes.of_str(code), lang).contains(name_key(name))
+}
+
+test "a file could declare a type only where its name comes after a word for types" {
+    let cases: Vec<(str, bool)> = [
+        ("class Key", true), ("enum class\n  Key<T>", true), ("fun interface Key", true), ("class `Key`", true), ("struct `a.Key`", true)
+        ("class /* Other */ Key", true), ("class // a\nKey", true), ("class /* a /* b */ c */ Key", true), ("actor Key", true), ("protocol A { associatedtype Key }", true)
+        ("object Key : Other", true), ("class A { struct Key }", true), ("extension A.Key {", true), ("typealias Key = Other", true)
+        ("class `Other`", false), ("class `My Type`", false), ("val a: `My Type`", false), ("val a: Key", false), ("Key()", false), ("class Keys", false)
+        ("class A(val b: Key)", false), ("subclass Key", false), ("classy Key", false), ("class A : Key", false), ("class", false), ("", false)
+        // Only the lexers know which of these are letters.
+        ("\u{FEFF}class Key", true), ("\u{A0}class Key", true), ("•class Key", true), ("class\u{A0}Key", true), ("class Key\u{A0}{ }", true), ("class Key…", true)
+        ("class\n#if DEBUG\nKey", true), ("éclass Key", true), ("class Key$", true), ("class $$Key", true), ("// größer\nclass Other { val a: Key }", false)
+        ("val a = Key::class.java", false), ("class Other { val ä: Key }", false)
+    ]
+    for (code, could) in cases {
+        if could_declare(.Kotlin, code, "Key") != could {
+            let _ = dbg(code.clone())
+        }
+        assert could_declare(.Kotlin, code, "Key") == could
+    }
+    assert could_declare(.Kotlin, "class über", "über")
+    assert could_declare(.Kotlin, "class `My Type`", "My Type")
+    assert could_declare(.Kotlin, "class A { companion object { } }", "Companion")
+    assert !could_declare(.Kotlin, "val a = A.Companion", "Companion")
+}
+
+test "a file could declare a function or property where its name comes before what it takes or is" {
+    let kotlin: Vec<(str, bool)> = [
+        ("fun load() = 1", true), ("fun <T> load()", true), ("fun <T : Map<A, (B) -> C>>\n    List<T>.load()", true), ("fun Row.\nload()", true), ("fun (A.() -> Unit).load()", true)
+        ("fun ((A) -> B)?.load()", true), ("fun @Plain(1) Row.load()", true), ("fun `load`()", true), ("fun/* a(b) */load()", true), ("val load: () -> A", true)
+        ("val <T> List<T>.load get() = 1", true), ("val (a, load) = b", true), ("class A(private val load: () -> B)", true), ("lateinit var load: A", true)
+        ("// payload", false), ("// load", false), ("load()", false), ("fun a() = load()", false), ("fun a(load: Int) {}", false), ("val a = load()", false), ("val a: load", false)
+        ("a.load { }", false), ("fun reload()", false), ("funload()", false), ("f(a, load = 1)", false)
+    ]
+    for (code, could) in kotlin {
+        if could_declare(.Kotlin, code, "load") != could {
+            let _ = dbg(code.clone())
+        }
+        assert could_declare(.Kotlin, code, "load") == could
+    }
+    let swift: Vec<(str, bool)> = [
+        ("func load() {}", true), ("func load<T>(a: T)", true), ("let a = 1, load = { 2 }", true), ("var a: A, load: B", true), ("static let load = A()", true), ("func `load`()", true)
+        ("let a = load()", false), ("f(load: 1)", false), (".load()", false), ("func <(a: A, b: A) -> B { load() }", false), ("func a() { load() }", false)
+    ]
+    for (code, could) in swift {
+        if could_declare(.Swift, code, "load") != could {
+            let _ = dbg(code.clone())
+        }
+        assert could_declare(.Swift, code, "load") == could
+    }
+}
