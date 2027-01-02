@@ -132,11 +132,13 @@ A rule about one library fits better in the [project's or team's own rules](rule
 
 ## Limits
 
-- Types are only known when they're written down or [clear from the same file](rules.md#types), and libraries' code isn't
+- Checking one file or directory can still open every other Kotlin or Swift file, to look for type aliases and for the
+  functions that calls are to. Only the ones that declare a name that matters are parsed.
+- Types are only known when they're written down or [clear from the project](rules.md#types), and libraries' code isn't
   read. Rules can come with [declarations](libraries.md) that say what a library's functions return. A library's composable, for example, is assumed to draw something unless its name ends in `Effect`, `Provider`
   or the like.
-- `typed nullable` follows a `?` through [type aliases](rules.md#type-aliases), and through types that are clear from the same
-  file. It doesn't track how a value changes after a null check.
+- `typed nullable` follows a `?` through [type aliases](rules.md#type-aliases) and inferred call results.
+  It doesn't track how a value changes after a null check.
 - When it isn't clear which function a call is to, rules that [follow it](rules.md#from-a-call-to-its-function) find
   nothing there, and nothing says so.
 - A file is listed as "not fully checked" when the parser didn't understand a part of it, or a rule took too long there

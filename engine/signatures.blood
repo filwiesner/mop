@@ -5,10 +5,14 @@ namespace mop
 /// Kinds that mean the same as `this`, inside of a type.
 const HOME_MARKS: Marks = TYPE_MARKS.with(EXTENSION)
 
-/// Types that a text, number or truth value can be told apart by.
-const TEXTS: str = " String Character Char Substring CharSequence "
-const NUMBERS: str = " Int Int8 Int16 Int32 Int64 UInt UInt8 UInt16 UInt32 UInt64 Long Short Byte ULong UShort UByte Float Double CGFloat Decimal "
-const TRUTHS: str = " Bool Boolean "
+/// Types that a text, number or truth value can be told apart by. Only what every file can use without an import is here: a
+/// `Decimal` can be anything.
+const KOTLIN_TEXTS: str = " String Char CharSequence "
+const KOTLIN_NUMBERS: str = " Int Long Short Byte UInt ULong UShort UByte Float Double "
+const KOTLIN_TRUTHS: str = " Boolean "
+const SWIFT_TEXTS: str = " String Character Substring "
+const SWIFT_NUMBERS: str = " Int Int8 Int16 Int32 Int64 UInt UInt8 UInt16 UInt32 UInt64 Float Double "
+const SWIFT_TRUTHS: str = " Bool "
 
 /// What a text, number or truth value can be told apart by.
 @derive(Copy, Eq)
@@ -16,16 +20,23 @@ pub enum Value {
     Text
     Number
     Truth
+    /// Possibly one of those: what a call gives, or a type of the project with the name of one.
+    Unclear
     Other
 }
 
 /// What a file tells others about its functions and types.
 pub struct FileCalls {
+    /// The number of the file, once it has one.
+    file: u64 = NONE
+    lang: Lang
     types: Vec<TypeFacts> = []
     /// With their names.
     functions: Vec<(str, Signature)> = []
     /// Properties that aren't local, and the type they're in, or `NONE`. They can hold a function.
     properties: Vec<(str, u64)> = []
+    /// What the functions that were left out of `functions` extend.
+    extended: Vec<str> = []
     /// Functions around the place where the parser lost track. Some may be missing from `functions`.
     unread: Vec<str> = []
     /// Names of type aliases, and of Swift's associated types.
@@ -50,9 +61,20 @@ pub struct TypeFacts {
     companion_of: u64 = NONE
 }
 
+/// What a function says it gives, without anything else that the type could stand for.
+pub enum Gives {
+    /// Nothing says what it is, so a call to it is as unclear as one to an unknown function.
+    Unclear
+    /// That takes looking at the function.
+    Inferred
+    /// The last part of a type's name, and whether it could be nullable.
+    Written(str, bool)
+}
+
 pub struct Signature {
     file: u64 = NONE
     entity: u64
+    gives: Gives = .Unclear
     takes: Vec<Taken> = []
     /// Its type parameters, and what a Swift function gives, as they're written. Two that take the same can differ in it.
     rest: str = ""
@@ -139,22 +161,24 @@ pub fn SourceFile.type_path(f: SourceFile, e: u64) -> str {
     out
 }
 
-/// What this file tells others.
-priv fn calls_in(f: SourceFile) -> FileCalls {
-    let out = FileCalls { imports: if f.lang == .Kotlin { f.imports.clone() } else { [] }, aliases: f.type_aliases.clone() }
+/// What this file tells others. Of its functions and properties, that can be only the ones with these names.
+priv fn calls_in(f: SourceFile, only: Option<Set<str>> = .None) -> FileCalls {
+    let out = FileCalls { lang: f.lang, imports: if f.lang == .Kotlin { f.imports.clone() } else { [] }, aliases: f.type_aliases.clone() }
     if f.error_at is .Some(_) {
         out.unread = declared_words(f.src, if f.lang == .Kotlin { "fun" } else { "func" })
         out.aliases.append_move(declared_words(f.src, "typealias"))
     }
     // All files have these in memory at the same time, so there's no room for more in them.
-    let (first, last) = f.places(FUNCTION)
-    out.functions = Vec.with_capacity(last - first)
+    let functions: u64 = 0
     let held: u64 = 0
     for one in f.entities {
-        if one.is(PROPERTY) && !one.is(LOCAL) {
+        if one.kind() == FUNCTION && is_among(only, one.name) {
+            functions += 1
+        } else if one.is(PROPERTY) && !one.is(LOCAL) && is_among(only, one.name) {
             held += 1
         }
     }
+    out.functions = Vec.with_capacity(functions)
     out.properties = Vec.with_capacity(held)
     for e in 0..f.entities.len() {
         let one = f.entities[e]
@@ -184,16 +208,24 @@ priv fn calls_in(f: SourceFile) -> FileCalls {
                 companion_of: if f.has_modifier(e, "companion") { one.parent() } else { NONE }
             })
         } else if kind == FUNCTION {
-            out.functions.push((one.name.clone(), f.signature(e)))
-        } else if one.is(PROPERTY) && !one.is(LOCAL) {
+            if is_among(only, one.name) {
+                out.functions.push((one.name.clone(), f.signature(e)))
+            } else if f.part_of(e, RECEIVER) != NONE {
+                out.extended.push(f.entities[f.part_of(e, RECEIVER)].name.clone())
+            }
+        } else if one.is(PROPERTY) && !one.is(LOCAL) && is_among(only, one.name) {
             out.properties.push((one.name.clone(), one.parent()))
         }
     }
     out
 }
 
+priv fn is_among(names: Option<Set<str>>, name: str) -> bool {
+    if names is .Some(all) { all.contains(name) } else { true }
+}
+
 /// The next thing that's in the same thing as `e`, without going through what's in `e`.
-priv fn SourceFile.beside(f: SourceFile, e: u64) -> u64 {
+pub fn SourceFile.beside(f: SourceFile, e: u64) -> u64 {
     std.num.max(f.entities[e].next(), e + 1)
 }
 
@@ -215,7 +247,6 @@ pub fn SourceFile.signature(f: SourceFile, e: u64) -> Signature {
         rest: if f.lang == .Swift && f.has_modifier(e, "async") { "async" } else { "" }
     }
     let any_type: Vec<str> = []
-    let parameters: Vec<u64> = []
     let i = e + 1
     while i < one.next() {
         let part = f.entities[i]
@@ -227,7 +258,6 @@ pub fn SourceFile.signature(f: SourceFile, e: u64) -> Signature {
                 any_type.push(part.name.clone())
                 out.rest.push(" <${f.written(i)}")
             } else if part.kind() == PARAMETER {
-                parameters.push(i)
                 let type = f.part_of(i, TYPE)
                 out.gives_scope = out.gives_scope || (type != NONE && f.has_part(type, RECEIVER))
             } else if part.kind() == RESULT && f.lang == .Swift {
@@ -236,10 +266,8 @@ pub fn SourceFile.signature(f: SourceFile, e: u64) -> Signature {
         }
         i = f.beside(i)
     }
-    out.takes = Vec.with_capacity(parameters.len())
-    for param in parameters {
-        out.takes.push(f.taken(param))
-    }
+    out.takes = f.takes_of(e)
+    out.gives = f.gives(e, any_type)
     // `fun <T> T.edit()` is on anything.
     if !any_type.is_empty() {
         // `where T: A` isn't part of anything.
@@ -254,12 +282,44 @@ pub fn SourceFile.signature(f: SourceFile, e: u64) -> Signature {
     out
 }
 
+/// What function `e` gives, where `any_type` are its type parameters.
+priv fn SourceFile.gives(f: SourceFile, e: u64, any_type: Vec<str>) -> Gives {
+    let result = f.part_of(e, RESULT)
+    if result == NONE {
+        return if f.values_of(e).len() == 1 { .Inferred } else { .Unclear }
+    }
+    let name = last_segment(f.entities[result].name)
+    let text = f.written(result)
+    if name.is_empty() || any_type.contains(name) || f.declared_name(name) != name || f.entities[result].is(FUNCTION_TYPE) || f.entities[result].is(TUPLE) {
+        .Inferred
+    } else {
+        .Written(name, text.contains("?") || text.contains("!") || text.contains("Optional"))
+    }
+}
+
+/// What function `e` takes.
+pub fn SourceFile.takes_of(f: SourceFile, e: u64) -> Vec<Taken> {
+    let parameters: Vec<u64> = []
+    let i = e + 1
+    while i < f.entities[e].next() {
+        if f.entities[i].inside() == e && f.entities[i].kind() == PARAMETER {
+            parameters.push(i)
+        }
+        i = f.beside(i)
+    }
+    let out: Vec<Taken> = Vec.with_capacity(parameters.len())
+    for param in parameters {
+        out.push(f.taken(param))
+    }
+    out
+}
+
 priv fn SourceFile.taken(f: SourceFile, param: u64) -> Taken {
     let type = f.part_of(param, TYPE)
     Taken {
         label: if f.lang == .Swift { f.label_of(param) } else { f.entities[param].name.clone() }
         type: if type == NONE { "" } else { f.written(type) }
-        value: if type == NONE { .Other } else { value_of(f.entities[type].name) }
+        value: if type == NONE { .Other } else { f.value_called(f.entities[type].name, param) }
         has_default: f.has_part(param, DEFAULT)
         is_repeated: f.has_modifier(param, "vararg") || f.has_modifier(param, "...")
     }
@@ -308,6 +368,15 @@ priv fn declared_words(src: str, word: str) -> Vec<str> {
     }
 }
 
-priv fn value_of(type: str) -> Value {
-    if is_listed(TEXTS, type) { .Text } else if is_listed(NUMBERS, type) { .Number } else if is_listed(TRUTHS, type) { .Truth } else { .Other }
+/// The types that `value_called` knows.
+pub fn basic_types(lang: Lang) -> Vec<str> {
+    std.text.split_whitespace(if lang == .Kotlin { "$KOTLIN_TEXTS$KOTLIN_NUMBERS$KOTLIN_TRUTHS" } else { "$SWIFT_TEXTS$SWIFT_NUMBERS$SWIFT_TRUTHS" })
+}
+
+/// What a type with this name at `e` can be told apart by. Only the file's own imports and type parameters are considered here,
+/// and `Calls.own_basics` is for the rest of the project.
+pub fn SourceFile.value_called(f: SourceFile, type: str, e: u64) -> Value {
+    let (texts, numbers, truths) = if f.lang == .Kotlin { (KOTLIN_TEXTS, KOTLIN_NUMBERS, KOTLIN_TRUTHS) } else { (SWIFT_TEXTS, SWIFT_NUMBERS, SWIFT_TRUTHS) }
+    let value: Value = if is_listed(texts, type) { .Text } else if is_listed(numbers, type) { .Number } else if is_listed(truths, type) { .Truth } else { .Other }
+    if value == .Other || f.imports.any({ i => i.name == type && i.path != "kotlin.$type" }) || f.is_type_parameter(type, e) { .Other } else { value }
 }

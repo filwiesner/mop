@@ -1,0 +1,252 @@
+namespace mop
+
+// The names that a file declares, without parsing it. Whoever looks for a declaration only has to parse the files that could
+// have it, and those are few.
+
+pub fn name_key(name: [u8]) -> u64 {
+    std.hash.xxh64(name, 0)
+}
+
+const SPACE: u8 = 1
+const PLAIN: u8 = 2
+
+/// What each byte is, because going through a whole project takes a while.
+const BYTE_KINDS: [u8; 256] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 0, 0, 0, 0, 0, 0, 0, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 0, 0, 0, 0, 2, 0, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+
+/// How the name after a word is found.
+@derive(Copy, Eq)
+priv enum Declares {
+    Nothing
+    /// A function, whose name comes before its parameters as in `fun <T> Row<T>.edit(`, or a type alias.
+    UpToLine
+    /// Anything else, whose name comes before what it is.
+    UpToType
+}
+
+/// Every name that Kotlin or Swift code declares, by `name_key`. There can be more, such as words from a comment, but never
+/// fewer.
+pub fn declared_in(text: [u8], lang: Lang) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let at: u64 = 0
+    // What's before the next word, apart from spaces.
+    let before: u8 = ' '
+    let kinds = BYTE_KINDS
+    while at < text.len() {
+        let c = text[at]
+        if kinds[c.to_u64()] != PLAIN {
+            if kinds[c.to_u64()] != SPACE {
+                before = c
+            }
+            at += 1
+            continue
+        }
+        let start = at
+        while at < text.len() && kinds[text[at].to_u64()] == PLAIN {
+            at += 1
+        }
+        let declares = declared_by(text[start..at])
+        if declares != .Nothing {
+            add_names(mut out, text, at, declares == .UpToLine)
+        } else if before == ',' && lang == .Swift && is_bound(text, at) {
+            // `let a = 1, b = 2`
+            out.push(name_key(text[start..at]))
+        } else if lang == .Kotlin && at - start == 9 && is_word(text[start..at], "companion") {
+            out.push(name_key("Companion"))
+        }
+        before = 'a'
+    }
+    // There are thousands of these at the same time.
+    let exact: Vec<u64> = Vec.with_capacity(out.len())
+    for n in out {
+        exact.push(n)
+    }
+    exact
+}
+
+priv fn is_plain(c: u8) -> bool {
+    std.text.is_ascii_alnum(c) || c == '_'
+}
+
+priv fn is_space(c: u8) -> bool {
+    c is ' ' | '\n' | '\t' | '\r'
+}
+
+priv fn is_word(a: [u8], word: str) -> bool {
+    a.len() == word.len() && std.bytes.find(a, 0, a.len(), word) == 0
+}
+
+priv fn declared_by(word: [u8]) -> Declares {
+    if word.len() < 3 || word.len() > 14 {
+        return .Nothing
+    }
+    let is_other = match word[0] {
+        'f' => return if is_word(word, "fun") || is_word(word, "func") { .UpToLine } else { .Nothing }
+        't' => return if is_word(word, "typealias") { .UpToLine } else { .Nothing }
+        'v' => is_word(word, "val") || is_word(word, "var")
+        'l' => is_word(word, "let")
+        'c' => is_word(word, "class")
+        'i' => is_word(word, "interface")
+        'o' => is_word(word, "object")
+        'e' => is_word(word, "enum") || is_word(word, "extension")
+        's' => is_word(word, "struct")
+        'p' => is_word(word, "protocol")
+        'a' => is_word(word, "actor") || is_word(word, "associatedtype")
+        _ => false
+    }
+    if is_other { .UpToType } else { .Nothing }
+}
+
+/// Whether what's before `at` gets a type or value there.
+priv fn is_bound(text: [u8], from: u64) -> bool {
+    let at = from
+    while at < text.len() && (is_space(text[at]) || text[at] == '`') {
+        at += 1
+    }
+    at < text.len() && (text[at] == ':' || text[at] == '=')
+}
+
+/// Adds every name from byte `at` on that could be the one that's declared there. With `is_open`, that only ends at a `(`, a
+/// block or a line, like what `declared_words` takes from code that can't be parsed.
+priv fn add_names(mut out: Vec<u64>, text: [u8], from: u64, is_open: bool) {
+    let at = from
+    // How many brackets it's in, as in `fun (A.() -> B).edit()` and `val (a, b)`.
+    let depth: u64 = 0
+    let has_name = false
+    let has_annotation = false
+    let before: u8 = ' '
+    while at < text.len() {
+        let c = text[at]
+        if is_plain(c) || c >= 128 || c == '$' {
+            let start = at
+            let plain = at
+            // Only the lexers know which characters outside ASCII are letters, so it can also be any part of it.
+            while at < text.len() && (is_plain(text[at]) || text[at] >= 128 || text[at] == '$') {
+                if !is_plain(text[at]) {
+                    add_part(mut out, text[plain..at])
+                    plain = at + 1
+                }
+                at += 1
+            }
+            if plain > start {
+                add_part(mut out, text[plain..at])
+            }
+            out.push(name_key(text[start..at]))
+            has_name = has_name || (depth == 0 && plain < at)
+            before = 'a'
+            continue
+        }
+        at += 1
+        match c {
+            ' ' | '\t' | '\r' => continue
+            '\n' => {
+                if has_name && depth == 0 && before != '.' && !goes_on(text, at) {
+                    return
+                }
+                continue
+            }
+            '{' | '}' | ';' => {
+                // `fun @Plain({ }) edit()`
+                if depth == 0 || !has_annotation {
+                    return
+                }
+            }
+            '(' => {
+                if has_name && depth == 0 {
+                    return
+                }
+                depth += 1
+            }
+            '<' => depth += 1
+            ')' | '>' => {
+                if depth > 0 && !(c == '>' && before == '-') {
+                    depth -= 1
+                }
+            }
+            ':' | ',' | '=' => {
+                if depth == 0 && !is_open {
+                    return
+                }
+            }
+            '`' => {
+                let end = std.bytes.find_byte2(text, at, text.len(), '`', '\n')
+                add_part(mut out, text[at..end])
+                // Names in rules and calls don't say what was in backticks, and code that's being written can lack one.
+                let inner = at
+                while inner < end {
+                    let start = inner
+                    while inner < end && is_plain(text[inner]) {
+                        inner += 1
+                    }
+                    add_part(mut out, text[start..inner])
+                    inner += 1
+                }
+                at = if end < text.len() && text[end] == '`' { end + 1 } else { end }
+                has_name = has_name || depth == 0
+                before = 'a'
+                continue
+            }
+            '@' => {
+                // `fun @Plain(1) Row.edit()`
+                has_annotation = true
+                while at < text.len() && (is_plain(text[at]) || text[at] is '.' | ':') {
+                    at += 1
+                }
+            }
+            '#' => at = std.bytes.find_byte(text, at, text.len(), '\n')
+            '/' => {
+                if at < text.len() && text[at] == '/' {
+                    at = std.bytes.find_byte(text, at, text.len(), '\n')
+                } else if at < text.len() && text[at] == '*' {
+                    at = after_comment(text, at + 1)
+                }
+                continue
+            }
+            _ => {}
+        }
+        before = c
+    }
+}
+
+/// Whether what a declaration is on goes on after a line, as in `fun Row` and then `.edit()`.
+priv fn goes_on(text: [u8], from: u64) -> bool {
+    let at = from
+    while at < text.len() {
+        if is_space(text[at]) {
+            at += 1
+        } else if text[at] == '/' && at + 1 < text.len() && text[at + 1] == '/' {
+            at = std.bytes.find_byte(text, at, text.len(), '\n')
+        } else if text[at] == '/' && at + 1 < text.len() && text[at + 1] == '*' {
+            at = after_comment(text, at + 2)
+        } else {
+            return text[at] is '.' | '?' | '<'
+        }
+    }
+    false
+}
+
+priv fn add_part(mut out: Vec<u64>, name: [u8]) {
+    if !name.is_empty() {
+        out.push(name_key(name))
+    }
+}
+
+/// Where a comment that byte `at` is in ends. It can have others in it.
+priv fn after_comment(text: [u8], from: u64) -> u64 {
+    let at = from
+    let depth: u64 = 1
+    while at + 1 < text.len() {
+        if text[at] == '*' && text[at + 1] == '/' {
+            depth -= 1
+            at += 2
+            if depth == 0 {
+                return at
+            }
+        } else if text[at] == '/' && text[at + 1] == '*' {
+            depth += 1
+            at += 2
+        } else {
+            at += 1
+        }
+    }
+    text.len()
+}

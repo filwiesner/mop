@@ -92,7 +92,18 @@ priv enum Fit {
 
 /// Whether the call can be to a function that takes this.
 pub fn Search.fits(s: Search, one: Signature) -> bool {
-    if s.f.lang == .Kotlin { s.given.fits_kotlin(one.takes) } else { s.given.fits_swift(one.takes) }
+    s.given.fits(s.f.lang, one.takes)
+}
+
+/// Whether the call may not be to a function that seems to fit, because of a basic type that's unclear.
+pub fn Search.is_unsure(s: Search, one: Signature) -> bool {
+    let strict = Arguments { labels: s.given.labels.clone(), values: s.given.values.clone(), lambdas: s.given.lambdas, is_strict: true }
+    // What it inherits defaults from doesn't matter here.
+    let takes = one.takes.clone()
+    for t in mut takes {
+        t.has_default = true
+    }
+    !strict.fits(s.f.lang, takes)
 }
 
 /// A Kotlin function has the defaults of the one that it overrides, and can't write them itself.

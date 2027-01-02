@@ -5,6 +5,11 @@ Set `MOP` to this folder.
 
 ## Type resolution
 
+Run `python3 "$MOP/call_results.py" ./mop-before ./mop-after` to time `mop find` on a single file, and on the whole
+project in the `full-` rows, as unrelated Kotlin and Swift files are added. For each binary it gives the median of 15 runs
+in milliseconds, including startup, the median peak memory in MB, and how many properties it found. `opens` is a control:
+a type that could be an alias, which also takes opening every other file.
+
 Run `python3 "$MOP/type_resolution.py" ./mop-before ./mop-after` with release binaries that resolve aliases.
 It checks the exact findings and reports median wall time in milliseconds over five runs after warm-up.
 In Swift, the same generic aliases are declared inside structs, in extensions, then in extensions with the same alias

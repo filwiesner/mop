@@ -52,7 +52,7 @@ rule compose.element-takes-modifier {
 
 ## What code is made of
 
-`mop facts FILE` lists everything rules can see in a file. There are two kinds of things:
+`mop facts FILE` lists what `mop` sees in that file alone. There are two kinds of things:
 
 - **Declarations and calls**, such as `function`, `class`, `struct`, `property`, `parameter`, `call` or `try`. `init`,
   Swift's `deinit` and Kotlin's `constructor` are kinds of their own, not functions. A primary constructor's parameters
@@ -386,7 +386,7 @@ Item is nullable
 - A `type-parameter` has a `type` for each thing it has to be: `T` in `<T : Shape>` has the type `Shape`, and in Swift's
   `<T: Shape & Sendable>` it has two.
 
-Many types aren't written down. `typed` and `returns` also find those that are clear from the rest of the file:
+Many types aren't written down. `typed` and `returns` also find types that `mop` can infer:
 
 ```
 val state = MutableStateFlow(0)     // typed "MutableStateFlow"
@@ -397,9 +397,12 @@ fun load() = listOf("a", "b")       // returns "List"
 - `mop` understands a constructor, a text, number or `true`, a cast, a comparison, a function or property from the
   same file, and Kotlin's own functions such as `listOf`. A call that starts with a capital letter counts as a
   constructor.
+- `load` above can be in another project file. When [the call is unambiguous](#from-a-call-to-its-function),
+  `typed` and `returns` use the declared result type (including aliases) or infer it from a simple Kotlin
+  expression body. They follow only short chains of calls and don't substitute argument types for type parameters.
+  When it isn't clear, the type is only known if the file has a function for it and no other file has one that could fit.
 - For functions of other libraries, [declare what they return](libraries.md).
-- It doesn't infer a call's result from another file, so `val stops = repository.stops()` has no type.
-  Neither does anything that isn't clear, such as an `if` or a chain of calls.
+- Anything that isn't clear has no type, such as an `if` or a chain of calls.
 - That's why `not Property typed "Foo"` is also true when the type isn't known. To report something because of the type
   it has, say which types are wrong instead of which are right.
 - `has type` and `has result` don't find types that were worked out. To find only those, add `not`:
@@ -421,7 +424,7 @@ fun load() = listOf("a", "b")       // returns "List"
   Keep `Fun is function`: a parameter with a function type can satisfy the other two lines too. Kotlin block bodies
   and Swift functions have a `result` even for an unwritten `"Unit"` or `"Void"`. The second example finds Kotlin
   expression bodies such as `fun load() = listOf("a")`.
-- `mop facts FILE` shows the types it worked out, as in `inferred=Foo`, or
+- `mop facts FILE` shows only types inferred within that file or from a library, as in `inferred=Foo`, or
   `inferred=kotlin.collections.List` for what `listOf` returns.
 
 ### Type aliases
@@ -595,14 +598,15 @@ folder with `.mop` or `.git`:
 | Condition | What it asks | What it goes by |
 |---|---|---|
 | `Call calls Helper` | Which function is this call to? | types, arguments, visibility and imports |
+| `typed` and `returns` for [call results](#types) | What does the function return? | the same lookup as `Call calls Helper` |
 | `Call calls team.blocking` | Is it to something that the matcher `team.blocking` finds? | name, package and imports |
 | `Fun used-in team.screen` | Does something that `team.screen` finds use this Kotlin function or Swift type? | name |
 | `Fun used-outside team.screen` | Does something else use it? | name |
 | `State is passed` | Does a call give this Swift property a value by name, as in `Row(isOpen: true)`? | names of the type and property |
 | `Param typed "String"`, and others that [follow type aliases](#type-aliases) | Is the type an alias for this? | name, scope and imports |
 
-These conditions can make `mop` read the whole project even when you check one file or folder. For type comparisons
-alone it searches other files in the same language for aliases. Findings are only reported in what you check.
+These conditions can make `mop` read the whole project even when you check one file or folder.
+Findings are only reported in what you check.
 
 ### From a call to its function
 
@@ -624,13 +628,17 @@ however many calls there are.
 isn't true for any function**, and nothing says so. That happens when:
 
 - two functions fit, such as overloads that only differ in types like `Stop` and `Route`, a protocol's function and its
-  default in an extension, or `expect` and `actual`. Of the types of arguments, only texts, numbers and truth values count
+  default in an extension, or `expect` and `actual`. Of the types of arguments, only texts, numbers and truth values count.
+  They don't when they come from a call, as in `show(load())` or `val a = load()` and then `show(a)`, or when the project has
+  its own type with that name, such as a class `Int`
+- it's unclear in this way whether the closest function fits, and the call could also be to one further out
 - the type of what it's called on isn't [clear from the file](#types), as in `repository.stops().show()`, or is written
   with a `typealias`, or several types have its name
 - it's in a Kotlin lambda that may have another `this`, as in `with(model) { edit() }`. `mop` knows the lambdas of the
   project's own functions, of common ones such as `forEach`, `launch` and `Column`, and those for `onClick` and the like
 - Kotlin code before the call checks the type of what it's called on, as in `if (a is Row) a.edit()`
-- it's in an anonymous object, it's `super.edit()`, or the parser lost track in the file
+- it's in an anonymous object or a Kotlin extension property and another type has a function with that name, it's
+  `super.edit()`, or the parser lost track in the file
 
 So `not` is also true for calls that aren't clear. To report what a function *doesn't* do, name it outside of the `not`:
 
@@ -640,7 +648,10 @@ not Helper contains call Log
 ```
 
 `mop` can pick the wrong function when a library has one with the same name, because it only reads the project's own code.
-It also doesn't know which files belong to one module or target.
+It doesn't when [the library's function is declared](libraries.md): if both fit and no import decides, neither is picked.
+It also doesn't know which files belong to one module or target. And for arguments of other types, or ones that are more than a
+name, literal or call, such as `show(user.name)`, `mop` only counts them. So it picks the closest function that takes as many, even if
+the types don't fit and the compiler goes on to an extension or a function further out.
 
 - Creating something, as in `Editor()`, isn't a call to a function, and neither is `::edit`.
 - For `val shape: Shape`, `shape.draw()` is to the function in `Shape`, not to one that overrides it.
@@ -873,7 +884,7 @@ A rule that runs into one of these finds too little or too much, and nothing say
   `property` or `parameter` to go with it.
 - **When code runs.** A lambda may run now, later, often or never, and [`runs-before`](#order) doesn't know about rounds
   of a loop.
-- **Most types**, unless they're [clear from the file](#types). Of a library's type aliases, only the name is known,
+- **Most types**, unless they're [clear from the project](#types). Of a library's type aliases, only the name is known,
   unless they're [declared](libraries.md).
 - **Declarations in other files.** `Param has type Type` and `Type named Model` find a class only in the same file. Just
   the conditions [about the whole project](#one-file-or-the-whole-project) go further, such as `typed` for

@@ -45,6 +45,8 @@ struct Known {
     types: AliasIndex = AliasIndex {}
     /// The full names of types and aliases by their last part, only for those that an alias has.
     alias_paths: Map<str, Vec<str>> = Map.new()
+    /// Every part of those names. A type of the project with one can hide an alias.
+    alias_parts: Set<str> = Set.new()
     /// Types that couldn't be read.
     unread_types: Set<str> = Set.new()
     /// The files with something private, by their numbers as `DeclaredIn` has them.
@@ -583,6 +585,9 @@ priv fn Known.add(mut k: Known, move all: Vec<(DeclaredIn, Vec<DeclarationOutlin
         if !n.associated && !n.restricted && k.types.aliases.contains(last) {
             let path = joined(n.package, n.path)
             if listed.insert(path.clone()) {
+                for part in std.text.split(path, ".") {
+                    let _ = k.alias_parts.insert(part.clone())
+                }
                 k.alias_paths.push_entry(last, path)
             }
         }
@@ -805,7 +810,7 @@ pub fn Libraries.result_of(l: Libraries, f: SourceFile, name: str, c: u64) -> Op
     let given = f.given_to(c, false, l)
     let result = ""
     for one in all {
-        if !(if f.lang == .Kotlin { given.fits_kotlin(one.takes) } else { given.fits_swift(one.takes) }) {
+        if !given.fits(f.lang, one.takes) {
             continue
         }
         if one.result.is_empty() || (!result.is_empty() && !k.types.is_same_type(one.result, result, PRIVATE_HOPS)) {
@@ -813,10 +818,16 @@ pub fn Libraries.result_of(l: Libraries, f: SourceFile, name: str, c: u64) -> Op
         }
         result = one.result.clone()
     }
-    if !result.is_empty() && k.given.contains(f.name_in_library(name)) && l.is_someone_elses(f, name, path, c) {
+    if !result.is_empty() && l.comes_with_rules(f, name) && l.is_someone_elses(f, name, path, c) {
         return .Some("")
     }
     .Some(result)
+}
+
+/// Whether a file with declarations has something that `name` could be to, and not only mop's own. Only then does what the
+/// project declares matter.
+pub fn Libraries.comes_with_rules(l: Libraries, f: SourceFile, name: str) -> bool {
+    l.declarations.of(f.lang).given.contains(f.name_in_library(name))
 }
 
 /// What the project could declare that would change the type of a call in this file, as in `in_project`. Few projects
@@ -826,6 +837,9 @@ pub fn Libraries.result_of(l: Libraries, f: SourceFile, name: str, c: u64) -> Op
 pub fn Libraries.doubts(l: Libraries, f: SourceFile, has_calls: bool) -> Vec<(Lang, str)> {
     let out: Set<str> = Set.new()
     let k = l.declarations.of(f.lang)
+    if k.given.len() == 0 {
+        return []
+    }
     // Nothing else gets a type from a call.
     for (kind, type) in [(PROPERTY, TYPE), (FUNCTION, RESULT), (RECEIVER, TYPE)] {
         if kind == RECEIVER && !has_calls {
@@ -840,7 +854,7 @@ pub fn Libraries.doubts(l: Libraries, f: SourceFile, has_calls: bool) -> Vec<(La
             }
             let c = values[0]
             let name = f.entities[c].name.clone()
-            if !k.given.contains(f.name_in_library(name)) || f.has_part(e, type) {
+            if !l.comes_with_rules(f, name) || f.has_part(e, type) {
                 continue
             }
             // When there's no type now, there's none with what the others declare either.
@@ -863,15 +877,33 @@ pub fn Libraries.new(move declarations: Declarations) -> Libraries {
 /// Takes everything that the project has with the names of libraries, from `declared_like`. Nothing of what was known of a
 /// project stays.
 pub fn Libraries.learn(mut l: Libraries, names: Vec<(Lang, str)>) {
-    let all = ProjectNames {}
+    l.in_project = ProjectNames {}
+    l.learn_more(names)
+}
+
+/// Adds to what the project has.
+pub fn Libraries.learn_more(mut l: Libraries, names: Vec<(Lang, str)>) {
     for (lang, name) in names {
         if lang == .Kotlin {
-            all.kotlin.push_entry(last_segment(name), name.clone())
+            l.in_project.kotlin.push_entry(last_segment(name), name.clone())
         } else {
-            all.swift.push_entry(last_segment(name), name.clone())
+            l.in_project.swift.push_entry(last_segment(name), name.clone())
         }
     }
-    l.in_project = move all
+}
+
+/// Whether what's given to a call to `name` fits a function that a file with declarations has, and that this file's imports
+/// say as much about as about one of the project.
+pub fn Libraries.could_give(l: Libraries, f: SourceFile, name: str, given: Arguments) -> bool {
+    if !l.comes_with_rules(f, name) {
+        return false
+    }
+    let k = l.declarations.of(f.lang)
+    let .Some(all) = k.paths.get_view(f.name_in_library(name)) else { return false }
+    all.any({ path =>
+        let is_open = f.imports.any({ i => (i.name.is_empty() && joined(i.path, name) == path) || (f.lang == .Swift && i.path == path) })
+        is_open && k.functions.get_view(path) is .Some(same) && same.any({ one => given.fits(f.lang, one.takes) })
+    })
 }
 
 /// Whether the project declares any of these.
@@ -962,7 +994,7 @@ priv fn known_ones(paths: Vec<str>, is_known: |str| -> bool) -> Vec<str> {
 }
 
 /// Whether this file declares a type with this name.
-priv fn SourceFile.has_type(f: SourceFile, name: str) -> bool {
+pub fn SourceFile.has_type(f: SourceFile, name: str) -> bool {
     for kind in 0..KIND_COUNT {
         if !TYPE_MARKS.has(kind) {
             continue
@@ -1037,7 +1069,7 @@ priv fn SourceFile.any_rival(f: SourceFile, name: str, path: str, c: u64, is_it:
     false
 }
 
-priv fn SourceFile.companion_of(f: SourceFile, type: u64) -> Option<u64> {
+pub fn SourceFile.companion_of(f: SourceFile, type: u64) -> Option<u64> {
     let (from, to) = f.places(OBJECT)
     for place in from..to {
         let e = f.at_place(place)
@@ -1049,7 +1081,7 @@ priv fn SourceFile.companion_of(f: SourceFile, type: u64) -> Option<u64> {
 }
 
 /// Whether a type has a supertype. Going through everything in it takes long when there's a call on each line.
-priv fn SourceFile.extends_something(f: SourceFile, type: u64) -> bool {
+pub fn SourceFile.extends_something(f: SourceFile, type: u64) -> bool {
     let (from, to) = f.places(SUPERTYPE)
     for place in from..to {
         if f.entities[f.at_place(place)].inside() == type {

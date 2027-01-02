@@ -213,7 +213,7 @@ test "what the project declares goes before a library" {
     assert properties_that(typed, swift, [inside.clone(), ("b.swift", "extension B { func currentUser() -> Int { 1 } }")])? == "a"
 }
 
-test "only rules that ask for types need the project, and a file only when that has the same function" {
+test "only rules that ask for types need the project, and a file only when that has a function it calls" {
     let files = declared([("users.kotlin.mop", USERS.clone())])
     let calling = read_code(.Kotlin, "a.kt", "import example.*\nval a = currentUser()", false)
     let other = read_code(.Kotlin, "b.kt", "val a = currentUser()\nval b = listOf(1)", false)
@@ -223,7 +223,8 @@ test "only rules that ask for types need the project, and a file only when that 
         p.run_only([0])
         p.libraries.declarations.read_alone([.Kotlin, .Swift])
         assert p.asks_for_types == asks
-        for (extra, expected) in [("val b = 1", false), ("package app\nfun currentUser() = 1", false), ("fun currentUser() = 1", asks)] {
+        // Which of the functions with that name the calls are to is only looked at later.
+        for (extra, expected) in [("val b = 1", false), ("fun other() = 1", false), ("fun currentUser() = 1", asks)] {
             let files: Vec<SourceFile> = [calling.clone(), other.clone(), read_code(.Kotlin, "c.kt", extra.clone(), false)]
             assert !files.any({ f => p.glance(f, [0], mut Answers.new()).is_needed })
             p.libraries.learn([])
@@ -362,19 +363,6 @@ test "a Swift type from another module needs an import in the declarations" {
     }
     let notes = [u.line for u in Declarations.new(declared(without)).unused()]
     assert notes == [2, 3]
-}
-
-test "a file is searched for declarations when it has one of the names anywhere" {
-    let names: Set<str> = Set.new()
-    for n in ["load", "my name", "größe"] {
-        let _ = names.insert(n.clone())
-    }
-    for code in ["fun load() = 1", "fun /* = */ load()", "fun // {\n load()", "fun `load`()", "val a = \"=\"; val load = 1", "fun A.load()", "load", "fun `my name`()", "val größe = 1", "…load…"] {
-        assert mentions_any(code, names)
-    }
-    for code in ["fun reload() {}\nfun loads() {}\nval load_a = load2", "fun `my  name`()", ""] {
-        assert !mentions_any(code, names)
-    }
 }
 
 /// Everything that calls can use of some declarations, in order. Operators aren't called by their name.

@@ -1,0 +1,189 @@
+namespace mop
+
+// What calls give, as in `val a = load()` where another file declares `load`. Which function a call is to is up to
+// `Program.resolve`. Here is what follows from that for a type comparison, and which names can make a difference to it.
+
+/// Whether a comparison is true of a type that isn't written. The result of each function belongs to its own file, with the
+/// imports and aliases there.
+pub fn Program.inferred_fits(p: Program, a: Atom, f: SourceFile, found: Inferred, wants_result: bool, hops: u64, mut answers: Answers) -> bool {
+    let c = found.pending
+    if c == NONE {
+        return p.known_fits(a, f, found, wants_result, mut answers)
+    }
+    let me = p.number_of(f.path)
+    if hops == 0 || (!answers.is_early && (me == NONE || !answers.may_read(1))) {
+        return p.known_fits(a, f, found, wants_result, mut answers)
+    }
+    let target = if answers.is_early { f.target_here(c, p.libraries, mut answers) } else { p.target_of(f, me, c, me, mut answers) }
+    if target == NONE {
+        if answers.is_early {
+            answers.ask_results(a, f, found)
+            return p.known_fits(a, f, found, wants_result, mut answers)
+        }
+        return p.known_fits(a, f, p.without_target(f, me, found, mut answers), wants_result, mut answers)
+    }
+    let (home, fun) = p.at(f, target)
+    let result = home.type_at_origin(fun, hops, p.libraries)
+    result.goes_through(found.after)
+    if elsewhere(target) is .Some(ref) {
+        answers.within(p.place_of(ref.file())) { mut inner => p.inferred_fits(a, home, result, wants_result, hops - 1, mut inner) }
+    } else {
+        p.inferred_fits(a, home, result, wants_result, hops - 1, mut answers)
+    }
+}
+
+/// What's left of `found` when nothing says which function its call is to. What the file itself says about that is only right
+/// when it couldn't be one from another file.
+priv fn Program.without_target(p: Program, f: SourceFile, me: u64, found: Inferred, mut answers: Answers) -> Inferred {
+    let c = found.pending
+    let called = f.entities[c].name.clone()
+    if p.is_part && p.libraries.comes_with_rules(f, called) {
+        let names = f.names_hiding(called)
+        names.append_move(f.names_behind(head_of(called)))
+        let _ = p.is_sought(f.lang, names, mut answers.sought)
+    }
+    let is_right = found.behind.is_empty() && !answers.is_cut && match p.resolved_in(f, me, c, mut answers) {
+        .Overloaded => true
+        // A library's function starts with a dot. Whether the project has its own is known by now.
+        .Unknown => found.name.starts_with(".") || !p.may_be_to_another(f, me, c)
+        .To(_) | .Ambiguous => false
+    }
+    if is_right { found.clone() } else { Inferred { nullability: found.after } }
+}
+
+/// Whether call `c` could be to a function in another file, when `resolve` couldn't tell.
+priv fn Program.may_be_to_another(p: Program, f: SourceFile, me: u64, c: u64) -> bool {
+    let name = last_segment(f.entities[c].name)
+    let .Some(same) = p.calls.functions.get_view("${f.lang.name()} $name") else { return false }
+    let given = f.given_to(c, false, p.libraries)
+    // A member or an extension could be reached through what a class extends or a lambda is on, and `resolve` couldn't rule it out.
+    same.any({ x =>
+        let package: view str = p.packages[x.file]
+        x.file != me && !x.is_hidden && !x.is_local && given.fits(f.lang, x.takes) &&
+            (x.home != NONE || !x.receiver.is_empty() || f.lang == .Swift || package == f.package || f.names(name, "$package.$name"))
+    })
+}
+
+/// The name of the type of something in file `f`, number `me`, once it's clear which functions the calls it comes from are to.
+/// Otherwise that's empty, also for a function in another file, where the name could mean something else.
+pub fn Program.settled_name(p: Program, f: SourceFile, me: u64, found: Inferred, hops: u64, mut answers: Answers) -> str {
+    let c = found.pending
+    if c == NONE || me == NONE {
+        return found.name.clone()
+    }
+    if hops == 0 {
+        return ""
+    }
+    let .To(target) = p.resolved_in(f, me, c, mut answers) else { return p.without_target(f, me, found, mut answers).name }
+    if target.file() == me { p.settled_name(f, me, f.type_at_origin(target.entity(), 3, p.libraries), hops - 1, mut answers) } else { "" }
+}
+
+/// The same, going by what one file and the libraries say.
+priv fn Program.known_fits(p: Program, a: Atom, f: SourceFile, found: Inferred, wants_result: bool, mut answers: Answers) -> bool {
+    if !wants_result && a.term == NULLABLE && found.nullability == .Always {
+        return true
+    }
+    if found.origin != NONE {
+        return p.type_fits(a, f, found, wants_result, mut answers)
+    }
+    let known: view Known = p.libraries.declarations.of(f.lang)
+    let id = known.alias_named(found.name)
+    if id != NONE {
+        // The library's own code says what it's for, and nothing in the project can change that.
+        let .Some(t) = known.type_of_alias(id, mut answers.types) else { return false }
+        t.nullability = found.nullability
+        return p.leads_to(a, f, NONE, t, wants_result, mut answers)
+    }
+    // A literal has a type without a place, and so do functions that only agree on its name.
+    if wants_result {
+        false
+    } else if a.term != NONE {
+        found.name == "<${a.text}>"
+    } else {
+        !found.name.starts_with("<") && p.is_named(a, f, found.name, mut answers)
+    }
+}
+
+/// The type comparisons in a file that depend on which function calls by one name are to, by their `question_bit`.
+@derive(Copy)
+pub struct ResultAsked {
+    /// The file doesn't say what the call gives, so they aren't true so far.
+    unclear: u64 = 0
+    /// What the file says answers them, unless there's more than one function with the name.
+    answered: u64 = 0
+}
+
+/// Remembers that what `a` says is only right if no other function can be what gives `found`.
+priv fn Answers.ask_results(mut answers: Answers, a: Atom, f: SourceFile, found: Inferred) {
+    let bit = a.question_bit()
+    let calls = found.behind.clone()
+    calls.push(found.pending)
+    for c in calls {
+        for name in f.names_behind(f.entities[c].name) {
+            let known = answers.results.lookup(name) ?? ResultAsked {}
+            if found.name.is_empty() {
+                known.unclear = known.unclear | bit
+            } else {
+                known.answered = known.answered | bit
+            }
+            answers.results.insert(name.clone(), known)
+        }
+    }
+}
+
+/// The files that have the only function which a call in file `n` can be to, going by its name. Checking that one again is
+/// quicker when they're already there.
+pub fn Program.likely_homes(p: Program, n: u64, g: Glance) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for name in g.results.keys_view() {
+        if p.calls.functions.get_view("${g.lang.name()} $name") is .Some(same) && same.len() == 1 && same[0].file != n && !(same[0].gives is .Unclear) {
+            out.push(same[0].file)
+        }
+    }
+    out
+}
+
+/// The comparisons in file `n` that some function in the project could answer differently. `outlook` has which of them any
+/// function with a name could make true, by its key in `Calls.functions`.
+pub fn Program.open_results(p: Program, n: u64, g: Glance, mut outlook: Map<str, u64>) -> u64 {
+    let out: u64 = 0
+    for name in g.results.keys_view() {
+        let one = g.results.lookup(name) ?? ResultAsked {}
+        let key = "${g.lang.name()} $name"
+        let .Some(same) = p.calls.functions.get_view(key) else { continue }
+        if one.answered != 0 && (same.len() > 1 || same[0].file != n) {
+            out = out | one.answered
+        }
+        if one.unclear != 0 {
+            let fits = outlook.lookup(key) ?? NONE
+            if fits == NONE {
+                fits = 0
+                for q in p.questions {
+                    if same.any({ x => p.could_give(q, x, g.lang) }) {
+                        fits = fits | q.question_bit()
+                    }
+                }
+                outlook.insert(key, fits)
+            }
+            out = out | (one.unclear & fits)
+        }
+    }
+    out
+}
+
+/// Whether a comparison could be true of what this function gives, going by what it says itself.
+priv fn Program.could_give(p: Program, a: Atom, one: Signature, lang: Lang) -> bool {
+    match one.gives {
+        .Unclear => false
+        .Inferred => true
+        .Written(name, could_be_null) => {
+            if p.aliases.aliases.contains(name) || p.libraries.declarations.of(lang).alias_paths.contains(name) || a.pattern != NONE {
+                true
+            } else if a.term != NONE {
+                a.term == NULLABLE && could_be_null
+            } else {
+                last_segment(a.text) == name
+            }
+        }
+    }
+}

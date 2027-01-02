@@ -9,7 +9,7 @@ const SEARCHED_AT_ONCE: u64 = 16
 /// rest, and even thousands of them take little memory.
 const KEPT_TEXT: u64 = 4096
 
-/// How many of those go on at the same time. Nearly all of their time goes into opening files, and macOS takes longer for
+/// How many of those searches go on at the same time. Nearly all of their time goes into opening files, and macOS takes longer for
 /// that the more threads do it. On an M5 Pro, 4 are as fast as 10 for 2,000 small files, and take less than half of the
 /// processor time.
 const SEARCHES_AT_ONCE: u64 = 4
@@ -31,8 +31,9 @@ pub fn Running.on(r: Running, path: str, is_asked: bool) -> Vec<u64> {
 pub struct Sources {
     paths: Vec<str>
     reads: Vec<Read>
-    /// When `p` has learned from their glances already, which are gone then.
+    /// When `p` has learned from their glances already, which are gone then. Anything else that it asks for is in `others`.
     learning: Option<Learning> = .None
+    others: Others = Others {}
     /// By `renamed_rivals`.
     rivals: Vec<(Lang, str)> = []
 }
@@ -41,19 +42,37 @@ pub struct Sources {
 pub fn read_for(mut p: Program, place: Place, wanted: Vec<str>, asked: Set<str>, running: Running) -> Sources needs { std.sys.Fs, std.tasks.Tasks } {
     // Files are checked before it's known what the project declares, and some again after that.
     p.libraries.learn([])
-    let first = read_sources(p, place.root, wanted, true, running)
+    p.collects_calls = false
+    p.is_part = p.needs_project() && place.path != place.root && running.from_afar.is_empty()
+    let first = read_sources(mut p, place.root, wanted, true, running)
     if !p.needs_project() || place.path == place.root {
+        // Going by names takes a few rounds, so that's only for when it saves reading most files again.
+        if p.needs_project() && running.from_afar.is_empty() && p.lacking_calls(first).len() > first.len() / 2 && !first.any({ r => r.file is .Some(_) }) {
+            p.is_part = true
+            if learn_by_name(mut p, place, wanted, asked, mut first) is .Some((learning, others)) {
+                return Sources { paths: wanted.clone(), reads: first, learning: .Some(learning), others }
+            }
+            p.libraries.learn([])
+            p.is_part = false
+            p.collects_calls = true
+            first = read_sources(mut p, place.root, wanted, true, running)
+        }
+        p.collect_calls(place.root, mut first)
         let rivals = renamed_rivals(p.libraries.declarations, library_names(first), wanted)
         return Sources { paths: wanted.clone(), reads: first, rivals }
     }
-    // When nothing that depends on others could be found in these files, only type aliases can still change something.
-    if running.from_afar.is_empty() && !first.any({ r => r.file is .Some(_) }) {
-        if learn_types(mut p, place, wanted, asked, mut first) is .Some(learning) {
-            return Sources { paths: wanted.clone(), reads: first, learning: .Some(learning) }
+    // When nothing that depends on others could be found in these files, only names that they ask about can still change
+    // something.
+    if p.is_part && !first.any({ r => r.file is .Some(_) }) {
+        if learn_by_name(mut p, place, wanted, asked, mut first) is .Some((learning, others)) {
+            return Sources { paths: wanted.clone(), reads: first, learning: .Some(learning), others }
         }
         p.libraries.learn([])
-        first = read_sources(p, place.root, wanted, true, running)
+        p.is_part = false
+        p.collects_calls = true
+        first = read_sources(mut p, place.root, wanted, true, running)
     }
+    p.is_part = false
     // Someone can ask about a file that Git ignores, for example.
     let paths = source_paths(Place { root: place.root.clone(), path: place.root.clone(), more: wanted.clone() })
     if p.asks_for_types {
@@ -63,7 +82,7 @@ pub fn read_for(mut p: Program, place: Place, wanted: Vec<str>, asked: Set<str>,
     for i in 0..wanted.len() {
         known.insert(wanted[i].clone(), i)
     }
-    let others = read_sources(p, place.root, [f.clone() for f in paths if !asked.contains(f)], false, running)
+    let others = read_sources(mut p, place.root, [f.clone() for f in paths if !asked.contains(f)], false, running)
     let (done, rest): (Vec<Option<Read>>, Vec<Option<Read>>) = ([.Some(r) for r in move first], [.Some(r) for r in move others])
     let out: Vec<Read> = Vec.with_capacity(paths.len())
     let next: u64 = 0
@@ -77,12 +96,63 @@ pub fn read_for(mut p: Program, place: Place, wanted: Vec<str>, asked: Set<str>,
         }
         out.push(one ?? Read { path: std.path.relative(place.root, f) })
     }
+    p.collect_calls(place.root, mut out)
     let rivals = renamed_rivals(p.libraries.declarations, library_names(out), paths)
     Sources { paths, reads: out, rivals }
 }
 
-priv fn read_sources(p: Program, root: str, paths: Vec<str>, is_asked: bool, running: Running) -> Vec<Read> needs { std.sys.Fs, std.tasks.Tasks } {
-    std.tasks.for_n_bounded(paths.len(), FILES_AT_ONCE, { i => read_source(p, root, paths[i], running.on(paths[i], is_asked), running.anchored) })
+/// How many files to read before looking whether any of them asks what calls give.
+const READ_FIRST: u64 = 64
+
+/// With more files than this, those that may have to be checked again aren't kept for that.
+const KEPT_FILES: u64 = 16
+
+/// Most checks never ask what a call to another file gives, and what files tell about their functions takes a lot of memory. So
+/// that's only collected once something asks. From the files before that, it's only needed for some names, or `collect_calls`
+/// gets it.
+priv fn read_sources(mut p: Program, root: str, paths: Vec<str>, is_asked: bool, running: Running) -> Vec<Read> needs { std.sys.Fs, std.tasks.Tasks } {
+    let out: Vec<Read> = Vec.with_capacity(paths.len())
+    while out.len() < paths.len() {
+        let from = out.len()
+        let count = if p.collects_calls || p.inferred_in.is_empty() { paths.len() - from } else { std.num.min(paths.len() - from, std.num.max(from, READ_FIRST)) }
+        let more = std.tasks.for_n_bounded(count, FILES_AT_ONCE, { i => read_source(p, root, paths[from + i], running.on(paths[from + i], is_asked), running.anchored, p.is_part && paths.len() <= KEPT_FILES) })
+        p.collects_calls = p.collects_calls || more.any({ r => r.glance is .Some(g) && g.may_ask_calls(false) })
+        out.append_move(more)
+    }
+    out
+}
+
+/// The files that didn't tell about all their functions, when something asks what calls give.
+priv fn Program.lacking_calls(p: Program, reads: Vec<Read>) -> Vec<u64> {
+    let has_aliases = reads.any({ r => r.glance is .Some(g) && !g.alias_source.is_empty() })
+    if !reads.any({ r => r.glance is .Some(g) && g.may_ask_calls(has_aliases && !g.asked.is_empty()) }) {
+        return []
+    }
+    [i for i in 0..reads.len() if reads[i].glance is .Some(g) && !g.has_all_calls && p.inferred_in.contains(g.lang)]
+}
+
+/// Reads those files again.
+priv fn Program.collect_calls(mut p: Program, root: str, mut reads: Vec<Read>) needs { std.sys.Fs, std.tasks.Tasks } {
+    let left = p.lacking_calls(reads)
+    let at: u64 = 0
+    for one in move std.tasks.for_n_bounded(left.len(), FILES_AT_ONCE, { i =>
+        let path = reads[left[i]].path.clone()
+        if reads[left[i]].file is .Some(f) { Option.Some(calls_in(f)) } else if read_project_file(std.path.join(root, path), path) is .Some(f) && snapshot_of(f.src) == reads[left[i]].snapshot { Option.Some(calls_in(f)) } else { Option.None }
+    }) {
+        let i = left[at]
+        at += 1
+        if one is .Some(calls) {
+            let glance = std.mem.replace(mut reads[i].glance, .None)
+            if glance is .Some(known) {
+                let g = known
+                g.calls = [calls]
+                reads[i].glance = .Some(g)
+            }
+        } else {
+            reads[i].error_line = 1
+            reads[i].error = CHANGED
+        }
+    }
 }
 
 priv fn library_names(reads: Vec<Read>) -> Vec<LibraryNames> {
@@ -108,11 +178,15 @@ priv fn doubts_in(names: Vec<LibraryNames>) -> Vec<(Lang, str)> {
     out
 }
 
-/// What these files declare with some names. Only those that mention one are parsed.
+/// What these files declare with some names. Only those that could are parsed.
 priv fn rivals_in(files: Vec<str>, lang: Lang, names: Set<str>) -> Vec<(Lang, str)> needs { std.sys.Fs, std.tasks.Tasks } {
     let out: Vec<(Lang, str)> = []
+    let keys: Set<u64> = Set.new()
+    for n in names.items_view() {
+        let _ = keys.insert(name_key(n))
+    }
     for some in move std.tasks.for_n_bounded(files.len(), FILES_AT_ONCE, { i =>
-        if bytes_of(files[i]) is .Some(text) && mentions_any(text, names) && read_project_file(files[i], files[i]) is .Some(f) { f.declared_as(names) } else { [] }
+        if bytes_of(files[i]) is .Some(text) && declared_in(text, lang).any({ n => keys.contains(n) }) && read_project_file(files[i], files[i]) is .Some(f) { f.declared_as(names) } else { [] }
     }) {
         out.append_move(some)
     }
@@ -144,115 +218,224 @@ pub fn Libraries.learn_project(mut l: Libraries, place: Place, paths: Vec<str>) 
     l.learn(rivals)
 }
 
-/// Learns from the files that were asked about, and from the types in others. Nothing when a rule could need more of those.
+/// Learns from the files that were asked about, and from those others that declare a name that matters to them. Nothing when a
+/// rule could need more of those.
 ///
-/// An alias can be in any file, but only in one that says `typealias`. Other types only matter when they can hide one, and
-/// then the file declares its name. So most files don't have to be parsed. The same goes for what the project could declare
-/// instead of something in a library, and one search is for all of that.
-priv fn learn_types(mut p: Program, place: Place, wanted: Vec<str>, asked: Set<str>, mut first: Vec<Read>) -> Option<Learning> needs { std.sys.Fs, std.tasks.Tasks } {
-    let library = library_names(first)
-    let rivals = renamed_rivals(p.libraries.declarations, library, wanted)
-    let sought = Sought { functions: p.libraries.declarations.doubted_names(doubts_in(library), false) }
+/// An alias can be in any file, but only in one that says `typealias`. Functions and other types only matter by their names, also
+/// those that the project declares instead of something in a library. So most files don't have to be parsed. Here that's done for
+/// what the first look at the files asked about. Checking them again can ask for more, see `Others.load`.
+priv fn learn_by_name(mut p: Program, place: Place, paths: Vec<str>, asked: Set<str>, mut first: Vec<Read>) -> Option<(Learning, Others)> needs { std.sys.Fs, std.tasks.Tasks } {
     let glances: Vec<Glance> = []
     let langs: Vec<Lang> = []
+    let names: Vec<str> = []
+    let others = Others { root: place.root.clone() }
+    // The places of the glances in `first`.
+    let places: Vec<u64> = []
+    p.parts = []
+    p.known_names = Set.new()
+    p.collects_calls = false
     for i in 0..first.len() {
         if std.mem.replace(mut first[i].glance, .None) is .Some(g) {
-            if (!g.asked.is_empty() || !g.assumed.is_empty() || !g.library.doubts.is_empty()) && !langs.contains(g.lang) {
-                langs.push(g.lang)
+            let called = g.results.keys_view().to_vec()
+            // What was found in a library only counts when the project doesn't have its own.
+            for (_, name) in g.library.doubts {
+                called.push(last_segment(name))
             }
             for (name, _) in g.assumed {
-                let _ = sought.types.insert(name.clone())
+                called.push(name.clone())
             }
+            let _ = p.is_sought(g.lang, called, mut names)
+            if (!g.asked.is_empty() || !called.is_empty()) && !langs.contains(g.lang) {
+                langs.push(g.lang)
+            }
+            others.all.push(Searched { full: paths[i].clone(), names: std.mem.take(mut g.declares), has_names: true, snapshot: first[i].snapshot, number: glances.len(), has_calls: !g.calls.is_empty(), has_all_calls: g.has_all_calls })
+            places.push(i)
+            others.added.push(first[i].snapshot)
             glances.push(g)
         }
     }
     if langs.is_empty() {
-        return .Some(p.start_learning(move glances, rivals))
+        return .Some((p.start_learning(move glances), others))
     }
-    let everything = source_paths(Place { root: place.root.clone(), path: place.root.clone(), more: [] })
+    let requested = glances.len()
+    let everything = if place.path == place.root { [] } else { source_paths(Place { root: place.root.clone(), path: place.root.clone(), more: [] }) }
     // Kotlin never means a Swift type, or the other way around.
-    let others = [f.clone() for f in everything if !asked.contains(f) && Lang.from_path(f) is .Some(lang) && langs.contains(lang)]
-    let rest: Vec<Unparsed> = []
-    for group in move std.tasks.for_n_bounded(groups_of(others.len()), SEARCHES_AT_ONCE, { g => [search(place.root, others[i], sought) for i in files_in(g, others.len())] }) {
-        for one in move group {
-            match move one {
-                .Types(g) => glances.push(g)
-                .Without(f) => rest.push(f)
-                .Unreadable => {}
+    let left = [f.clone() for f in everything if !asked.contains(f) && Lang.from_path(f) is .Some(lang) && langs.contains(lang)]
+    // Names only matter to an alias once it turns out to change something, and going through all code for them takes a while.
+    others.has_names = !names.is_empty()
+    for group in move std.tasks.for_n_bounded(groups_of(left.len()), SEARCHES_AT_ONCE, { g => [search(left[i], others.has_names) for i in files_in(g, left.len())] }) {
+        others.all.append_move(group)
+    }
+    let by_lang = [NamesOf.new(lang, names) for lang in langs]
+    let rivals: Vec<(Lang, str)> = []
+    let wanted = [i for i in 0..others.all.len() if others.all[i].has_aliases || (!others.all[i].has_all_calls && others.all[i].could_declare(by_lang)) || (p.asks_for_types && others.all[i].could_declare(by_lang))]
+    let at: u64 = 0
+    for one in move std.tasks.for_n_bounded(wanted.len(), FILES_AT_ONCE, { k => look_into(p, place.root, others.all[wanted[k]], by_lang) }) {
+        let i = wanted[at]
+        at += 1
+        match move one {
+            .Ok(.Some((g, more))) => {
+                rivals.append_move(more)
+                let n = others.all[i].number
+                if n == NONE {
+                    others.all[i].number = glances.len()
+                    others.added.push(others.all[i].snapshot)
+                    glances.push(g)
+                } else if !others.all[i].has_all_calls {
+                    // It has those names now, and the ones that it asked about itself are some of them.
+                    glances[n].calls = g.calls
+                }
+                others.all[i].has_calls = true
             }
+            .Ok(.None) => others.all[i].is_gone = true
+            // What's known so far can be wrong, so everything is read again.
+            .Err(_) => return .None
         }
     }
-    let count = glances.len()
+    for n in names {
+        let _ = p.known_names.insert(n.clone())
+    }
     // An ordinary type can hide an alias anywhere along a chain, also a library's that one of the project leads to. Search for
     // all alias and import names once; following the chain here would duplicate the resolver and require another read.
-    let names: Set<str> = Set.new()
+    let hiding: Vec<str> = []
     for g in glances {
-        for n in g.renamed {
-            let _ = names.insert(n.clone())
-        }
+        let all = g.renamed.clone()
         for t in g.type_names {
             if t.alias {
-                let _ = names.insert(last_segment(t.path))
+                all.push(last_segment(t.path))
             }
         }
         for source in g.alias_source {
-            for n in source.assumed(p.libraries.declarations.of(g.lang)) {
-                let _ = names.insert(n.clone())
-            }
+            all.append_move(source.assumed(p.libraries.declarations.of(g.lang)))
         }
-    }
-    // The first search was for these too, so no file that's left declares one.
-    for n in sought.types.items_view() {
-        let _ = names.remove(n)
+        let _ = p.is_sought(g.lang, all, mut hiding)
     }
     // Without the types that could hide an alias, this can only have too many of them.
-    let learning = p.start_learning(move glances, rivals)
-    if p.unsettled.is_empty() {
-        return .Some(learning)
-    }
+    let learning = p.start_learning(move glances, move rivals)
     if !p.left_to_hold().is_empty() {
         // With that alias, a rule could find something that depends on all the others.
         return .None
     }
-    if names.len() == 0 {
-        return .Some(learning)
+    let again = [n for n in 0..requested if p.is_unsettled(n)]
+    if !again.is_empty() && !others.load(mut p, if p.aliases.aliases.len() == 0 { [] } else { hiding }, again) {
+        return .None
     }
-    for group in move std.tasks.for_n_bounded(groups_of(rest.len()), FILES_AT_ONCE, { g => [types_if_named(place.root, rest[i], names) for i in files_in(g, rest.len())] }) {
-        for one in move group {
-            match move one {
-                .Ok(types) => {
-                    if types is .Some(t) {
-                        p.aliases.add(count, t.package, t.type_names)
-                        count += 1
-                    }
-                }
-                // What's known so far can be wrong, so everything is read again.
-                .Err(_) => return .None
+    for n in again {
+        // These don't have to be read again.
+        for f in move std.mem.take(mut first[places[n]].kept) {
+            first[places[n]].file = .Some(f)
+        }
+    }
+    .Some((learning, others))
+}
+
+/// Names that are looked for in the files of one language.
+priv struct NamesOf {
+    lang: Lang
+    names: Set<str> = Set.new()
+    /// The same by `name_key`.
+    keys: Set<u64> = Set.new()
+}
+
+/// Takes those of this language from names such as "kotlin load".
+priv fn NamesOf.new(lang: Lang, all: Vec<str>) -> NamesOf {
+    let out = NamesOf { lang }
+    for one in all {
+        let start = "${lang.name()} "
+        if one.starts_with(start) {
+            let name: view str = one[start.len()..]
+            let _ = out.keys.insert(name_key(name))
+            let _ = out.names.insert(name.to_owned())
+        }
+    }
+    out
+}
+
+/// The files that a check of a part of the project can still need something from.
+pub struct Others {
+    root: str = ""
+    /// Also those that were asked about.
+    all: Vec<Searched> = []
+    /// Whether it's known what they declare.
+    has_names: bool = false
+    /// By `snapshot_of`, for the files that got a number since someone last took these.
+    added: Vec<u64> = []
+}
+
+/// Looks for what the project declares with some names, as in "kotlin load", and lets `p` learn that. What the files with the
+/// numbers in `asking` declare themselves has to be known too before they can ask about calls. False when a file isn't what it
+/// was the first time.
+pub fn Others.load(mut o: Others, mut p: Program, names: Vec<str>, asking: Vec<u64>) -> bool needs { std.sys.Fs, std.tasks.Tasks } {
+    let is_same = true
+    if !names.is_empty() && !o.has_names {
+        o.has_names = true
+        is_same = find_names(mut o.all)
+    }
+    let by_lang = [NamesOf.new(lang, names) for lang in [Lang.Kotlin, Lang.Swift]]
+    let wanted = [i for i in 0..o.all.len() if !o.all[i].is_gone && ((!o.all[i].has_calls && asking.contains(o.all[i].number)) || ((!o.all[i].has_all_calls || p.asks_for_types) && o.all[i].could_declare(by_lang)))]
+    let parts: Vec<Part> = []
+    let found: Vec<u64> = []
+    // Imports can give other names to what these files mean.
+    let renamed: Vec<str> = []
+    let at: u64 = 0
+    for one in move std.tasks.for_n_bounded(wanted.len(), FILES_AT_ONCE, { k => o.all[wanted[k]].part(o.root, by_lang) }) {
+        let i = wanted[at]
+        at += 1
+        match move one {
+            .Ok(.Some((part, more))) => {
+                renamed.append_move(more)
+                parts.push(part)
+                found.push(i)
+            }
+            .Ok(.None) => o.all[i].is_gone = true
+            .Err(_) => {
+                o.all[i].is_gone = true
+                is_same = false
             }
         }
     }
-    .Some(learning)
+    let paths = [part.path.clone() for part in parts]
+    p.learn_part(names, move parts)
+    for k in 0..found.len() {
+        let i = found[k]
+        o.all[i].has_calls = true
+        if o.all[i].number == NONE {
+            o.all[i].number = p.number_of(paths[k])
+            o.added.push(o.all[i].snapshot)
+        }
+    }
+    let next: Vec<str> = []
+    for one in renamed {
+        if !p.known_names.contains(one) && !next.contains(one) {
+            next.push(one.clone())
+        }
+    }
+    (next.is_empty() || o.load(mut p, next, [])) && is_same
 }
 
-/// What the project could declare instead of something in a library.
-priv struct Sought {
-    functions: Vec<(Lang, Set<str>)>
-    types: Set<str> = Set.new()
-}
-
-/// A file without the word `typealias`, or anything that's `Sought`.
-priv struct Unparsed {
+/// What a search found in a file that wasn't asked about.
+priv struct Searched {
     full: str
+    /// What it declares, by `name_key`, once that's asked for.
+    names: Vec<u64> = []
+    /// Whether that's known. A file can already have a number before, because of an alias in it.
+    has_names: bool = false
+    has_aliases: bool = false
     /// Nothing when it has to be read again. Then it has to be the same as `snapshot` says.
     text: Option<std.bytes.Bytes> = .None
+    /// By `snapshot_of`.
     snapshot: u64 = 0
+    /// Its number in the program, once that has learned something from it.
+    number: u64 = NONE
+    /// Whether the program knows its types and imports, and all of its functions.
+    has_calls: bool = false
+    has_all_calls: bool = false
+    /// Whether it can't be read.
+    is_gone: bool = false
 }
 
-priv enum Searched {
-    /// It has aliases.
-    Types(Glance)
-    Without(Unparsed)
-    Unreadable
+priv fn Searched.could_declare(s: Searched, by_lang: Vec<NamesOf>) -> bool {
+    by_lang.any({ one => one.keys.len() > 0 && Lang.from_path(s.full) == .Some(one.lang) && s.names.any({ n => one.keys.contains(n) }) })
 }
 
 /// Opens a file only once, unlike `read_file`. What that refuses can't be read here either.
@@ -260,31 +443,82 @@ pub fn bytes_of(full: str) -> Option<std.bytes.Bytes> needs { std.sys.Fs } {
     try { .Some(std.sys.Fs.read_regular_bounded(full, MAX_FILE)?) } catch { std.sys.IoError { .. } => .None }
 }
 
-priv fn search(root: str, full: str, sought: Sought) -> Searched needs { std.sys.Fs } {
-    let .Some(text) = bytes_of(full) else { return .Unreadable }
-    let functions: Set<str> = Set.new()
-    for (lang, names) in sought.functions {
-        if Lang.from_path(full) == .Some(lang) {
-            functions = names.clone()
-        }
+priv fn search(full: str, wants_names: bool) -> Searched needs { std.sys.Fs } {
+    let (.Some(text), .Some(lang)) = (bytes_of(full), Lang.from_path(full)) else { return Searched { full: full.clone(), is_gone: true } }
+    let out = Searched { full: full.clone(), names: if wants_names { declared_in(text, lang) } else { [] }, has_names: wants_names, has_aliases: std.bytes.find(text, 0, text.len(), "typealias") < text.len() }
+    out.snapshot = snapshot_of(text)
+    if text.len() <= KEPT_TEXT {
+        out.text = .Some(text)
     }
-    let is_sought = (functions.len() > 0 && mentions_any(text, functions)) || (sought.types.len() > 0 && could_declare(text, sought.types))
-    if is_sought || std.bytes.find(text, 0, text.len(), "typealias") < text.len() {
-        return if types_in(root, full, text, functions) is .Some(g) { .Types(g) } else { .Unreadable }
-    }
-    .Without(if text.len() <= KEPT_TEXT { Unparsed { full: full.clone(), text: .Some(text) } } else { Unparsed { full: full.clone(), snapshot: snapshot_of(text) } })
+    out
 }
 
-/// The types in a file, if it could declare one of these names. An error when it isn't what it was.
-priv fn types_if_named(root: str, f: Unparsed, names: Set<str>) -> Result<Option<Glance>, str> needs { std.sys.Fs } {
-    if f.text is .Some(kept) {
-        return .Ok(if could_declare(kept, names) { types_in(root, f.full, kept, Set.new()) } else { .None })
+/// Looks for what all files declare that aren't known yet. False when one of them isn't what it was.
+priv fn find_names(mut others: Vec<Searched>) -> bool needs { std.sys.Fs, std.tasks.Tasks } {
+    let left = [i for i in 0..others.len() if !others[i].is_gone && !others[i].has_names]
+    let at: u64 = 0
+    for group in move std.tasks.for_n_bounded(groups_of(left.len()), FILES_AT_ONCE, { g => [others[left[i]].declares() for i in files_in(g, left.len())] }) {
+        for one in move group {
+            others[left[at]].names = one ?? return false
+            others[left[at]].has_names = true
+            at += 1
+        }
     }
-    let text = bytes_of(f.full) ?? return .Err(f.full.clone())
-    if snapshot_of(text) != f.snapshot {
-        return .Err(f.full.clone())
+    true
+}
+
+priv fn Searched.declares(s: Searched) -> Option<Vec<u64>> needs { std.sys.Fs } {
+    let lang = Lang.from_path(s.full) ?? return .Some([])
+    if s.text is .Some(kept) {
+        return .Some(declared_in(kept, lang))
     }
-    .Ok(if could_declare(text, names) { types_in(root, f.full, text, Set.new()) } else { .None })
+    let text = bytes_of(s.full) ?? return .None
+    if snapshot_of(text) == s.snapshot { .Some(declared_in(text, lang)) } else { .None }
+}
+
+/// Parses a file that was searched. Nothing when it isn't text, and an error when it isn't what it was.
+priv fn Searched.open(s: Searched, root: str) -> Result<Option<SourceFile>, str> needs { std.sys.Fs } {
+    let lang = Lang.from_path(s.full) ?? return .Ok(.None)
+    if s.text is .Some(kept) {
+        return .Ok(.Some(read_code(lang, std.path.relative(root, s.full), kept.to_str() catch { std.Malformed { .. } => return .Ok(.None) }, false)))
+    }
+    let text = bytes_of(s.full) ?? return .Err(s.full.clone())
+    if snapshot_of(text) != s.snapshot {
+        return .Err(s.full.clone())
+    }
+    let code = text.to_str() catch { std.Malformed { .. } => return .Ok(.None) }
+    .Ok(.Some(read_code(lang, std.path.relative(root, s.full), move code, false)))
+}
+
+priv fn names_for(all: Vec<NamesOf>, lang: Lang) -> Set<str> {
+    for one in all {
+        if one.lang == lang {
+            return one.names.clone()
+        }
+    }
+    Set.new()
+}
+
+/// What a file tells the ones that were asked about, and what it declares with these names.
+priv fn look_into(p: Program, root: str, s: Searched, by_lang: Vec<NamesOf>) -> Result<Option<(Glance, Vec<(Lang, str)>)>, str> needs { std.sys.Fs } {
+    let found = s.open(root)?
+    let .Some(f) = found else { return .Ok(.None) }
+    let names = names_for(by_lang, f.lang)
+    let answers = Answers.new()
+    let g = p.glance(f, [], mut answers)
+    g.calls = [calls_in(f, .Some(names.clone()))]
+    .Ok(.Some((g, f.declared_as(names))))
+}
+
+/// What a file says about these names, and the names that its imports give to something else.
+pub fn Searched.part(s: Searched, root: str, by_lang: Vec<NamesOf>) -> Result<Option<(Part, Vec<str>)>, str> needs { std.sys.Fs } {
+    let found = s.open(root)?
+    let .Some(f) = found else { return .Ok(.None) }
+    // Everything was known about the functions of some of them from the start.
+    let names = names_for(by_lang, f.lang)
+    let calls = calls_in(f, .Some(if s.has_all_calls { Set.new() } else { names.clone() }))
+    let part = Part { path: f.path.clone(), package: f.package.clone(), types: if s.number == NONE { type_names(f) } else { [] }, calls, rivals: f.declared_as(names) }
+    .Ok(.Some((part, ["${f.lang.name()} ${i.name}" for i in f.aliases])))
 }
 
 /// How many groups this many files make, and the files in group `g`.
@@ -296,103 +530,12 @@ priv fn files_in(g: u64, count: u64) -> Vec<u64> {
     [i for i in g * SEARCHED_AT_ONCE..std.num.min(count, (g + 1) * SEARCHED_AT_ONCE)]
 }
 
-/// Where the next word of ASCII letters, digits and `_` starts and ends, from byte `from` on. They're the same when there is
-/// none.
-priv fn next_word(text: [u8], from: u64) -> (u64, u64) {
-    let start = from
-    while start < text.len() && !is_plain(text[start]) {
-        start += 1
-    }
-    let end = start
-    while end < text.len() && is_plain(text[end]) {
-        end += 1
-    }
-    (start, end)
-}
-
-priv fn is_plain(c: u8) -> bool {
-    std.text.is_ascii_alnum(c) || c == '_'
-}
-
-/// Whether a name can go on, end or be split at this byte, depending on the language. Only the lexers know which characters
-/// outside ASCII are letters. Swift has names with `$`, and `#if` can come before a name.
-priv fn is_unclear(c: u8) -> bool {
-    c >= 128 || c == '$' || c == '#'
-}
-
-/// Whether one of these names is anywhere in some code, also in a comment. Code that declares one always has it.
-pub fn mentions_any(text: [u8], names: Set<str>) -> bool {
-    for n in names.items_view() {
-        // Names in backticks can have anything in them.
-        let all: [u8] = n
-        if !all.all({ b => is_plain(b) }) && std.bytes.find(text, 0, text.len(), n) < text.len() {
-            return true
-        }
-    }
-    let (from, to) = next_word(text, 0)
-    while from < to {
-        if names.contains(std.text.from_utf8_slice(text[from..to]) catch { std.Malformed { .. } => return true }) {
-            return true
-        }
-        let (start, end) = next_word(text, to)
-        from = start
-        to = end
-    }
-    false
-}
-
-/// Whether some code could declare a type with one of these names. In both languages, the name comes right after one of these
-/// words. Many more files only use the type. A name in backticks can have anything in it, so one that isn't a word could be
-/// any of them. So could one with a character that `is_unclear` in it or next to it.
-priv fn could_declare(text: [u8], names: Set<str>) -> bool {
-    let (from, to) = next_word(text, 0)
-    while from < to {
-        let (start, end) = next_word(text, to)
-        if text[from] >= 'a' && text[from] <= 's' && is_type_word(text[from..to]) {
-            // There can be a comment before the name, and Kotlin has a name for a companion without one.
-            if std.bytes.find_byte(text, to, start, '/') < start || names.contains("Companion") {
-                return true
-            }
-            if text[to..start].any({ c => is_unclear(c) }) || (end < text.len() && is_unclear(text[end])) {
-                return true
-            }
-            if std.bytes.find_byte(text, to, start, '`') < start && (text[start - 1] != '`' || end == text.len() || text[end] != '`') {
-                return true
-            }
-            let name = std.text.from_utf8_slice(text[start..end]) catch { std.Malformed { .. } => return true }
-            if names.contains(name) {
-                return true
-            }
-        }
-        from = start
-        to = end
-    }
-    false
-}
-
-priv fn is_type_word(word: [u8]) -> bool {
-    ["class", "interface", "object", "enum", "struct", "protocol", "actor", "associatedtype"].any({ w => w.len() == word.len() && std.bytes.find(word, 0, word.len(), w) == 0 && !word.is_empty() })
-}
-
-/// What a file tells others about types and about these functions, or nothing when it can't be read.
-priv fn types_in(root: str, full: str, code: std.bytes.Bytes, functions: Set<str>) -> Option<Glance> {
-    let .Some(lang) = Lang.from_path(full) else { return .None }
-    let text = code.to_str() catch { std.Malformed { .. } => return .None }
-    let f = read_code(lang, std.path.relative(root, full), move text, false)
-    let g = Glance { path: f.path.clone(), lang, package: f.package.clone(), uses: FileUses {}, calls: [], finds: [], unsure: [], is_needed: false }
-    g.type_names = type_names(f)
-    g.library.declares = f.declared_as(functions)
-    g.renamed = [a.name.clone() for a in f.aliases]
-    if alias_source(f) is .Some(source) {
-        g.alias_source.push(source)
-    }
-    .Some(g)
-}
-
 /// Tells whether a file still has the same code. What's known about it has places in that code.
 pub fn snapshot_of(text: [u8]) -> u64 {
     std.hash.xxh64(text, 0)
 }
+
+const CHANGED: str = "the file changed during the check"
 
 /// The files that were read once, for reading some of them again.
 pub struct Snapshots {
@@ -401,6 +544,16 @@ pub struct Snapshots {
     all: Vec<u64> = []
     /// Why each file that was needed again couldn't be used, by its number.
     failed: Map<u64, str> = Map.new()
+    /// Whether one that has no number yet wasn't the same either.
+    is_changed: bool = false
+}
+
+/// Lets `p` hold the files with these numbers that it doesn't yet.
+pub fn Snapshots.hold(mut s: Snapshots, mut p: Program, numbers: Vec<u64>) needs { std.sys.Fs, std.tasks.Tasks } {
+    let paths = p.missing(numbers)
+    for f in move s.read_again([(p.number_of(f), f.clone()) for f in paths]) {
+        p.hold(f)
+    }
 }
 
 /// Reads files again, given by their numbers, and leaves out those that aren't what they were. `failed` has why.
@@ -422,5 +575,5 @@ pub fn Snapshots.read_again(mut s: Snapshots, paths: Vec<(u64, str)>) -> Vec<Sou
 /// File number `n`, or why it can't be used.
 pub fn Snapshots.same_file(s: Snapshots, n: u64, path: str) -> Result<SourceFile, str> needs { std.sys.Fs } {
     let .Some(f) = read_project_file(std.path.join(s.root, path), path) else { return .Err("couldn't read the file again") }
-    if snapshot_of(f.src) == s.all[n] { .Ok(f) } else { .Err("the file changed during the check") }
+    if snapshot_of(f.src) == s.all[n] { .Ok(f) } else { .Err(CHANGED) }
 }

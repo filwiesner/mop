@@ -583,7 +583,7 @@ test "a file that can't be read again is only asked for once" {
 }
 
 test "what a call is to can be ambiguous or unknown" {
-    for (code, found) in [("func edit(a: Stop) {}\nfunc edit(a: Route) {}\nfunc go() { edit(a: b) }", Resolution.Ambiguous), ("func edit() {}\nfunc go() { b.edit() }", Resolution.Unknown), ("func go() { edit() }", Resolution.Unknown), ("func edit() {}\nfunc go() { edit() }", Resolution.To(Ref.new(0, 0)))] {
+    for (code, found) in [("func edit(a: Stop) {}\nfunc edit(a: Route) {}\nfunc go() { edit(a: b) }", Resolution.Overloaded), ("func edit() {}\nfunc go() { b.edit() }", Resolution.Unknown), ("func go() { edit() }", Resolution.Unknown), ("func edit() {}\nfunc go() { edit() }", Resolution.To(Ref.new(0, 0)))] {
         let p = Program.link(parse_definitions("matcher t(Call) {\nreason \"r\"\nwhen { Call calls Helper }\n}")?)?
         let f = read_code(.Swift, "a.swift", code.clone(), false)
         p.learn([f.clone()])

@@ -1,0 +1,608 @@
+namespace mop
+
+test "only files that could declare something a call needs are parsed" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.with_prefix("mop")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = portable(dir.path())
+        let use = std.path.join(root, "Use.kt")
+        std.sys.Fs.make_dir_all(std.path.join(root, ".mop"))?
+        for i in 0..40 {
+            std.sys.write_text(std.path.join(root, "Other$i.kt"), "// payload, and load too\nclass C$i { fun other(): Int = load()\ncompanion object }")?
+        }
+        std.sys.write_text(std.path.join(root, "Base.kt"), "open class Base : Root()")?
+        std.sys.write_text(std.path.join(root, "Root.kt"), "open class Root { fun load() = make() }")?
+        std.sys.write_text(use, "")?
+        let place = locate(root, "Use.kt")?
+        let cases: Vec<(str, Vec<str>)> = [
+            ("val item = missing()", [])
+            ("fun unrelated() { println(1) }\nclass A { val item = missing() }", [])
+            ("class A : Base() {\nfun unrelated() { println(1) }\nval item = load()\n}", ["Api.kt", "Base.kt", "Root.kt"])
+            ("class A {\ncompanion object { val item = make() }\n}", ["Api.kt"])
+            ("private fun other(): String = \"\"\nval item = other()", [])
+        ]
+        // `unused` calls what all the others declare, which nothing asks about.
+        std.sys.write_text(std.path.join(root, "Api.kt"), "fun make(): String = \"\"\nfun unused(c: C1) = c.other()")?
+        for (code, needed) in cases {
+            std.sys.write_text(use, code)?
+            let p = Program.link(parse_definitions(rules_for(["Found is property\nFound typed \"String\""]))?)?
+            let found = scan(p, place, [], false)?
+            assert found.hits.len() == (if code.contains("item = missing") { 0 } else { 1 })
+            let read = found.needed.clone()
+            read.sort()
+            if read != needed {
+                let _ = dbg("$code needs ${std.text.join(read, " ")}")
+            }
+            assert read == needed
+        }
+    }
+}
+
+test "a call goes through every file in between, whatever part of the project is checked" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let files: Vec<(str, str)> = [("app/Use.kt", "val item = relay()"), ("app/Relay.kt", "fun relay() = load()"), ("Api.kt", "fun load(): String = \"\"")]
+        assert same_either_way(files, ["Found is property\nFound typed \"String\"", "Found is property\nnot Found typed \"String\"", "Found is function\nFound returns \"String\""])? == [
+            "app/Use.kt:1", "", "Api.kt:1 app/Relay.kt:1"
+        ]
+    }
+}
+
+test "what a call gives follows the overload that the call is to" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let conditions = ["Found is property\n$c" for c in ["Found typed \"String\"", "not Found typed \"String\"", "Found typed \"Boolean\"", "not Found typed \"Boolean\""]]
+        for (ext, api, other, use) in [
+            ("kt", "fun pick(x: Int): String = \"\"\nfun relay() = pick(\"x\")", "fun pick(x: String): Boolean = true", "val")
+            ("swift", "func pick(_ x: Int) -> String { \"\" }\nfunc relay() -> Boolean { pick(\"x\") }", "func pick(_ x: String) -> Boolean { true }", "let")
+        ] {
+            let files: Vec<(str, str)> = [("Use.$ext", "$use item = relay()"), ("Api.$ext", api.clone()), ("Other.$ext", other.clone())]
+            assert same_either_way(files, conditions)? == ["", "Use.$ext:1", "Use.$ext:1", ""]
+            // The same where the overload that doesn't fit is next to the call.
+            let near: Vec<(str, str)> = [("Api.$ext", "${api.lines()[0]}\n$use item = pick(\"x\")"), ("Other.$ext", other.clone())]
+            assert same_either_way(near, conditions)? == ["", "Api.$ext:2", "Api.$ext:2", ""]
+            // Both fit, so nobody knows.
+            let both: Vec<(str, str)> = [("Api.$ext", "${api.lines()[0]}\n$use item = pick(other)"), ("Other.$ext", other.clone())]
+            assert same_either_way(both, conditions)? == ["", "Api.$ext:2", "", "Api.$ext:2"]
+        }
+    }
+}
+
+test "a member that a call needs is found through what its type extends" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let files: Vec<(str, str)> = [
+            ("app/Screen.kt", "class Screen(val repo: Repo) : Base() {\nval a = load()\nval b = repo.fetch()\nfun show() { scoped { val c = load() } }\n}")
+            ("app/Repo.kt", "interface Repo : Source")
+            ("lib/Source.kt", "interface Source { fun fetch(): Label }")
+            ("lib/Base.kt", "open class Base : Root()\nclass Scope { fun load(): Int = 1 }")
+            ("lib/Root.kt", "open class Root { fun load(): Label = \"\" }")
+            ("lib/Types.kt", "typealias Label = String")
+            ("lib/Scoped.kt", "fun scoped(block: Scope.() -> Unit) {}")
+            ("lib/Free.kt", "fun load(): Int = 1")
+        ]
+        assert same_either_way(files, ["Found is property\nFound typed \"String\"", "Found is property\nFound typed \"Int\""])? == ["app/Screen.kt:2 app/Screen.kt:3", ""]
+    }
+}
+
+test "an unrelated file doesn't change what's known about a library's type" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let condition: Vec<str> = ["Found is property\nFound typed \"String\""]
+        let use = ("app/Use.kt", "fun Lib.go() { val item = load() }")
+        let api = ("lib/Api.kt", "fun load(): String = \"\"")
+        // `Lib` could extend `Other`, which is from a library too. Whether `Mine` is there says nothing about that.
+        let library: Vec<(str, str)> = [use.clone(), api.clone(), ("lib/Other.kt", "fun Other.load(): Int = 1"), ("lib/Mine.kt", "class Mine : Lib()")]
+        assert same_either_way(library, condition)? == [""]
+        // It can't extend a class of this project.
+        let own: Vec<(str, str)> = [use.clone(), api.clone(), ("lib/Repo.kt", "fun Repo.load(): Int = 1"), ("lib/Mine.kt", "class Mine : Lib()\nclass Repo")]
+        assert same_either_way(own, condition)? == ["app/Use.kt:1"]
+    }
+}
+
+test "what a companion inherits is found through its class" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        for name in ["", "Factory "] {
+            let files: Vec<(str, str)> = [
+                ("app/Use.kt", "val item = Screen.load()")
+                ("app/Inside.kt", "class Inside {\ncompanion object $name: Middle() {\nval own = load()\n}\n}")
+                ("lib/Screen.kt", "class Screen {\ncompanion object $name: Middle()\n}")
+                ("lib/Middle.kt", "open class Middle : Base()")
+                ("lib/Base.kt", "open class Base { fun load(): String = \"\" }")
+            ]
+            assert same_either_way(files, ["Found is property\nFound typed \"String\""])? == ["app/Inside.kt:3 app/Use.kt:1"]
+        }
+    }
+}
+
+test "a type comparison confined to parameters doesn't need function signatures" {
+    let f = read_code(.Kotlin, "Use.kt", "fun f(x: String) = load()", false)
+    for condition in ["Param is parameter\nParam typed \"String\"", "Fun is function\nFun has parameter Param\nParam returns \"String\""] {
+        let p = Program.link(parse_definitions("rule team.text {\nfiled 2026-12-31\nreason \"r\"\nwhen kotlin {\n$condition\n}\ninfo at Param \"m\"\nkotlin { bad \"x\" }\n}")?)?
+        p.run_only([0])
+        assert p.glance(f, [0], mut Answers.new()).calls.is_empty()
+    }
+}
+
+test "a pending local expression body doesn't bypass a better overload in another file" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let files: Vec<(str, str)> = [
+            ("app/Use.kt", "fun pick(x: Int) = load()\nval item = pick(\"x\")")
+            ("api/Api.kt", "fun load(): String = \"\"\nfun pick(x: String): Boolean = true")
+        ]
+        assert same_either_way(files, ["Found is property\n$c" for c in [
+            "Found typed \"Boolean\"", "Found typed \"String\"", "not Found typed \"Boolean\"", "not Found typed \"String\""
+        ]])? == ["app/Use.kt:2", "", "", "app/Use.kt:2"]
+    }
+}
+
+test "a safe call stays nullable through whitespace and an unknown library result" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let files: Vec<(str, str)> = [
+            ("app/Use.kt", "val label = clean(null)\nfun f(repo: Repo?) {\nval a = repo?.fetch()\nval b = repo?. fetch()\n}")
+            ("api/Api.kt", "fun clean(s: String?) = s?.trim()\nclass Repo { fun fetch(): String = \"\" }")
+        ]
+        assert same_either_way(files, ["Found is property\n$c" for c in [
+            "Found typed nullable", "not Found typed nullable", "Found typed \"String\"", "Found returns nullable"
+        ]])? == ["app/Use.kt:1 app/Use.kt:3 app/Use.kt:4", "", "app/Use.kt:3 app/Use.kt:4", ""]
+    }
+}
+
+test "a call behind a successful alias comparison also works in a single-file scan" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let files: Vec<(str, str)> = [
+            ("app/Use.kt", "fun show(x: Label) {\nval item = load()\n}")
+            ("lib/Types.kt", "typealias Label = String")
+            ("lib/Api.kt", "fun load(): Int = 1")
+        ]
+        let prefix = "Fun is function\nFun has parameter Param\nParam typed \"String\"\nFun contains property Found\n"
+        assert same_either_way(files, ["${prefix}Found typed \"Int\"", "${prefix}not Found typed \"Int\""])? == ["app/Use.kt:2", ""]
+    }
+}
+
+test "a local overload of another arity doesn't hide the imported result" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let files: Vec<(str, str)> = [
+            ("Use.kt", "package app\nimport api.load\nfun load(x: Int): Int = x\nval item = load()")
+            ("Api.kt", "package api\nfun load(): String = \"\"")
+        ]
+        assert same_either_way(files, ["Found is property\nFound typed \"String\""])? == ["Use.kt:4"]
+    }
+}
+
+test "a Kotlin call and its copy keep the result type from the declaring file" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let files: Vec<(str, str)> = [
+            ("app/Use.kt", "package app\nimport api.load as fetch\nimport api.make\ntypealias Label = Int\nval item = fetch()\nval copy = item\nval callback = make()\nval saved = callback")
+            ("lib/Functions.kt", "package api\nfun load(): Label = null\nfun make(): () -> Label = { null }")
+            ("lib/Types.kt", "package api\ntypealias Label = String?")
+        ]
+        check_call_results(files, "app/Use.kt:5 app/Use.kt:6", "app/Use.kt:7 app/Use.kt:8")?
+    }
+}
+
+test "a Swift call and its copy keep the result type from the declaring file" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let files: Vec<(str, str)> = [
+            ("app/Use.swift", "let item = fetch()\nlet copy = item\nlet callback = make()\nlet saved = callback")
+            ("lib/Functions.swift", "func fetch() -> Label { nil }\nfunc make() -> () -> Label { { nil } }")
+            ("lib/Types.swift", "typealias Label = String?")
+        ]
+        check_call_results(files, "app/Use.swift:1 app/Use.swift:2", "app/Use.swift:3 app/Use.swift:4")?
+    }
+}
+
+priv fn check_call_results(files: Vec<(str, str)>, values: str, callbacks: str) needs { std.sys.Fs, std.sys.Env, std.tasks.Tasks } fails { Stop, Problem, BadDefinition, std.sys.IoError, std.Malformed } {
+    let found = same_either_way(files, ["Found is property\n$c" for c in [
+        "Found typed \"Label\"", "Found typed \"String\"", "Found typed nullable", "Found typed \"Int\""
+        "Found typed function-type", "Found returns \"String\"", "Found returns nullable"
+        "not Found typed nullable", "Found is nullable", "Found has type Type"
+    ]])?
+    assert found == [
+        values.clone(), values.clone(), values.clone(), ""
+        callbacks.clone(), callbacks.clone(), callbacks.clone(), callbacks.clone(), "", ""
+    ]
+}
+
+test "Kotlin expression bodies carry listOf across files with a bounded number of calls" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let files: Vec<(str, str)> = [
+            ("app/Use.kt", "val direct = items()\nval forwarded = relay()\nval distant = eight()")
+            ("lib/Odd.kt", "fun items() = listOf(1)\nfun three() = relay()\nfun five() = four()\nfun seven() = six()")
+            ("lib/Even.kt", "fun relay() = items()\nfun four() = three()\nfun six() = five()\nfun eight() = seven()")
+        ]
+        assert same_either_way(files, [
+            "Found is property\nFound typed \"List\""
+            "Found is property\nnot Found typed \"List\""
+            "Found is function\nFound named \"relay\"\nFound returns \"List\"\nnot Found has result Result"
+        ])? == ["app/Use.kt:1 app/Use.kt:2", "app/Use.kt:3", "lib/Even.kt:1"]
+    }
+}
+
+test "a cycle across Kotlin files leaves the call result unknown" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let files: Vec<(str, str)> = [
+            ("A.kt", "fun first() = second()\nval item = first()")
+            ("B.kt", "fun second() = first()")
+        ]
+        assert same_either_way(files, ["Found is property\nFound typed /.+/", "Found is function\nFound returns /.+/"])? == ["", ""]
+    }
+}
+
+test "ambiguous, private and inapplicable functions give no project result" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        for (ext, a, b, binding) in [
+            ("kt", "fun pick(x: Int): String = \"\"\nprivate fun hidden(): String = \"\"\nfun needs(x: Int): String = \"\"", "fun pick(x: String): Int = 0", "val")
+            ("swift", "func pick(_ x: Int) -> String { \"\" }\nprivate func hidden() -> String { \"\" }\nfunc needs(_ x: Int) -> String { \"\" }", "func pick(_ x: String) -> Int { 0 }", "let")
+        ] {
+            let files: Vec<(str, str)> = [
+                ("A.$ext", a.clone()), ("B.$ext", b.clone())
+                ("Use.$ext", "$binding one = pick(unknown)\n$binding two = hidden()\n$binding three = needs()\n$binding four = other.pick(1)\n$binding five = pick(1)")
+            ]
+            assert same_either_way(files, ["Found is property\nFound typed /.+/", "Found is property\nnot Found typed \"String\""])? == [
+                "Use.$ext:5", "Use.$ext:1 Use.$ext:2 Use.$ext:3 Use.$ext:4"
+            ]
+        }
+    }
+}
+
+test "a call on a known receiver keeps optional chaining and Swift binding" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        for (ext, functions, use) in [
+            ("kt", "class Repo { fun fetch(): String = \"\" }", "fun f(repo: Repo, other: Repo?) {\nval x = repo.fetch()\nval y = other?.fetch()\n}")
+            ("swift", "struct Repo { func fetch() -> String { \"\" } }", "func f(repo: Repo, other: Repo?) {\nlet x = repo.fetch()\nlet y = other?.fetch()\nif let z = other?.fetch() {}\n}")
+        ] {
+            let files: Vec<(str, str)> = [("Use.$ext", use.clone()), ("Repo.$ext", functions.clone())]
+            assert same_either_way(files, ["Found is property\nFound typed \"String\"", "Found is property\nFound typed nullable"])? == [
+                if ext == "kt" { "Use.kt:2 Use.kt:3" } else { "Use.swift:2 Use.swift:3 Use.swift:4" }, "Use.$ext:3"
+            ]
+        }
+    }
+}
+
+test "a call in another file can be to a library, unless the project has its own" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.with_prefix("mop")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = portable(dir.path())
+        let lib: Vec<(str, str)> = [("lib.kotlin.mop", "package lib\nclass User\ntypealias Member = User\nfun currentUser(): User\nfun member(): Member\nobject Session { typealias Owner = User\nfun current(): User }")]
+        for (use, api, other, type, is_found) in [
+            ("val x = load()", "import lib.*\nfun load() = currentUser()", "val y = 1", "lib.User", true)
+            ("val x = load()", "import lib.*\nfun load() = currentUser()", "fun currentUser(): Int = 1", "lib.User", false)
+            ("val x = load()", "import lib.*\nfun load() = currentUser()", "fun currentUser(): Int = 1", "Int", true)
+            ("val x = load()", "import lib.*\nfun load() = currentUser()", "val currentUser = { 1 }", "lib.User", false)
+            ("val x = load()", "import lib.*\nfun load() = member()", "class Member", "lib.User", true)
+            ("val x = load()", "import lib.*\nfun load() = Session.current()", "val y = 1", "lib.User", true)
+            ("val x = load()", "import lib.*\nfun load() = Session.current()", "object Session", "lib.User", false)
+            // What the other file calls a library's type or function is up to its own imports.
+            ("val x = load()", "import lib.*\nfun load(): Member = y", "val y = 1", "lib.User", true)
+            ("val x = load()", "import lib.*\nfun load(): Member = y", "class Member", "lib.User", false)
+            ("val x = load()", "import lib.*\nfun load(): Session.Owner = y", "val y = 1", "lib.User", true)
+            ("val x = load()", "import lib.*\nfun load(): Session.Owner = y", "class Session", "lib.User", false)
+            ("val x = load()", "fun load(): Member = y", "val y = 1", "lib.User", false)
+            ("val x = Item().load()", "import lib.currentUser as me\nclass Item : Base() { fun load() = me() }", "open class Base", "lib.User", true)
+            ("val x = Item().load()", "import lib.currentUser as me\nclass Item : Base() { fun load() = me() }", "open class Base { fun me(): Int = 1 }", "lib.User", false)
+            // The same function in the file that's checked.
+            ("import lib.*\nval x = currentUser()", "val y = 1", "fun currentUser(): Int = 1", "Int", true)
+            ("import lib.*\nval x = currentUser()", "val y = 1", "fun currentUser(): Int = 1", "lib.User", false)
+            ("import lib.currentUser\nval x = currentUser()", "val y = 1", "fun currentUser(): Int = 1", "lib.User", true)
+            ("import lib.*\nval x = currentUser()", "val y = 1", "fun currentUser(a: Int): Int = 1", "Int", false)
+        ] {
+            let files: Vec<(str, str)> = [("a.kt", "package app\n$use"), ("b.kt", "package app\n$api"), ("c.kt", "package app\n$other")]
+            for (condition, expected) in [("Found typed \"$type\"", is_found), ("not Found typed \"$type\"", !is_found)] {
+                let said = found_everywhere(root, "Found is property\nFound named \"x\"\n$condition", "", lib, files)?
+                if said.is_empty() == expected {
+                    let _ = dbg("$use | $api | $other | $condition: $said")
+                }
+                assert said.is_empty() != expected
+            }
+        }
+        // The folder has the function, but not the type that hides what it gives.
+        for (other, is_user) in [("val y = 1", true), ("class Member", false)] {
+            let said = found_everywhere(root, "Found is property\nFound named \"x\"\nFound typed \"lib.User\"", "", lib, [("a.kt", "package app\nval x = load()"), ("b.kt", "package app\nimport lib.*\nfun load(): Member = y"), ("../other/c.kt", "package app\n$other")])?
+            assert said.is_empty() != is_user
+        }
+        std.sys.Fs.remove_tree(std.path.join(root, "other"))?
+        let swift: Vec<(str, str)> = [("Lib.swift.mop", "struct User {}\ntypealias Member = User\nfunc currentUser() -> User")]
+        for (api, other, is_user) in [("func load() -> Member { y }", "let y = 1", true), ("func load() -> Member { y }", "struct Member {}", false)] {
+            let said = found_everywhere(root, "Found is property\nFound named \"x\"\nFound typed \"Lib.User\"", "", swift, [("a.swift", "let x = load()"), ("b.swift", "import Lib\n$api"), ("c.swift", other.clone())])?
+            assert said.is_empty() != is_user
+        }
+    }
+}
+
+/// Conditions that say what type `name` has: a `String`, `Int`, `Boolean` or `Double`, and not any of those.
+priv fn types_asked(name: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for type in ["String", "Int", "Boolean", "Double"] {
+        out.push("Found is property\nFound named \"$name\"\nFound typed \"$type\"")
+        out.push("Found is property\nFound named \"$name\"\nnot Found typed \"$type\"")
+    }
+    out
+}
+
+/// Which of those are true when its type is `type`, or nothing when that isn't known.
+priv fn answers_for(type: str, at: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for one in ["String", "Int", "Boolean", "Double"] {
+        out.push(if one == type { at.clone() } else { "" })
+        out.push(if one == type { "" } else { at.clone() })
+    }
+    out
+}
+
+test "what this file says about an argument doesn't rule out an overload before its own call is settled" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        for (use, api, type) in [
+            ("fun pick(x: Int = 0): String = \"\"\nfun pick(x: Boolean): Boolean = x\nval a = pick()\nval item = convert(a)", "fun pick(): Int = 1\nfun convert(x: String): Boolean = true\nfun convert(x: Int): Double = 1.0", "")
+            // Also when nothing else has a `pick`. What a call gives never rules anything out.
+            ("fun pick(x: Int = 0): String = \"\"\nfun pick(x: Boolean): Boolean = x\nval a = pick()\nval item = convert(a)", "fun convert(x: String): Boolean = true\nfun convert(x: Int): Double = 1.0", "")
+            // What's written does.
+            ("fun f() {}\nfun g() {}\nval a: String = pick()\nval item = convert(a)", "fun convert(x: String): Boolean = true\nfun convert(x: Int): Double = 1.0", "Boolean")
+            ("fun f() {}\nfun g() {}\nfun h() {}\nval item = convert(1)", "fun convert(x: String): Boolean = true\nfun convert(x: Int): Double = 1.0", "Double")
+            // The result of a function in another file can be known only there.
+            ("fun f() {}\nfun g() {}\nval a = pick()\nval item = convert(a)", "fun pick() = other()\nfun other() = 1\nfun convert(x: String): Boolean = true\nfun convert(x: Int): Double = 1.0", "")
+        ] {
+            for folder in ["", "app/"] {
+                let files: Vec<(str, str)> = [("${folder}Use.kt", use.clone()), ("lib/Api.kt", api.clone())]
+                let found = same_either_way(files, types_asked("item"))?
+                assert found == answers_for(type, "${folder}Use.kt:4")
+            }
+        }
+        // Calls that rules follow go by the same.
+        let wrong = "rule team.r {\nfiled 2026-12-31\nreason \"r\"\nwhen {\nCall is call\nCall calls Target\nTarget is function\nTarget returns \"Boolean\"\n}\ninfo at Call \"m\"\nkotlin { bad \"x\" }\n}"
+        let p = Program.link(parse_definitions(wrong)?)?
+        p.run_only([0])
+        let files: Vec<SourceFile> = [
+            read_code(.Kotlin, "Use.kt", "fun pick(x: Int = 0): String = \"\"\nval a = pick()\nval item = convert(a)", false)
+            read_code(.Kotlin, "Api.kt", "fun pick(): Int = 1\nfun convert(x: String): Boolean = true\nfun convert(x: Int): Double = 1.0", false)
+        ]
+        p.learn(files)
+        assert p.run(0, files[0]).is_empty()
+    }
+}
+
+test "a call through a function in the same file still depends on what that one calls" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        for more in ["", "\nval unrelated = another()"] {
+            for (ext, use, api) in [
+                ("kt", "fun pick(x: Int = 0): String = \"\"\nfun relay() = pick()\nval item = relay()$more", "fun pick(): Boolean = true\nfun another(): Boolean = false")
+                ("kt", "class A { fun pick(x: Int = 0): String = \"\" }\nfun relay() = pick()\nval item = relay()$more", "fun pick(): Boolean = true\nfun another(): Boolean = false")
+                ("swift", "func pick(_ x: Int) -> String { \"\" }\nlet relay = pick(\"\")\nlet item = relay${more.replace("val", "let")}", "func pick(_ x: String) -> Boolean { true }\nfunc another() -> Boolean { false }")
+            ] {
+                let files: Vec<(str, str)> = [("app/Use.$ext", use.clone()), ("lib/Api.$ext", api.clone())]
+                let found = same_either_way(files, types_asked("item"))?
+                assert found == answers_for("Boolean", "app/Use.$ext:3")
+            }
+        }
+    }
+}
+
+test "a library's function and the project's are both possible when no import decides" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.with_prefix("mop")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = portable(dir.path())
+        let lib: Vec<(str, str)> = [("lib.kotlin.mop", "package lib\nclass User\nfun pick(x: String): User")]
+        for (use, other, type) in [
+            ("import lib.*\nimport other.*\nval x = pick(\"x\")", "package other\nfun pick(x: Any): Int = 1", "")
+            ("import lib.*\nimport other.*\nval x = pick()", "package other\nfun pick(): Int = 1", "Int")
+            // Only the name is compared here, so the project's could still be meant.
+            ("import lib.*\nimport other.*\nval x = pick(\"x\")", "package other\nfun pick(): Int = 1", "")
+            ("import lib.*\nimport other.pick\nval x = pick(\"x\")", "package other\nfun pick(x: Any): Int = 1", "Int")
+            ("import lib.pick\nimport other.*\nval x = pick(\"x\")", "package other\nfun pick(x: Any): Int = 1", "lib.User")
+            ("import lib.*\nval x = pick(\"x\")", "package app\nfun pick(x: Any): Int = 1", "Int")
+        ] {
+            for asked in ["Int", "lib.User"] {
+                for (condition, expected) in [("Found typed \"$asked\"", asked == type), ("not Found typed \"$asked\"", asked != type)] {
+                    let said = found_everywhere(root, "Found is property\nFound named \"x\"\n$condition", "", lib, [("a.kt", "package app\n$use"), ("b.kt", other.clone())])?
+                    if said.is_empty() == expected {
+                        let _ = dbg("$use | $other | $condition: $said")
+                    }
+                    assert said.is_empty() != expected
+                }
+            }
+        }
+    }
+}
+
+test "a declaration is found however it's laid out, and a companion through its own name" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let cases: Vec<Vec<(str, str)>> = [
+            [("app/Use.kt", "class Repo\nval item = Repo().load()"), ("lib/Api.kt", "fun Repo\n    .load(): String = \"\"")]
+            [("app/Use.kt", "class Repo\nval item = Repo().load()"), ("lib/Api.kt", "fun Repo // one\n\n    /* two */ .load(): String = \"\"")]
+            [("app/Use.kt", "class Repo\nval item = Repo().load()"), ("lib/Api.kt", "fun\n    Repo\n    .\n    load(): String = \"\"")]
+            [("app/Use.kt", "import api.Screen.Factory as F\nval item = F.load()"), ("api/Screen.kt", "package api\nclass Screen { companion object Factory : Middle() }"), ("api/Middle.kt", "package api\nopen class Middle : Base()"), ("lib/Base.kt", "package api\nopen class Base { fun load(): String = \"\" }")]
+            [("app/Use.kt", "import api.Screen\nval item = Screen.Factory.load()"), ("api/Screen.kt", "package api\nclass Screen { companion object Factory : Middle() }"), ("api/Middle.kt", "package api\nopen class Middle : Base()"), ("lib/Base.kt", "package api\nopen class Base { fun load(): String = \"\" }")]
+            [("app/Use.swift", "struct Repo {}\nlet item = Repo().load()"), ("lib/Api.swift", "extension Repo:\n    Loads {}"), ("lib/Loads.swift", "protocol Loads {}\nextension\n  Loads { func\n load() -> String { \"\" } }")]
+        ]
+        for files in cases {
+            assert same_either_way(files, types_asked("item"))? == answers_for("String", "${files[0].0}:2")
+        }
+    }
+}
+
+test "what this file says doesn't count when a member elsewhere could be meant" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        for (ext, use, other, type) in [
+            // `edit` can give the lambda any `this`, which could have its own `load`.
+            ("kt", "class Use(val store: Store) {\nprivate fun load(x: Any): String = \"\"\nfun go() = store.edit { val item = load(it) }\n}", "fun other(): Int = 1", "String")
+            ("kt", "class Use(val store: Store) {\nprivate fun load(x: Any): String = \"\"\nfun go() = store.edit { val item = load(it) }\n}", "class Other { fun load(): Int = 1 }", "String")
+            ("kt", "class Use(val store: Store) {\nprivate fun load(x: Any): String = \"\"\nfun go() = store.edit { val item = load(it) }\n}", "class Other { fun load(x: Any): Int = 1 }", "")
+            ("kt", "class Use(val store: Store) {\nprivate fun load(x: Any): String = \"\"\nfun go() = store.edit { val item = load(it) }\n}", "fun Other.load(x: Any): Int = 1", "")
+            ("kt", "class Use(val store: Store) {\nprivate fun load(x: Any): String = \"\"\nfun go() = store.edit { val item = load(it) }\n}", "class Other { private fun load(x: Any): Int = 1 }", "String")
+        ] {
+            let files: Vec<(str, str)> = [("app/Use.$ext", use.clone()), ("lib/Other.$ext", other.clone())]
+            let found = same_either_way(files, types_asked("item"))?
+            if found != answers_for(type, "app/Use.$ext:3") {
+                let _ = dbg("$use | $other: ${std.text.join(found, ", ")}")
+            }
+            assert found == answers_for(type, "app/Use.$ext:3")
+        }
+    }
+}
+
+test "what `this` has goes before a function that isn't in anything" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let top = "fun load(): String = \"\""
+        for (use, api, type) in [
+            ("class Page { val item = load() }", "fun Page.load(): Int = 1", "Int")
+            ("class Page { val item = load() }", "fun Page.load(x: Int): Int = x", "String")
+            ("class Page { val item = load() }", "fun Other.load(): Int = 1\nclass Other", "String")
+            ("class Page { val item = load() }", "fun Any.load(): Int = 1", "")
+            // Both can be in one package when they're in different modules.
+            ("class Page { val item = load() }", "fun load(): Int = 1", "String")
+            ("val item = load()", "fun load(): Int = 1", "String")
+            ("class Page { fun load(): Boolean = true\nval item = load() }", "fun Page.load(): Int = 1", "Boolean")
+            ("class Page { fun load(x: Int): Boolean = true\nval item = load(\"\") }", "fun Page.load(x: String): Int = 1", "Int")
+            ("object Page { val item = load() }", "fun Page.load(): Int = 1", "Int")
+            // An extension property's type isn't followed, so this is only clear when no type has one.
+            ("class Page\nval Page.more: Int get() { val item = load()\nreturn 1 }", "fun Page.load(): Int = 1", "")
+            ("class Page\nval Page.more: Int get() { val item = load()\nreturn 1 }", "fun Page.other(): Int = 1", "String")
+            // There's no object yet where these are.
+            ("class Page(val x: Lazy<String> = lazy { val item = load()\nitem })", "fun Page.load(): Int = 1", "String")
+            // An anonymous object has what it extends.
+            ("val page = object : Page() { init { val item = load() } }", "open class Page { fun load(): Int = 1 }", "")
+            ("fun page(): Any { return object : Page() { val item = load() } }", "open class Page { fun load(): Int = 1 }", "")
+            ("val page = object { val item = load() }", "fun other(): Int = 1", "String")
+        ] {
+            let files: Vec<(str, str)> = [("app/Use.kt", "$top\n$use"), ("lib/Api.kt", api.clone())]
+            check_type(files, type)?
+        }
+    }
+}
+
+test "a type only tells overloads apart when it's clear that it isn't one of the project" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let kotlin = "fun convert(x: Int): Boolean = true\nfun convert(x: CharSequence): String = \"\"\nval a = make()\nval item = convert(a)"
+        let swift = "func convert(_ x: Int) -> Boolean { true }\nfunc convert(_ x: Words) -> String { \"\" }\nlet a = make()\nlet item = convert(a)"
+        let here = "fun own(x: Int): Boolean = true\nfun own(x: String): String = \"\"\nfun go(a: Int) { val item = own(a) }"
+        for (ext, use, api, type) in [
+            ("kt", kotlin.clone(), "interface Decimal : CharSequence\nfun make(): Decimal = TODO()", "")
+            ("kt", kotlin.clone(), "interface Int : CharSequence\nfun make(): Int = TODO()", "")
+            ("kt", kotlin.clone(), "typealias Long = String\nfun make(): Long = \"\"", "")
+            ("kt", kotlin.clone(), "import other.Long\nfun make(): Long = TODO()", "")
+            ("kt", kotlin.clone(), "fun make(): Long = 1", "")
+            ("kt", kotlin.clone(), "fun make(): String = \"\"", "")
+            ("swift", swift.clone(), "protocol Words {}\nstruct Decimal: Words {}\nfunc make() -> Decimal { Decimal() }", "")
+            ("swift", swift.clone(), "protocol Words {}\nstruct Int: Words {}\nfunc make() -> Int { Int() }", "")
+            // Everything is in this file, apart from what says that `Int` isn't Kotlin's.
+            ("kt", here.clone(), "fun other() = 1", "Boolean")
+            ("kt", here.clone(), "class Int", "")
+            ("kt", here.clone(), "typealias Int = String", "")
+            // It's enough that there is one, but only for that name.
+            ("kt", here.clone(), "private class Int", "")
+            ("kt", here.clone(), "sealed class Value { class Boolean : Value() }", "Boolean")
+            ("kt", "fun <Int : CharSequence> own(x: Int): Boolean = true\nfun own(x: String): String = \"\"\nval item = own(\"\")", "fun other() = 1", "")
+            ("kt", "import lib.Int\n$here", "package lib\nclass Int", "")
+            ("kt", "import lib.*\n$here", "package lib\nclass Int", "")
+            ("kt", "import lib.Value.*\n$here", "package lib\nclass Value { class Int }", "")
+            ("kt", "class Use : Value() {\n$here\n}", "open class Value { class Int }", "")
+        ] {
+            let files: Vec<(str, str)> = [("app/Use.$ext", use.clone()), ("lib/Api.$ext", api.clone())]
+            check_type(files, type)?
+        }
+    }
+}
+
+test "a file that's read for an alias can still have a function that's asked for later" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let space = " ".repeat(5000)
+        for (ext, use, types, result) in [
+            ("kt", "fun show(x: Label) {\nval item = load()\n}", "typealias Label = String\nfun load(): Int = 1", "Int")
+            ("swift", "func show(x: Label) {\nlet item = load()\n}", "typealias Label = String\nfunc load() -> Int { 1 }", "Int")
+            ("kt", "fun show(x: Label) {\nval item = load()\n}", "typealias Label = String\nfun load(): Boolean = true", "Boolean")
+            ("kt", "class Page\nfun show(x: Label) {\nval item = Page().load()\n}", "typealias Label = String\nfun Page.load(): Int = 1", "Int")
+        ] {
+            // Small files are kept after the search, and others are read again.
+            for more in ["", "// $space"] {
+                let files: Vec<(str, str)> = [("app/Use.$ext", use.clone()), ("Types.$ext", "$types\n$more")]
+                let show = "Fun is function\nFun has parameter Param\nParam typed \"String\"\nFun contains property Found\n"
+                let found = same_either_way(files, ["${show}Found typed \"Int\"", "${show}not Found typed \"Int\"", "${show}Found typed \"Boolean\""])?
+                assert [!one.is_empty() for one in found] == [result == "Int", result != "Int", result == "Boolean"]
+                check_type(files, result)?
+            }
+        }
+    }
+}
+
+test "no target is picked by what a type is called, a lambda for an unclear type or an extension property's receiver" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        for (use, types, api) in [
+            // Kotlin picks the second one, because `make` gives the other `Int`.
+            ("package app\nimport api.make\nfun convert(x: Int): Boolean = true\nfun convert(x: CharSequence): String = \"\"\nval a = make()\nval item = convert(a)", "package types\ninterface Int : CharSequence", "package api\nfun make(): types.Int = TODO()")
+            // What a property is delegated to has no `this`.
+            ("class Page { fun load(): Int = 1 }\nfun load(): Lazy<String> = lazy { \"\" }\nval Page.item by load()", "", "")
+            // `T` isn't the class here.
+            ("class T { fun load(): Int = 1 }\nfun load(): String = \"\"\nval <T> T.item get() = load()", "", "")
+            // An `Int` can be given a lambda here.
+            ("class Page {\nfun pick(x: Int): String = \"\"\nfun pick(x: Widget): Boolean = true\nval item = pick {}\n}", "typealias Int = () -> Unit\nclass Widget", "")
+            ("class Page {\nfun pick(x: Int): String = \"\"\nval item = pick {}\n}\nfun pick(x: () -> Boolean): Boolean = true", "typealias Int = () -> Unit", "")
+        ] {
+            let files: Vec<(str, str)> = [("app/Use.kt", use.clone()), ("lib/Types.kt", types.clone()), ("lib/Api.kt", api.clone())]
+            let conditions = ["Found is property\nFound named \"item\"\n$c" for c in ["Found typed \"Boolean\"", "Found typed \"Int\"", "not Found typed \"Boolean\"", "not Found typed \"Int\""]]
+            conditions.append_move(["Found is property\nFound named \"item\"\nFound contains call Call\n$c" for c in ["Call calls Fun\nFun is function\nFun returns \"Boolean\"", "Call calls Fun\nFun is function\nFun returns \"Int\""]])
+            let found = [!one.is_empty() for one in same_either_way(files, conditions)?]
+            let expected: Vec<bool> = [false, false, true, true, false, false]
+            if found != expected {
+                let _ = dbg("$use: ${found.len()} ${found[0]} ${found[1]} ${found[2]} ${found[3]} ${found[4]} ${found[5]}")
+            }
+            assert found == expected
+        }
+    }
+}
+
+test "a closer function isn't picked when it's unclear whether it fits and another one could" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let logger = "class Logger { fun log(id: Int): Boolean = false }\nfun Logger.log(text: String): String = text\nfun message(): String = \"\"\n"
+        let text = "fun message(): String = \"\"\n"
+        let unused = "package unused\nprivate class Float"
+        let own = "package unused\nclass Int"
+        for (use, api, more, type) in [
+            ("${logger}fun run(logger: Logger) { val text = message()\nval item = logger.log(text) }", "", "", "")
+            ("${logger}fun run(logger: Logger) { val text = message()\nval item = logger.log(text) }", "", unused.clone(), "")
+            // The same without a variable.
+            ("${logger}fun run(logger: Logger) { val item = logger.log(message()) }", "", "", "")
+            ("class Page { fun load(x: Int): Boolean = true\nval item = load(message()) }", "${text}fun Page.load(x: String): String = x", "", "")
+            ("${text}class Page { fun load(x: String): String = x\nval item = load(message()) }", "class Other { fun load(x: Int): Boolean = true }", "", "String")
+            // What's written is clear, whatever else the project has.
+            ("${logger}fun run(logger: Logger) { val item = logger.log(\"\") }", "", "", "String")
+            ("${logger}fun run(logger: Logger) { val item = logger.log(\"\") }", "", unused.clone(), "String")
+            ("${logger}fun run(logger: Logger) { val item = logger.log(\"\") }", "", own.clone(), "")
+            ("class Page { fun load(x: Int): Boolean = true\nval item = load(\"\") }", "fun Page.load(x: String): String = x", unused.clone(), "String")
+            ("class Page { fun load(x: Int): Boolean = true\nval item = load(\"\") }", "fun Page.load(x: String): String = x", own.clone(), "")
+            ("${text}class Page { fun load(x: Int): Boolean = true\nval a = message()\nval item = load(a) }", "fun Page.load(x: String): String = x", "", "")
+            ("class Page { fun load(x: Int): Boolean = true\nval a = message()\nval item = load(a) }", "${text}fun Page.load(x: String): String = x", "", "")
+            // All of the closest ones give the same.
+            ("${text}class Page { fun load(x: Int): Boolean = true\nfun load(x: Long): Boolean = true\nval a = message()\nval item = load(a) }", "fun Page.load(x: String): String = x", "", "")
+            // The other one can be anywhere further out.
+            ("${text}class Page { fun load(x: Int): Boolean = true\nval a = message()\nval item = load(a) }", "fun load(x: String): String = x", "", "")
+            ("${text}class Page { fun load(x: String): String = x\ninner class In { fun load(x: Int): Boolean = true\nval a = message()\nval item = load(a) } }", "", "", "")
+            ("${text}class Page : Base() { inner class In { fun load(x: Int): Boolean = true\nval a = message()\nval item = load(a) } }", "open class Base { fun load(x: String): String = x }", "", "")
+            ("${text}class Page : Middle() { inner class In { fun load(x: Int): Boolean = true\nval a = message()\nval item = load(a) } }", "open class Base { fun load(x: String): String = x }", "open class Middle : Base()", "")
+            ("${text}class Page { companion object : Middle()\nfun load(x: Int): Boolean = true\nval a = message()\nval item = load(a) }", "open class Base { fun load(x: String): String = x }", "open class Middle : Base()", "")
+            ("${text}class Page { companion object { fun load(x: String): String = x }\nfun load(x: Int): Boolean = true\nval a = message()\nval item = load(a) }", "", "", "")
+            ("${text}fun load(x: String): String = x\nfun run() { fun load(x: Int): Boolean = true\nval a = message()\nval item = load(a) }", "", "", "")
+            ("class Page { fun pick(x: Int): Boolean = true\nval item = pick {} }", "fun pick(x: () -> Unit): String = \"\"", own.clone(), "")
+            // Nothing else can be meant.
+            ("${text}open class Page { companion object : Page()\nfun load(x: String): String = x\nval a = message()\nval item = load(a) }", "class Other { fun load(x: Int): Boolean = true }", "", "String")
+            ("${text}class Page { fun load(x: String): String = x\nval a = message()\nval item = load(a) }", "class Other { fun load(x: Int): Boolean = true }", "", "String")
+            ("${text}class Page { fun load(x: String): String = x\nval a = message()\nval item = load(a) }", "fun Page.load(x: Int, y: Int): Boolean = true", "", "String")
+            ("${logger}fun run(logger: Logger) { val text = message()\nval item = logger.log(text, 1) }", "fun Logger.log(text: String, x: Int): String = text\nfun log(x: Int, y: Int): Boolean = true", "", "String")
+        ] {
+            let files: Vec<(str, str)> = [("app/Use.kt", use.clone()), ("lib/Api.kt", api.clone()), ("more/Unused.kt", more.clone())]
+            check_type(files, type)?
+            let found = same_either_way(files, ["Found is property\nFound named \"item\"\nFound contains call Call\nCall calls Fun\nFun is function\nnot Fun named \"message\"\nFun returns \"$one\"" for one in ["Boolean", "String"]])?
+            if [!one.is_empty() for one in found] != [type == one for one in ["Boolean", "String"]] {
+                let _ = dbg("$use | $api | $more: ${std.text.join(found, ", ")}")
+            }
+            assert [!one.is_empty() for one in found] == [type == one for one in ["Boolean", "String"]]
+        }
+    }
+}
+
+/// Checks that `item` has this type, or none that's clear, whatever part of these files is checked.
+priv fn check_type(files: Vec<(str, str)>, type: str) needs { std.sys.Fs, std.sys.Env, std.tasks.Tasks } fails { Stop, Problem, BadDefinition, std.sys.IoError, std.Malformed } {
+    let found = same_either_way(files, types_asked("item"))?
+    let expected = [!one.is_empty() for one in answers_for(type, "here")]
+    if [!one.is_empty() for one in found] != expected {
+        let _ = dbg("${files[0].1} | ${files[1].1}: ${std.text.join(found, ", ")}")
+    }
+    assert [!one.is_empty() for one in found] == expected
+}

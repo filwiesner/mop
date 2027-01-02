@@ -439,7 +439,7 @@ priv fn called_functions(place: Place) -> u8 needs { std.sys.Fs, std.sys.Stdio, 
                     let (line, column) = position(g.src, g.entities[target.entity()].at())
                     "${g.path} $line:$column"
                 }
-                .Ambiguous => "ambiguous"
+                .Ambiguous | .Overloaded => "ambiguous"
                 .Unknown => "unknown"
             }
             let (line, column) = position(f.src, f.entities[c].at())

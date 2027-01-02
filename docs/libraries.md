@@ -120,6 +120,7 @@ A rule says that code is wrong because of these types, so there's none whenever 
   one that's imported with `*`, or anywhere in a Swift project. So does a member with that name, when the call is in a
   type that extends something, an extension or a Kotlin lambda. With `import example.currentUser as me`, that's a member
   called `me`. An import of the library's function by its name goes before others in the package, as in Kotlin itself.
+  When it's clear that the call is to the project's function, it has [that one's type](rules.md#types) instead.
 - The project has its own type with the name of a library's alias. Where code writes that name, it's for the type that's
   closer by, as for the [project's own aliases](rules.md#type-aliases). What a library's function returns doesn't change.
 

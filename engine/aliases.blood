@@ -68,7 +68,7 @@ pub fn AliasSource.assumed(s: AliasSource, k: Known) -> Vec<str> {
 }
 
 /// The names of types that can hide a library's `written`.
-priv fn SourceFile.names_hiding(f: SourceFile, written: str) -> Vec<str> {
+pub fn SourceFile.names_hiding(f: SourceFile, written: str) -> Vec<str> {
     [head_of(written), last_segment(written), f.declared_name(written)]
 }
 
@@ -142,7 +142,7 @@ priv fn add_question_bits(conditions: Vec<Condition>, mut out: u64) {
 
 /// A number of 32 bits for a name that a file asks about. If two names get the same one, a file is only checked again for
 /// nothing.
-priv fn asked_name(lang: Lang, name: str) -> u64 {
+pub fn asked_name(lang: Lang, name: str) -> u64 {
     let n: u64 = if lang == .Kotlin { 14695981039346656037 } else { 1099511628211 }
     for i in 0..name.len() {
         n = (n ^ name.byte(i).to_u64()).wrapping_mul(1099511628211)
@@ -150,7 +150,7 @@ priv fn asked_name(lang: Lang, name: str) -> u64 {
     (n ^ (n >> 32)) & LOW_BITS
 }
 
-priv const LOW_BITS: u64 = 4294967295
+pub const LOW_BITS: u64 = 4294967295
 
 /// The names that were taken for ordinary types, and in the upper half of each the bits of what asked. A large project has
 /// hundreds of thousands of them.
@@ -273,7 +273,7 @@ pub fn AliasIndex.of_project(move all: Vec<Vec<TypeName>>, packages: Vec<str>, m
     }
     let file: u64 = 0
     for names in move all {
-        index.add(file, packages[file], [one for one in move names if one.alias || index.is_wanted(last_segment(one.path)) || assumed.contains(last_segment(one.path)) || libraries.of(one.lang).alias_paths.contains(last_segment(one.path))])
+        index.add(file, packages[file], [one for one in move names if one.alias || index.is_wanted(last_segment(one.path)) || assumed.contains(last_segment(one.path)) || libraries.of(one.lang).alias_parts.contains(last_segment(one.path))])
         file += 1
     }
     if index.aliases.is_empty() {
@@ -368,7 +368,7 @@ pub fn AliasIndex.could_be(index: AliasIndex, f: SourceFile, written: str) -> bo
     index.aliases.contains(last_segment(written)) || index.aliases.contains(f.declared_name(written))
 }
 
-priv fn Answers.inferred_at(mut answers: Answers, f: SourceFile, s: u64, known: Libraries) -> Inferred {
+pub fn Answers.inferred_at(mut answers: Answers, f: SourceFile, s: u64, known: Libraries) -> Inferred {
     if answers.inferred.lookup(s) is .Some(one) {
         return one
     }
@@ -503,33 +503,15 @@ pub fn Program.matches_type(p: Program, a: Atom, f: SourceFile, s: u64, mut answ
         return false
     }
     let found = answers.inferred_at(f, s, p.libraries)
-    if found.origin != NONE {
-        return p.type_fits(a, f, found, wants_result, mut answers)
-    }
-    let known: view Known = p.libraries.declarations.of(f.lang)
-    let id = known.alias_named(found.name)
-    if id != NONE {
-        // The library's own code says what it's for, and nothing in the project can change that.
-        let .Some(t) = known.type_of_alias(id, mut answers.types) else { return false }
-        t.nullability = found.nullability
-        return p.leads_to(a, f, NONE, t, wants_result, mut answers)
-    }
-    // A literal has a type without a place, and so do functions that only agree on its name.
-    if wants_result {
-        false
-    } else if a.term != NONE {
-        found.name == "<${a.text}>"
-    } else {
-        !found.name.starts_with("<") && p.is_named(a, f, found.name, mut answers)
-    }
+    p.inferred_fits(a, f, found, wants_result, MOST_HOPS, mut answers)
 }
 
 /// Whether a comparison is true of the type at `found.origin`, or of what that's an alias for. With `gives_result`, it's about
 /// what calling that type gives.
-priv fn Program.type_fits(p: Program, a: Atom, f: SourceFile, found: Inferred, gives_result: bool, mut answers: Answers) -> bool {
+pub fn Program.type_fits(p: Program, a: Atom, f: SourceFile, found: Inferred, gives_result: bool, mut answers: Answers) -> bool {
     // Without a project, only the file's own aliases are known.
     let can_be_alias = !answers.is_early && (p.numbers.is_empty() || p.alias_questions & a.question_bit() != 0)
-    let me = if answers.is_early { NONE } else { p.numbers.lookup(f.path) ?? NONE }
+    let me = if answers.is_early { NONE } else { p.number_of(f.path) }
     let whole: view SourceFile = f.with_aliases()
     let t = whole.type_at(me, f.number_with_aliases(found.origin), NONE)
     // A function type is called `<function-type>` there, and a constructor call can have `.init` at the end.
@@ -545,6 +527,18 @@ priv fn Program.type_fits(p: Program, a: Atom, f: SourceFile, found: Inferred, g
     // Nearly no name is an alias's.
     let is_own = can_be_alias && (if me == NONE { !f.type_aliases.is_empty() } else { p.aliases.could_be(whole, t.name) })
     let is_library = p.libraries.declarations.of(f.lang).could_be(whole, t.name)
+    if p.is_part && is_library && !answers.is_early {
+        // A type of the project can hide that, and also what it's given.
+        let names = f.names_hiding(t.name)
+        for i in if found.origin == NONE { 0..0 } else { found.origin..f.entities[found.origin].next() } {
+            if TYPE_FORMS.has(f.entities[i].kind()) && p.libraries.declarations.of(f.lang).could_be(f, f.entities[i].name) {
+                names.append_move(f.names_hiding(f.entities[i].name))
+            }
+        }
+        if p.is_sought(f.lang, names, mut answers.sought) {
+            return false
+        }
+    }
     if !answers.is_early && (is_own || is_library) {
         return p.leads_to(a, f, me, t, wants_result, mut answers)
     }
@@ -578,7 +572,7 @@ priv fn Program.type_fits(p: Program, a: Atom, f: SourceFile, found: Inferred, g
 
 /// Whether a comparison is true of `t` or of what that's an alias for. `me` is the number of `f` in the project, or `NONE` when
 /// only its own types are known.
-priv fn Program.leads_to(p: Program, a: Atom, f: SourceFile, me: u64, t: Type, wants_result: bool, mut answers: Answers) -> bool {
+pub fn Program.leads_to(p: Program, a: Atom, f: SourceFile, me: u64, t: Type, wants_result: bool, mut answers: Answers) -> bool {
     let whole: view SourceFile = f.with_aliases()
     if answers.own_types.is_empty() {
         let own = OwnTypes { scopes: TypeScopes.of(whole) }

@@ -15,8 +15,8 @@ const LIBRARY_THIS: str = " launch async withContext withTimeout withTimeoutOrNu
 /// What the project's functions can't be told apart from in those.
 const LIBRARY_NAMES: str = " toString hashCode equals launch async cancel ensureActive produce actor plus newCoroutineContext emit emitAll advanceUntilIdle advanceTimeBy runCurrent weight align alignBy alignByBaseline matchParentSize item items itemsIndexed stickyHeader "
 
-/// Whether the call is in an anonymous object, or in a lambda with another `this`, and could be to something of that.
-pub fn Search.has_other_this(s: Search) -> bool {
+/// Whether the call is in a lambda with another `this`, or as `has_unclear_this` says, and could be to something of that.
+pub fn Search.has_other_this(s: Search, mut sought: Vec<str>) -> bool {
     let f = s.f
     if f.lang != .Kotlin {
         return false
@@ -24,19 +24,45 @@ pub fn Search.has_other_this(s: Search) -> bool {
     let at = s.nesting[s.c]
     while at != NONE && !HOME_MARKS.has(f.entities[at].kind()) {
         let one = f.entities[at]
-        if one.kind() == LAMBDA && !s.keeps_this(at) {
+        if one.kind() == LAMBDA && (s.is_user_sought(at, mut sought) || !s.keeps_this(at)) {
             return true
         }
-        if one.kind() == FUNCTION && !one.is(LOCAL) {
-            let around = one.parent()
-            if around != NONE && !HOME_MARKS.has(f.entities[around].kind()) && !s.is_all_around() {
-                // It's a member of an anonymous object.
-                return true
-            }
+        if f.has_unclear_this(at) && !s.is_all_around() {
+            return true
         }
         at = s.nesting[at]
     }
     s.has_unnamed && f.has_unnamed_receiver(if at == NONE { 0 } else { f.entities[at].at() }, f.entities[s.c].at())
+}
+
+const MEMBER_CODE: Marks = marks(" function property init constructor ")
+
+/// Whether `e` is part of a type or object in a way that gives it a `this`, if it's in one at all.
+pub fn SourceFile.is_member_code(f: SourceFile, e: u64) -> bool {
+    MEMBER_CODE.has(f.entities[e].kind()) && !f.entities[e].is(LOCAL)
+}
+
+/// Whether `this` is of a type that isn't followed: in an extension property, or a member or `init` of an anonymous object.
+/// Nothing in the file's entities stands for that object.
+pub fn SourceFile.has_unclear_this(f: SourceFile, e: u64) -> bool {
+    let around = f.entities[e].parent()
+    f.is_member_code(e) && ((f.entities[e].kind() == PROPERTY && f.has_part(e, RECEIVER)) || (around != NONE && !HOME_MARKS.has(f.entities[around].kind())))
+}
+
+/// Whether nobody has looked yet for the function that lambda `l` is given to, or for what this depends on then.
+priv fn Search.is_user_sought(s: Search, l: u64, mut sought: Vec<str>) -> bool {
+    let f = s.f
+    let user = f.entities[l].inside()
+    if user != NONE && f.entities[user].kind() == ARGUMENT {
+        user = f.entities[user].inside()
+    }
+    if user == NONE || f.entities[user].kind() != CALL {
+        return false
+    }
+    if s.p.is_sought(f.lang, f.names_behind(f.entities[user].name), mut sought) {
+        return true
+    }
+    is_listed(LIBRARY_THIS, f.declared_name(f.entities[user].name)) && s.p.is_sought(f.lang, s.p.calls.extended_by(s.key), mut sought)
 }
 
 /// Whether everything with the name is in a type around the call, or in nothing.

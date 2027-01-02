@@ -18,6 +18,13 @@ aliases/c.swift:28:5 edit: it is to c.swift 2:8, and mop says unknown
 aliases/c.swift:29:5 edit: it is to c.swift 2:8, and mop says unknown
 aliases/c.swift:30:9 first: it is to c.swift 16:25, and mop says unknown
 aliases/c.swift:31:5 second: it is to c.swift 17:25, and mop says unknown
+basics/a.swift:15:3 convert: it is to a.swift 2:6, and mop says ambiguous
+basics/a.swift:16:3 convert: it is to a.swift 1:6, and mop says ambiguous
+basics/a.swift:18:3 own: it is to a.swift 4:6, and mop says ambiguous
+basics/a.swift:19:3 own: it is to a.swift 5:6, and mop says ambiguous
+basics/a.swift:22:3 nested: it is to a.swift 10:6, and mop says ambiguous
+basics/a.swift:23:3 nested: it is to a.swift 11:6, and mop says ambiguous
+basics/b.swift:14:24 pick: it is to b.swift 12:8, and mop says ambiguous
 closures/a.swift:14:25 draw: it is to a.swift 24:8, and mop says unknown
 closures/a.swift:15:29 draw: it is to a.swift 24:8, and mop says unknown
 extensions/a.swift:22:5 shout: it is to b.swift 13:8, and mop says unknown
@@ -50,7 +57,6 @@ optionals/a.swift:26:8 edit: it is to a.swift 13:8, and mop says unknown
 optionals/a.swift:28:9 edit: it is to a.swift 2:8, and mop says unknown
 optionals/a.swift:29:8 draw: it is to a.swift 17:8, and mop says unknown
 optionals/a.swift:31:14 edit: it is to a.swift 13:8, and mop says unknown
-optionals/a.swift:32:15 edit: it is to a.swift 2:8, and mop says unknown
 optionals/a.swift:33:10 draw: it is to a.swift 17:8, and mop says unknown
 optionals/a.swift:35:8 edit: it is to a.swift 2:8, and mop says unknown
 optionals/a.swift:39:22 edit: it is to a.swift 2:8, and mop says unknown
