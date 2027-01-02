@@ -23,8 +23,7 @@ pub struct TypeName {
     scopes: Vec<(u64, u64)>
 }
 
-pub fn type_names(seen: SourceFile) -> Vec<TypeName> {
-    let f: view SourceFile = seen.with_aliases()
+pub fn type_names(f: SourceFile) -> Vec<TypeName> {
     let out: Vec<TypeName> = []
     for kind in DECLARED_TYPES {
         let (from, to) = f.places(kind)

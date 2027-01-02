@@ -42,6 +42,7 @@ final class Facts: SyntaxVisitor {
       if let d = p.as(EnumCaseElementSyntax.self) { return place(d.name) }
       if let d = p.as(PatternBindingSyntax.self) { return place(d.pattern) }
       if let d = p.as(OptionalBindingConditionSyntax.self) { return place(d.pattern) }
+      if let d = p.as(TypeAliasDeclSyntax.self) { return place(d.name) }
       if let d = p.as(ExtensionDeclSyntax.self) { return place(d.extendedType) }
       if let d = p.asProtocol(NamedDeclSyntax.self), p.asProtocol(DeclGroupSyntax.self) != nil { return place(d.name) }
       child = p
@@ -122,6 +123,10 @@ final class Facts: SyntaxVisitor {
     say("extension", "", n.extendedType, of: n)
     attributes(n.attributes, n.extendedType, of: n)
     return .visitChildren
+  }
+  override func visit(_ n: TypeAliasDeclSyntax) -> SyntaxVisitorContinueKind {
+    type("type", n.initializer.value, of: n.initializer)
+    return declared("typealias", n.name, n)
   }
   override func visit(_ n: FunctionDeclSyntax) -> SyntaxVisitorContinueKind {
     parameters(n.signature.parameterClause.parameters)

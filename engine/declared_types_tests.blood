@@ -7,7 +7,7 @@ priv fn declarations(files: Vec<SourceFile>) -> str {
         assert files[i].error_at is .None
         index.add(i, files[i].package, type_names(files[i]))
     }
-    let f: view SourceFile = files[0].with_aliases()
+    let f: view SourceFile = files[0]
     let scopes = TypeScopes.of(f)
     let out: Vec<str> = []
     let (from, to) = f.places(PROPERTY)

@@ -54,9 +54,9 @@ rule compose.element-takes-modifier {
 
 `mop facts FILE` lists what `mop` sees in that file alone. There are two kinds of things:
 
-- **Declarations and calls**, such as `function`, `class`, `struct`, `property`, `parameter`, `call` or `try`. `init`,
-  Swift's `deinit` and Kotlin's `constructor` are kinds of their own, not functions. A primary constructor's parameters
-  belong to the class.
+- **Declarations and calls**, such as `function`, `class`, `struct`, `property`, `parameter`, `typealias`, `call` or
+  `try`. `init`, Swift's `deinit` and Kotlin's `constructor` are kinds of their own, not functions. A primary constructor's
+  parameters belong to the class.
 - **Parts** of those:
 
 | Part | Of |
@@ -64,7 +64,7 @@ rule compose.element-takes-modifier {
 | `argument` | a call. Its name is its label, if it has one |
 | `lambda` | a call, an argument, or other code |
 | `receiver` | a call or reference, such as `scope` in `scope.launch { }`, or an extension |
-| `type` | a parameter, property, `catch`, `is` or `as` |
+| `type` | a parameter, property, [`typealias`](#type-aliases), `catch`, `is` or `as` |
 | `input`, `result` | a function type. A function also has a `result` |
 | `type-argument` | a type or call, such as `Text` in `List<Text>` or `load<Text>()` |
 | `type-parameter` | a declaration, such as `T` in `class Box<T>` |
@@ -426,7 +426,27 @@ fun load() = listOf("a", "b")       // returns "List"
 
 ### Type aliases
 
-A `typealias` gives a type another name. Rules can check the type where the alias is used.
+A `typealias` is a declaration with a name, and its `type` is what it stands for:
+
+```
+Alias is typealias
+Alias named /Callback$/
+Alias typed function-type
+```
+
+That finds `typealias SaveCallback = (Int) -> Unit`. To look further into the type, give it a name: in
+`typealias Sizes = Map<String, Int>`, `Alias has type Type` and `Type has type-argument Value` find `String` and `Int`.
+
+Conditions that are only about types find those in aliases too. This finds tuples with three or more values, like SwiftLint's
+`large_tuple`, in `let size: (Int, Int, Int)` and in `typealias Size = (Int, Int, Int)`:
+
+```
+Tuple is tuple
+at-least 3 Value { Tuple has type-argument Value }
+```
+
+A `typealias` gives a type another name. `type-declaration` matches classes, interfaces, objects, enums,
+structs, protocols and actors. Use `any` with both kinds to include aliases too.
 
 `is`, `has` and `named` are about the code as it's written. `typed`, `returns` and `resolves-to` are about
 what the type means, so they follow aliases, including those in other project files:
@@ -460,7 +480,7 @@ both `label` and `val copy = label` match `typed nullable`. The written `String`
 `if let label = value as? String`, `label` isn't `typed nullable`.
 
 With `typealias Callback<T> = (T) -> Unit` and `typealias OnClick = Callback<Int>`, a parameter of type `OnClick`
-is `typed function-type` and `returns "Unit"`. The parameter's written type `OnClick` has no `input` or `result`.
+is `typed function-type` and `returns "Unit"`. The `input` and `result` are on the function type in `Callback`.
 The same applies to Swift aliases for function types and tuples.
 
 For example, `kotlin.no-swallowed-cancellation` checks for a broad `catch` in a coroutine. With
@@ -520,6 +540,8 @@ Rules you already have can report more or less than before:
 - **`inferred` is gone.** Specify the kind as in the [examples above](#types). For a property, use `Property typed "String"`
   and `not Property has type Type`. For a function, use `Fun returns "String"` and `not Fun has result Result`.
   To negate the check, keep the kind outside `not { }` and put both other conditions inside.
+- **The types in a `typealias` count.** `Type is tuple` and `Type named "String"` find those too, and so does `typed` when
+  nothing says what has the type. Add `Thing is property`, for example, to leave aliases out.
 
 `is nullable` still means a `?` in the code. Use `typed nullable` or `returns nullable` to also find aliases and inferred
 types.

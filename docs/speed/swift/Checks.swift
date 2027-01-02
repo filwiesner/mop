@@ -54,8 +54,9 @@ final class BenchChecks: SyntaxVisitor {
         return .visitChildren
     }
 
-    // mop doesn't look at the types of a typealias.
-    override func visit(_: TypeAliasDeclSyntax) -> SyntaxVisitorContinueKind { .skipChildren }
+    // mop looks at the types of a typealias, but not at those of an associatedtype. mop 0.2.1, which the published times
+    // are from, looked at neither, so a TypeAliasDeclSyntax was skipped here too.
+    override func visit(_: AssociatedTypeDeclSyntax) -> SyntaxVisitorContinueKind { .skipChildren }
 
     override func visit(_ node: TupleTypeSyntax) -> SyntaxVisitorContinueKind {
         if node.elements.count > 4 { report("large-tuple", node.leftParen) }

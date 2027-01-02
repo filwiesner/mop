@@ -384,7 +384,7 @@ pub fn Reading.doc_part(mut f: Reading, e: u64) {
 
 /// Whether comments can be in it, unlike in a type or a name.
 priv fn holds_code(kind: str) -> bool {
-    !(kind is "reference" | "typealias" | "doc" | "tag" | "type" | "type-argument" | "type-parameter" | "annotation" | "supertype" | "receiver" | "input" | "result" | "default")
+    !(kind is "reference" | "doc" | "tag" | "type" | "type-argument" | "type-parameter" | "annotation" | "supertype" | "receiver" | "input" | "result" | "default")
 }
 
 /// Puts the comments that don't document anything between the entities, in the closest one around them.

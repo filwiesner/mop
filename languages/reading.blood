@@ -3,7 +3,7 @@ namespace mop
 /// One thing rules can talk about, with all that's known while its file is read. `finish` keeps what rules need.
 pub struct Draft {
     /// `function`, `parameter`, `property`, `class`, `interface`, `object`, `enum`, `enum-entry`,
-    /// `struct`, `protocol`, `extension`, `typealias` in `whole`, `call`, `reference` as in `a.b`, `macro` as in `#Preview`, `import`,
+    /// `struct`, `protocol`, `extension`, `typealias`, `call`, `reference` as in `a.b`, `macro` as in `#Preview`, `import`,
     /// `context` as in `context(a: A)`, or one from `is_part` or `is_flow`.
     pub kind: str
     pub name: str
@@ -163,52 +163,6 @@ pub struct Reading {
     pub comments: Vec<Comment> = []
     /// Entities being read, outermost first.
     pub unfinished: Vec<u64> = []
-    /// The same file with its type aliases, if it has any, and which number each entity has there.
-    pub whole: Vec<Reading> = []
-    pub numbers: Vec<u64> = []
-}
-
-/// Leaves type aliases and everything in them out of what rules see, and keeps them in `whole` for looking up types.
-pub fn Reading.set_aliases_aside(mut f: Reading) {
-    if !f.entities.any({ e => e.kind == "typealias" }) {
-        return
-    }
-    let all = std.mem.take(mut f.entities)
-    // Where each of them is now, or what comes after it when it's gone.
-    let places: Vec<u64> = Vec.with_capacity(all.len() + 1)
-    // One past the last alias so far.
-    let end: u64 = 0
-    for i in 0..all.len() {
-        places.push(f.numbers.len())
-        if all[i].kind == "typealias" {
-            end = std.num.max(end, all[i].next)
-        }
-        if i >= end {
-            f.numbers.push(i)
-        }
-    }
-    places.push(f.numbers.len())
-    for i in f.numbers {
-        let e = all[i].clone()
-        e.parent = if e.parent == NONE { NONE } else { places[e.parent] }
-        e.inside = if e.inside == NONE { NONE } else { places[e.inside] }
-        // In broken code, something can end after the last entity.
-        e.next = places[std.num.min(e.next, all.len())]
-        f.entities.push(move e)
-    }
-    for i in 0..f.arms.len() {
-        f.arms[i].from = places[f.arms[i].from]
-        f.arms[i].to = places[std.num.min(f.arms[i].to, all.len())]
-    }
-    for i in 0..f.mentions.len() {
-        if f.mentions[i].owner != NONE {
-            f.mentions[i].owner = places[f.mentions[i].owner]
-        }
-    }
-    f.whole.push(Reading {
-        path: f.path.clone(), lang: f.lang, package: f.package.clone(), imports: f.imports.clone(), type_aliases: f.type_aliases.clone()
-        hidden_names: std.mem.take(mut f.hidden_names), entities: all, snippet: f.snippet, error_at: f.error_at
-    })
 }
 
 /// Whether this is part of another entity. Parts are only seen by rules that ask for them.
@@ -606,8 +560,6 @@ pub fn Reading.finish(move r: Reading) -> SourceFile {
         src: std.mem.take(mut r.src)
         by_kind
         starts
-        whole: [(move one).finish() for one in move std.mem.take(mut r.whole)]
-        numbers: std.mem.take(mut r.numbers)
     }
 }
 
@@ -670,7 +622,7 @@ priv fn known_term(mut known: Vec<(str, u64)>, word: str) -> u64 {
     if known[slot].0 == word {
         return known[slot].1
     }
-    let t = if word == "typealias" { TYPE_ALIAS } else { term(word) }
+    let t = term(word)
     known[slot] = (word.clone(), t)
     t
 }

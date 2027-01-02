@@ -186,6 +186,7 @@ public class Facts {
     else if (e instanceof KtEnumEntry x && x.getNameIdentifier() != null) inside = simple("enum-entry", x, parent);
     else if (e instanceof KtClassOrObject c && (c.getNameIdentifier() != null || e instanceof KtObjectDeclaration o && o.isCompanion())) inside = type(c, parent);
     else if (e instanceof KtProperty p && p.getNameIdentifier() != null) inside = property(p, parent);
+    else if (e instanceof KtTypeAlias a && a.getNameIdentifier() != null) inside = typeAlias(a, parent);
     else if (e instanceof KtParameter p && isEntity(p)) inside = parameter(p, parent);
     else if ((e instanceof KtParameter || e instanceof KtContextReceiver) && e.getParent() instanceof KtContextReceiverList list && list.getParent().getParent() instanceof KtNamedFunction f && f.getNameIdentifier() != null) {
       var type = e instanceof KtParameter p ? p.getTypeReference() : ((KtContextReceiver) e).typeReference();
@@ -687,6 +688,18 @@ public class Facts {
       for (var n : annotations(a.getAnnotationEntries())) line(place, "annotation", n, detail("in", it), branches(a));
       if (a.getBodyExpression() != null) body(a.getBodyExpression(), it);
     }
+    return me;
+  }
+
+  static String typeAlias(KtTypeAlias a, String parent) {
+    var words = declarationWords(a, parent);
+    nullable(a.getTypeReference(), words);
+    var pos = at(a.getNameIdentifier().getTextOffset());
+    line(pos, "typealias", a.getName(), detail("in", parent), branches(a), details("words", words), details("modifiers", modifiers(a)),
+        details("annotations", annotations(a.getAnnotationEntries())));
+    var me = "typealias " + a.getName() + "@" + pos;
+    typeParameters(a, me);
+    form("type", a.getTypeReference(), me, a);
     return me;
   }
 

@@ -41,9 +41,7 @@ fn count_words(list: str) -> u64 {
     n
 }
 
-/// What a type alias is in `SourceFile.with_aliases`. Rules have no word for it, because they never see one.
-pub const TYPE_ALIAS: u64 = count_words(KINDS)
-pub const KIND_COUNT: u64 = TYPE_ALIAS + 1
+pub const KIND_COUNT: u64 = count_words(KINDS)
 /// On a type whose name isn't in the code, as with the `Array` of `[A]`, so that no alias can stand for it. Rules have no
 /// word for it. It has the last bit of `Marks`.
 pub const BUILTIN_NAME: u64 = 127
@@ -63,6 +61,7 @@ pub const LOCAL: u64 = term("local")
 pub const LAMBDA: u64 = term("lambda")
 pub const BODY: u64 = term("body")
 const ACCESSOR: u64 = term("accessor")
+const TYPE_ALIAS: u64 = term("typealias")
 const CONDITION: u64 = term("condition")
 const GUARD: u64 = term("guard")
 const LOOP: u64 = term("loop")
@@ -238,22 +237,6 @@ pub struct SourceFile {
     /// All entities, one kind after the other, and where each kind starts.
     by_kind: Vec<u32>
     starts: Vec<u32>
-    /// The same file with its type aliases, if it has any, and which number each entity has there.
-    whole: Vec<SourceFile>
-    numbers: Vec<u64>
-}
-
-/// The file to look up types in. Rules run on the one without aliases, so that they can't find them or what's in them.
-pub fn SourceFile.with_aliases(f: SourceFile) -> view SourceFile {
-    if f.whole.is_empty() {
-        return f
-    }
-    f.whole[0]
-}
-
-/// The number of entity `e` in `with_aliases`.
-pub fn SourceFile.number_with_aliases(f: SourceFile, e: u64) -> u64 {
-    if f.whole.is_empty() { e } else { f.numbers[e] }
 }
 
 /// A name that means something else than a type alias in entity `around`, such as one of Swift's associated types.
@@ -296,7 +279,7 @@ pub fn SourceFile.only(f: SourceFile, numbers: Vec<u64>, scopes: TypeScopes) -> 
     SourceFile {
         path: f.path.clone(), lang: f.lang, package: f.package.clone(), imports: f.imports.clone(), entities, links: []
         modifiers: f.modifiers.clone(), aliases: f.aliases.clone(), type_aliases: f.type_aliases.clone(), hidden_names, mentions: [], arms: []
-        snippet: f.snippet, error_at: f.error_at, src: "", by_kind, starts, whole: [], numbers: []
+        snippet: f.snippet, error_at: f.error_at, src: "", by_kind, starts
     }
 }
 
@@ -877,9 +860,13 @@ fn Entity.is_counted_apart(e: Entity) -> bool {
 }
 
 /// What an entity is called in an ignore, on one line. What has no name goes by its kind, such as `comment`.
+///
+/// Swift can have both `typealias A` and `extension A`, so an alias says what it is. No declaration has a backtick in its
+/// name, so nothing else is called that.
 priv fn Entity.label(e: Entity) -> str {
     let words = std.text.split_whitespace(e.name)
-    if words.is_empty() { std.text.split_whitespace(KINDS)[e.kind()].clone() } else { std.text.join(words, " ") }
+    let name = if words.is_empty() { std.text.split_whitespace(KINDS)[e.kind()].clone() } else { std.text.join(words, " ") }
+    if e.kind() == TYPE_ALIAS { "typealias `$name`" } else { name }
 }
 
 priv fn SourceFile.name_path(f: SourceFile, e: u64) -> str {

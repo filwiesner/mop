@@ -95,6 +95,65 @@ test "a check follows calls to other files, and reports what's in the files it w
     }
 }
 
+test "ignoring a type alias doesn't ignore an extension with its name, or the other way around" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.with_prefix("mop")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = portable(dir.path())
+        for folder in [".git", ".mop/rules"] {
+            std.sys.Fs.make_dir_all(std.path.join(root, folder))?
+        }
+        std.sys.write_text(std.path.join(root, ".mop/config"), "rules .mop/rules\n")?
+        std.sys.write_text(std.path.join(root, ".mop/rules/team.mop"), """
+            rule team.named-a {
+              filed 2026-12-31
+              reason "Test."
+              when swift {
+                Thing is top-level
+                Thing named "A"
+              }
+              error at Thing "`{Thing}` is at the top"
+              swift {
+                bad "typealias A = B"
+              }
+            }
+            rule team.uses-b {
+              filed 2026-12-31
+              reason "Test."
+              when swift {
+                any {
+                  Used is type
+                  Used is supertype
+                }
+                Used named "B"
+              }
+              error at Used "`{Used}` is used"
+              swift {
+                bad "typealias A = B"
+              }
+            }
+            """)?
+        std.sys.write_text(std.path.join(root, "a.swift"), "typealias A = B\nextension A: B {}\n")?
+        assert checked(root, ".")? == "a.swift:1 team.named-a, a.swift:2 team.named-a, a.swift:1 team.uses-b, a.swift:2 team.uses-b"
+        let ignores = std.path.join(root, IGNORE_FILE)
+        for (line, left) in [
+            ("1", "(a.swift:1 team.named-a), a.swift:2 team.named-a, (a.swift:1 team.uses-b), a.swift:2 team.uses-b")
+            ("2", "a.swift:1 team.named-a, (a.swift:2 team.named-a), a.swift:1 team.uses-b, (a.swift:2 team.uses-b)")
+        ] {
+            std.sys.write_text(ignores, "")?
+            // As `mop ignore` writes them, and read again.
+            for rule in ["team.named-a", "team.uses-b"] {
+                let args: Vec<str> = ["ignore", rule.clone(), "${std.path.join(root, "a.swift")}:$line", "--by", "me", "--reason", "why"]
+                assert run_command(parse_args(args)?)? == 0
+            }
+            assert checked(root, ".")? == left
+        }
+        // An entry from before mop knew type aliases is still only about the extension.
+        std.sys.write_text(ignores, "team.named-a a.swift::A\n  why\n")?
+        assert checked(root, ".")? == "a.swift:1 team.named-a, (a.swift:2 team.named-a), a.swift:1 team.uses-b, a.swift:2 team.uses-b"
+    }
+}
+
 test "a check follows aliases in other files, also for matchers that are followed" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
         let dir = std.r#test.TempDir.with_prefix("mop")?
