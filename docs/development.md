@@ -115,13 +115,13 @@ generator changes, so they don't replace that test.
 
 ### Example: a small change to how calls are resolved
 
-1. Add the code to `languages/kotlin/compare/calls/overloads/a.kt`, and run `blood run mop.checks.main -- calls kotlin
-   --refresh`. It lists the new call as not resolved.
+1. Add the code to `languages/kotlin/compare/calls/overloads/a.kt`, and run
+   `blood run mop.checks.main -- calls kotlin --refresh`. It lists the new call as not resolved.
 2. Change `engine/calls.blood` and add a test. Run `blood run mop.checks.main -- quick --tests "overload"` until it
    passes. When a call is resolved now, it's listed under `calls`, and `blood run mop.checks.main -- calls --accept`
    saves that.
-3. Time what it could make slower: `blood run mop.checks.main -- quick --only benchmark --cases
-   local-overload,full-calls --runs 15`
+3. Time what it could make slower:
+   `blood run mop.checks.main -- quick --only benchmark --cases local-overload,full-calls --runs 15`
 4. Run `blood run mop.checks.main -- standard`, and put its table in the pull request.
 
 ### Example: before merging
