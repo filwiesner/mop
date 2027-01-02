@@ -1,6 +1,6 @@
 #!/bin/sh
 # Writes which function each call is to, as the Swift compiler sees it, to OUT/NAME.official for each folder. A line has the file,
-# the place, the name, and where the function is or `outside` for one in a library. `python3 verify calls` uses this.
+# the place, the name, and where the function is or `outside` for one in a library. `blood run mop.checks.main -- calls` uses this.
 # Usage: calls.sh OUT FOLDER...     Needs Xcode. Each folder is compiled on its own.
 set -eu
 export LC_ALL=C

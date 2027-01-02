@@ -1,0 +1,81 @@
+namespace mop.checks
+
+/// A check that found a problem, with what to show about it.
+pub struct Failed {
+    why: str
+}
+
+/// A check that can't run here, and why.
+pub struct Skipped {
+    why: str
+}
+
+/// Details of the last run, such as the timings.
+pub const OUT: str = ".checks"
+
+/// What a command prints. Fails with everything it said when it does.
+pub fn run(argv: Vec<str>, folder: str = "") -> str needs { std.sys.Process } fails { Failed, Skipped } {
+    let command = capturing(argv, folder)
+    let out = std.sys.Process.run_status(command) catch {
+        std.sys.IoError { .. } => fail Skipped { why: "`env` can't be started" }
+    }
+    printed(argv, out)?
+}
+
+/// The same for several that can run at once.
+pub fn run_all(all: Vec<Vec<str>>, folder: str) -> Vec<str> needs { std.sys.Process } fails { Failed, Skipped } {
+    let commands: Vec<std.sys.Command> = []
+    for argv in all {
+        commands.push(capturing(argv, folder))
+    }
+    let outs = std.sys.run_batch(commands, 8) catch {
+        std.sys.IoError { .. } => fail Skipped { why: "`env` can't be started" }
+    }
+    [printed(all[i], outs[i])? for i in 0..all.len()]
+}
+
+fn capturing(argv: Vec<str>, folder: str) -> std.sys.Command {
+    let out = std.sys.command("env")
+    // `blood run` sets this, and then another `blood` doesn't look for the version that `package.blood` asks for.
+    out.args = ["-u", "BLOOD_TOOLCHAIN_ACTIVE"]
+    out.args.append_move(argv.clone())
+    out.cwd = folder.clone()
+    out
+}
+
+fn printed(argv: Vec<str>, out: std.sys.Output) -> str fails { Failed, Skipped } {
+    if out.status is .Code { code } && code == 0 {
+        return out.stdout.clone()
+    }
+    if out.status is .Code { code } && code == 127 && out.stderr.starts_with("env: ") {
+        fail Skipped { why: "`${argv[0]}` isn't there" }
+    }
+    fail Failed { why: "`${std.text.join(argv, " ")}` failed\n${out.stdout}${out.stderr}".trim().clone() }
+}
+
+pub fn last_line(text: str) -> str {
+    let lines = text.trim().lines()
+    if lines.is_empty() { "" } else { lines[lines.len() - 1].clone() }
+}
+
+/// What's only in one of these, also when something is in one of them more often.
+pub fn differences(before: Vec<str>, after: Vec<str>, gone: str, new: str) -> Vec<str> {
+    let (a, b) = (before.clone(), after.clone())
+    a.sort()
+    b.sort()
+    let out: Vec<str> = []
+    let (i, k): (u64, u64) = (0, 0)
+    while i < a.len() || k < b.len() {
+        if i < a.len() && k < b.len() && a[i] == b[k] {
+            i += 1
+            k += 1
+        } else if k == b.len() || (i < a.len() && a[i] < b[k]) {
+            out.push("  $gone: ${a[i]}")
+            i += 1
+        } else {
+            out.push("  $new: ${b[k]}")
+            k += 1
+        }
+    }
+    out
+}

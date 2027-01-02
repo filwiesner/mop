@@ -1,6 +1,6 @@
-# What the compiler says each call is to. `python3 verify calls --refresh` writes this.
+# What the compiler says each call is to. `blood run mop.checks.main -- calls --refresh` writes this.
 compiler	Kotlin 2.3.21
-tools	84b6fbb4bdf1cc36
+tools	08063db8e3245148
 folder	aliases	ff3455ecca67286d
 a.kt:14:9	edit	a.kt 12:9
 a.kt:15:14	edit	a.kt 12:9

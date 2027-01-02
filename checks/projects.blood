@@ -1,0 +1,145 @@
+namespace mop.checks
+
+// Real projects, each at one commit. `setup` downloads them.
+
+pub struct Project {
+    name: str
+    url: str
+    commit: str
+    is_kotlin: bool
+    /// `standard` uses these too, and not only `full`.
+    is_small: bool = false
+    /// Whether our parser and the compiler's agree on everything in it.
+    is_read_the_same: bool = true
+}
+
+/// Those that a profile uses: all of them, or only the small ones.
+pub fn projects(only_small: bool) -> Vec<Project> {
+    let all: Vec<Project> = [
+        Project { name: "nowinandroid", url: "https://github.com/android/nowinandroid.git", commit: "2982e63cb691ad49cd009aab43dc206fee6699c2", is_kotlin: true, is_small: true }
+        Project { name: "IceCubesApp", url: "https://github.com/Dimillian/IceCubesApp.git", commit: "98098b9c4b5928f89f338203193c2bf40ab7f38c", is_kotlin: false, is_small: true }
+        Project { name: "duckduckgo-android", url: "https://github.com/duckduckgo/Android.git", commit: "a6bc491bc06cf7b5b057db24ade62796196001c8", is_kotlin: true, is_read_the_same: false }
+        Project { name: "wikipedia-ios", url: "https://github.com/wikimedia/wikipedia-ios.git", commit: "d66122b86613ad694b1f0677ce4885c323b5efef", is_kotlin: false }
+    ]
+    [p for p in move all if p.is_small || !only_small]
+}
+
+/// What to find in them, as the conditions of `mop find`.
+priv fn queries() -> Vec<Vec<str>> {
+    [["Prop is property", "Prop typed \"String\""], ["Prop is property", "not Prop typed \"String\""], ["Fun is function", "Fun returns nullable"]]
+}
+
+priv fn Project.folder(p: Project, cache: str) -> str {
+    "$cache/projects/${p.name}-${p.commit[..12]}"
+}
+
+pub fn Project.download(p: Project, cache: str) -> str needs { std.sys.Fs, std.sys.Process } fails { Failed, Skipped, std.sys.IoError } {
+    let folder = p.folder(cache)
+    if std.sys.Fs.exists(folder)? {
+        return "${p.name}: there already"
+    }
+    let part = "$folder.part"
+    std.sys.Fs.remove_tree(part)?
+    std.sys.Fs.make_dir_all(part)?
+    let _ = run(["git", "init", "-q"], part)?
+    let _ = run(["git", "fetch", "-q", "--depth", "1", p.url.clone(), p.commit.clone()], part)?
+    let _ = run(["git", "checkout", "-q", "FETCH_HEAD"], part)?
+    std.sys.Fs.rename(part, folder)?
+    "${p.name}: downloaded"
+}
+
+/// Where the project is, if that's exactly the commit.
+priv fn Project.ready(p: Project, cache: str) -> str needs { std.sys.Fs, std.sys.Process } fails { Failed, Skipped, std.sys.IoError } {
+    let folder = p.folder(cache)
+    if !std.sys.Fs.exists(folder)? {
+        fail Skipped { why: "${p.name} isn't downloaded; run `blood run mop.checks.main -- setup`" }
+    }
+    if run(["git", "rev-parse", "HEAD"], folder)?.trim() != p.commit || !run(["git", "status", "--porcelain"], folder)?.is_empty() {
+        fail Failed { why: "$folder was changed. Delete it and run `blood run mop.checks.main -- setup`." }
+    }
+    folder
+}
+
+priv fn find(mop: str, place: str, query: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = [mop.clone(), "find", place.clone()]
+    out.append_move(query.clone())
+    out
+}
+
+/// Some of these, and the same ones each time.
+priv fn some_of(all: Vec<str>, count: u64) -> Vec<str> {
+    let out = all.clone()
+    let random = std.rand.seeded(78)
+    random.shuffle(mut out.items.slice_mut(0, out.len()))
+    [out[i].clone() for i in 0..std.num.min(count, out.len())]
+}
+
+/// Checks that some files and folders have the same findings on their own as in the whole project.
+pub fn Project.check_places(p: Project, cache: str, mop: str, files: u64, folders: u64) -> str needs { std.sys.Fs, std.sys.Process } fails { Failed, Skipped, std.sys.IoError } {
+    let root = p.ready(cache)?
+    let sources = run(["git", "-c", "core.quotepath=off", "ls-files", if p.is_kotlin { "*.kt" } else { "*.swift" }], root)?.lines()
+    let parents: Vec<str> = []
+    let seen: Set<str> = Set.new()
+    for s in sources {
+        let parent = s[..std.text.rfind(s, "/") ?? 0].clone()
+        if !parent.is_empty() && seen.insert(parent.clone()) {
+            parents.push(parent)
+        }
+    }
+    let places = some_of(sources, files)
+    places.append_move(some_of(parents, folders))
+    let wrong: Vec<str> = []
+    for query in queries() {
+        let every = run(find(mop, ".", query), root)?.lines()
+        if every.is_empty() {
+            fail Failed { why: "${p.name} has nothing for ${std.text.join(query, " and ")}" }
+        }
+        let alone = run_all([find(mop, place, query) for place in places], root)?
+        for i in 0..places.len() {
+            let place = places[i]
+            let part = [line.clone() for line in every if line.starts_with("$place:") || line.starts_with("$place/")]
+            let different = differences(part, alone[i].lines(), "only in the project", "only on its own")
+            if !different.is_empty() {
+                wrong.push("${p.name}: mop find '$place' '${std.text.join(query, "' '")}'\n${std.text.join(different, "\n")}")
+            }
+        }
+    }
+    if !wrong.is_empty() {
+        fail Failed { why: std.text.join(wrong, "\n") }
+    }
+    "${p.name}: ${places.len()} places"
+}
+
+/// What findings and calls are different from the base. That can be the point of a change, so it's only reported.
+pub fn Project.changes_since(p: Project, cache: str, base: str, mop: str) -> str needs { std.sys.Fs, std.sys.Process } fails { Failed, Skipped, std.sys.IoError } {
+    let root = p.ready(cache)?
+    let (findings, calls): (u64, u64) = (0, 0)
+    let text = ""
+    for query in queries() {
+        let different = differences(run(find(base, ".", query), root)?.lines(), run(find(mop, ".", query), root)?.lines(), "before", "after")
+        findings += different.len()
+        text.push("${std.text.join(query, " and ")}: ${different.len()}\n${std.text.join(different, "\n")}\n")
+    }
+    let now = run([mop.clone(), "facts", ".", "--calls"], root)?.lines()
+    if now.is_empty() {
+        fail Failed { why: "mop lists no calls in ${p.name}" }
+    }
+    let different = differences(run([base.clone(), "facts", ".", "--calls"], root)?.lines(), now, "before", "after")
+    calls = different.len()
+    text.push("calls: $calls\n${std.text.join(different, "\n")}\n")
+    std.sys.write_text("$OUT/${p.name}-changes.txt", text)?
+    if findings + calls == 0 { "${p.name}: the same" } else { "${p.name}: $findings lines of findings and $calls of calls differ" }
+}
+
+/// Compares our parser with the compiler's own.
+pub fn Project.check_parser(p: Project, cache: str) -> str needs { std.sys.Fs, std.sys.Process } fails { Failed, Skipped, std.sys.IoError } {
+    let root = p.ready(cache)?
+    let language = if p.is_kotlin { "kotlin" } else { "swift" }
+    // Says it can't be started when it isn't there.
+    let _ = run(if p.is_kotlin { ["java", "-version"] } else { ["xcrun", "--version"] })?
+    let said = run(["sh", "languages/$language/compare/run.sh", root])?
+    if !said.contains(" facts, 0 missing, 0 extra") || !said.contains(" 0 not noticed") || said.contains(" 0 facts") {
+        fail Failed { why: "${p.name} is read differently. The details are in languages/$language/compare/out.\n$said" }
+    }
+    "${p.name}: ${said[13..said.find(" facts") ?? 13].trim()} facts"
+}

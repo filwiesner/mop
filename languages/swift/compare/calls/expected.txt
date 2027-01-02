@@ -1,6 +1,6 @@
-# What the compiler says each call is to. `python3 verify calls --refresh` writes this.
+# What the compiler says each call is to. `blood run mop.checks.main -- calls --refresh` writes this.
 compiler	Swift version 6.4.2 (swiftlang-6.4.2.1.9 clang-2100.4.1.1)
-tools	35af8ab44122eb68
+tools	274b9ccd7c3ebe02
 folder	aliases	c3a33cc32abbf863
 a.swift:5:3	-	a.swift 4:10
 a.swift:5:7	-	b.swift 2:8

@@ -5,27 +5,26 @@ Set `MOP` to this folder.
 
 ## Type resolution
 
-For a change to mop, `python3 verify quick --only benchmark --cases hit full-calls` builds the branch and its base the same
-way and runs the first script below with both. `--sizes` and `--runs` say how many unrelated files there are and how often it
-measures. [Checking a change](../development.md#checking-a-change) has more.
+For a change to mop, `blood run mop.checks.main -- quick --only benchmark --cases hit,full-calls` builds the branch and
+its base the same way and runs the first script below with both. `--sizes` and `--runs` say how many unrelated files
+there are and how often it measures. [Checking a change](../development.md#checking-a-change) has more.
 
 Run `python3 "$MOP/call_results.py" ./mop-before ./mop-after` to time `mop find` on a single file, and on the whole
-project in the `full-` rows, as unrelated Kotlin and Swift files are added. For each binary it gives the median of 15 runs
-in milliseconds, including startup, the median peak memory in MB, and how many properties it found. The binaries take turns on
-the same files. It stops when the last one finds something wrong, and says when another one finds something else. `opens` is a
-control: a type that could be an alias, which also takes opening every other file. `--cases`, `--sizes` and `--runs` select
-what to measure, and `--help` lists the cases.
+project in the `full-` rows, as unrelated Kotlin and Swift files are added. For each binary it gives the median of 15
+runs in milliseconds, including startup, the median peak memory in MB, and how many properties it found. The binaries
+take turns on the same files. It stops when the last one finds something wrong, and says when another one finds
+something else. `opens` is a control: a type that could be an alias, which also takes opening every other file.
+`--cases`, `--sizes` and `--runs` select what to measure, and `--help` lists the cases.
 
-Two builds of the same code can differ by 0.7 MB and a few percent, because the binary is laid out differently. Instructions
-are steadier than time: `/usr/bin/time -l` shows them on a Mac.
+Two builds of the same code can differ by 0.7 MB and a few percent, because the binary is laid out differently.
+Instructions are steadier than time: `/usr/bin/time -l` shows them on a Mac.
 
-Run `python3 "$MOP/type_resolution.py" ./mop-before ./mop-after` with release binaries that resolve aliases.
-It checks the exact findings and reports median wall time in milliseconds over five runs after warm-up.
-In Swift, the same generic aliases are declared inside structs, in extensions, then in extensions with the same alias
-name on every struct. It also times properties that use an alias by its unqualified name, in Swift structs and in Kotlin
-classes (the `kotlin-` rows), once with the same alias name in every type and once with a unique name in each.
-`--cases` selects some of them.
-Each row is a single generated Swift or Kotlin file with one use per alias.
+Run `python3 "$MOP/type_resolution.py" ./mop-before ./mop-after` with release binaries that resolve aliases. It checks
+the exact findings and reports median wall time in milliseconds over five runs after warm-up. In Swift, the same generic
+aliases are declared inside structs, in extensions, then in extensions with the same alias name on every struct. It also
+times properties that use an alias by its unqualified name, in Swift structs and in Kotlin classes (the `kotlin-` rows),
+once with the same alias name in every type and once with a unique name in each. `--cases` selects some of them. Each
+row is a single generated Swift or Kotlin file with one use per alias.
 
 Add `--inherited` on macOS to run a separate regression check instead, which reports median wall time and peak memory
 (resident set size) per `mop find` process. A base class declares 200, 400 or 800 aliases and as many classes extend

@@ -1,0 +1,310 @@
+namespace mop.checks
+
+// Compares which function mop says each call is to with what the compilers say, for the projects in
+// `languages/*/compare/calls`. The compilers' answers are in `expected.txt` next to those, with what they were made from.
+// mop always runs again.
+
+pub struct Language {
+    name: str
+    /// The folder with the scripts that ask the compiler, and with `calls`.
+    compare: str
+    /// What decides the compiler's answers, apart from the code.
+    tools: Vec<str>
+}
+
+/// The compiler's answers. Each is the file and place of a call, its name, and the file and place of the function, or
+/// `outside` for one in a library.
+pub struct Saved {
+    compiler: str = ""
+    tools: str = ""
+    folders: Vec<SavedFolder> = []
+}
+
+pub struct SavedFolder {
+    name: str
+    code: str
+    calls: Vec<str> = []
+}
+
+pub struct Compared {
+    right: u64 = 0
+    wrong: Vec<str> = []
+    unresolved: Vec<str> = []
+}
+
+pub fn languages(root: str) -> Vec<Language> {
+    [
+        Language { name: "kotlin", compare: std.path.join(root, "languages/kotlin/compare"), tools: ["Calls.java", "calls.sh", "jars.sh"] }
+        Language { name: "swift", compare: std.path.join(root, "languages/swift/compare"), tools: ["calls.sh"] }
+    ]
+}
+
+fn Language.file(l: Language, name: str) -> str {
+    std.path.join(l.compare, "calls/$name")
+}
+
+pub fn Language.folders(l: Language) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    [e.name.clone() for e in std.sys.Fs.list(std.path.join(l.compare, "calls"))? if e.kind == .Dir]
+}
+
+/// Which compiler would answer now, or nothing when there isn't one.
+pub fn Language.compiler(l: Language) -> str needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.Malformed } {
+    if l.name == "kotlin" {
+        for line in std.sys.Fs.read_text(std.path.join(l.compare, "jars.sh"))?.lines() {
+            if line.starts_with("kotlin=") {
+                return "Kotlin ${line[7..]}"
+            }
+        }
+        return ""
+    }
+    let said = run(["xcrun", "swiftc", "--version"]) catch { Failed { .. } | Skipped { .. } => return "" }
+    for line in said.lines() {
+        if line.contains("Swift version ") {
+            return line[line.find("Swift version ") ?? 0..].trim().clone()
+        }
+    }
+    ""
+}
+
+fn digest(folder: str, names: Vec<str>) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let all = std.crypto.Sha256.new()
+    for name in names {
+        let code = std.sys.Fs.read(std.path.join(folder, name))?
+        all.update(std.bytes.of_str("$name\0${code.len()}\0"))
+        all.update(code)
+    }
+    std.enc.hex_32(all.finish())[..16].clone()
+}
+
+fn Language.code_digest(l: Language, name: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let folder = l.file(name)
+    digest(folder, [e.name.clone() for e in std.sys.Fs.list(folder)? if !e.name.starts_with(".")])?
+}
+
+/// What's in `expected.txt`.
+pub fn Language.saved(l: Language) -> Saved needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let out = Saved {}
+    let path = l.file("expected.txt")
+    if !std.sys.Fs.exists(path)? {
+        return out
+    }
+    for line in std.sys.Fs.read_text(path)?.lines() {
+        let parts = line.split("\t")
+        match parts[0] {
+            "compiler" => out.compiler = parts[1].clone()
+            "tools" => out.tools = parts[1].clone()
+            "folder" => out.folders.push(SavedFolder { name: parts[1].clone(), code: parts[2].clone() })
+            _ => if !line.starts_with("#") && !out.folders.is_empty() {
+                let at = out.folders.len() - 1
+                out.folders[at].calls.push(line.clone())
+            }
+        }
+    }
+    out
+}
+
+priv fn Saved.folder(s: Saved, name: str) -> Option<view SavedFolder> {
+    for i in 0..s.folders.len() {
+        if s.folders[i].name == name {
+            return s.folders.get_view(i)
+        }
+    }
+    .None
+}
+
+/// Why answers can't be used anymore, by folder. `compiler` is the one that would answer now, if there is one.
+pub fn Language.stale(l: Language, saved: Saved, compiler: str) -> Vec<(str, str)> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let everywhere: Vec<str> = []
+    if !compiler.is_empty() && compiler != saved.compiler {
+        everywhere.push("the compiler is $compiler and was ${if saved.compiler.is_empty() { "never asked" } else { saved.compiler }}")
+    }
+    if digest(l.compare, l.tools)? != saved.tools {
+        everywhere.push("the scripts that ask the compiler changed")
+    }
+    let out: Vec<(str, str)> = []
+    let folders = l.folders()?
+    for name in folders {
+        let why = everywhere.clone()
+        if saved.folder(name) is .Some(f) {
+            if f.code != l.code_digest(name)? {
+                why.push("its code changed")
+            }
+        } else {
+            why.push("it's new")
+        }
+        if !why.is_empty() {
+            out.push((name.clone(), std.text.join(why, " and ")))
+        }
+    }
+    for f in saved.folders {
+        if !folders.contains(f.name) {
+            out.push((f.name.clone(), "it's gone"))
+        }
+    }
+    out
+}
+
+/// Asks the compiler about these folders.
+priv fn Language.ask(l: Language, names: Vec<str>) -> Vec<SavedFolder> needs { std.sys.Fs, std.sys.Process } fails { Failed, Skipped, std.sys.IoError, std.Malformed } {
+    if l.name == "kotlin" {
+        let _ = run(["javac", "-version"])?
+    } else if l.compiler()?.is_empty() {
+        fail Skipped { why: "Swift needs a Mac with Xcode" }
+    }
+    let out = "$OUT/answers/${l.name}"
+    std.sys.Fs.remove_tree(out)?
+    std.sys.Fs.make_dir_all(out)?
+    let argv: Vec<str> = ["sh", std.path.join(l.compare, "calls.sh"), out.clone()]
+    argv.append_move([l.file(n) for n in names])
+    let _ = run(argv)?
+    let answers: Vec<SavedFolder> = []
+    for name in names {
+        // By file, line and column.
+        let sorted: Vec<(str, str)> = []
+        for line in std.sys.Fs.read_text("$out/$name.official")?.lines() {
+            let parts = line.split("\t")
+            let at = parts[1].split(":")
+            sorted.push(("${parts[0]} ${padded(at[0])} ${padded(at[1])} ${parts[2]} ${parts[3]}", "${parts[0]}:${parts[1]}\t${parts[2]}\t${parts[3]}"))
+        }
+        if sorted.is_empty() {
+            fail Failed { why: "The compiler says nothing about ${l.name}/$name" }
+        }
+        sorted.sort()
+        let calls: Vec<str> = []
+        for (_, call) in sorted {
+            if calls.is_empty() || calls[calls.len() - 1] != call {
+                calls.push(call.clone())
+            }
+        }
+        answers.push(SavedFolder { name: name.clone(), code: l.code_digest(name)?, calls })
+    }
+    answers
+}
+
+priv fn padded(number: str) -> str {
+    "${"00000000"[std.num.min(number.len(), 8)..]}$number"
+}
+
+/// Asks the compiler about what changed, and keeps the other answers.
+pub fn Language.refresh(l: Language) -> str needs { std.sys.Fs, std.sys.Process } fails { Failed, Skipped, std.sys.IoError, std.Malformed } {
+    let saved = l.saved()?
+    let compiler = l.compiler()?
+    let stale = l.stale(saved, compiler)?
+    if stale.is_empty() {
+        return "${l.name}: nothing changed"
+    }
+    if compiler.is_empty() {
+        fail Skipped { why: "Swift needs a Mac with Xcode" }
+    }
+    let folders = l.folders()?
+    let names = [name.clone() for (name, _) in stale if folders.contains(name)]
+    let asked = Saved { folders: if names.is_empty() { [] } else { l.ask(names)? } }
+    let text = "# What the compiler says each call is to. `blood run mop.checks.main -- calls --refresh` writes this.\ncompiler\t$compiler\ntools\t${digest(l.compare, l.tools)?}\n"
+    for name in folders {
+        let from: view Saved = if names.contains(name) { asked } else { saved }
+        if from.folder(name) is .Some(f) {
+            text.push("folder\t$name\t${f.code}\n${std.text.join(f.calls, "\n")}\n")
+        }
+    }
+    std.sys.write_text(l.file("expected.txt"), text)?
+    "${l.name}: ${if names.is_empty() { "removed what is gone" } else { std.text.join(names, ", ") }}"
+}
+
+/// Asks the compiler about everything again, and compares that with `expected.txt`.
+pub fn Language.ask_again(l: Language) -> str needs { std.sys.Fs, std.sys.Process } fails { Failed, Skipped, std.sys.IoError, std.Malformed } {
+    let saved = l.saved()?
+    let wrong: Vec<str> = []
+    let count: u64 = 0
+    for now in l.ask(l.folders()?)? {
+        count += now.calls.len()
+        let before: Vec<str> = if saved.folder(now.name) is .Some(f) { f.calls.clone() } else { [] }
+        wrong.append_move(["${d.replace("\t", " ")} (${now.name})" for d in differences(before, now.calls, "only in expected.txt", "only from the compiler")])
+    }
+    if !wrong.is_empty() {
+        fail Failed { why: "expected.txt isn't what ${l.name}'s compiler says:\n${std.text.join(wrong, "\n")}" }
+    }
+    "${l.name}: $count answers of ${l.compiler()?}"
+}
+
+fn file_name(path: str) -> str {
+    let parts = path.split("/")
+    parts[parts.len() - 1].clone()
+}
+
+/// Compares what `mop facts` and `mop facts --calls` print with the compiler's answers.
+pub fn compare_calls(facts: str, calls: str, official: Vec<str>) -> Compared {
+    let functions: Set<str> = Set.new()
+    for line in facts.lines() {
+        let parts = line.split("\t")
+        if parts.len() > 2 && parts[2] == "function" {
+            let _ = functions.insert("${file_name(parts[0])} ${parts[1]}")
+        }
+    }
+    let targets: Map<str, str> = Map.new()
+    for line in official {
+        let parts = line.split("\t")
+        targets.insert(parts[0].clone(), parts[2].clone())
+    }
+    let out = Compared {}
+    for line in calls.lines() {
+        let parts = line.split("\t")
+        let place = "${file_name(parts[0])}:${parts[1]}"
+        let said = file_name(parts[3])
+        let target = targets.lookup(place) ?? "outside"
+        let note = "$place ${parts[2]}: it is to $target, and mop says $said"
+        if said == "ambiguous" || said == "unknown" {
+            // Calls of parameters and properties aren't about functions.
+            if functions.contains(target) {
+                out.unresolved.push(note)
+            }
+        } else if said == target {
+            out.right += 1
+        } else {
+            out.wrong.push(note)
+        }
+    }
+    out
+}
+
+/// Compares mop with `expected.txt`, for these folders or all of them. With `accepts`, what it doesn't resolve is saved.
+pub fn Language.check(l: Language, mop: str, only: Vec<str>, accepts: bool) -> Said needs { std.sys.Fs, std.sys.Process } fails { Failed, Skipped, std.sys.IoError, std.Malformed } {
+    let saved = l.saved()?
+    let compiler = l.compiler()?
+    let stale = l.stale(saved, compiler)?
+    if !stale.is_empty() {
+        let why = std.text.join(["  $name: $reason" for (name, reason) in stale], "\n")
+        fail Failed { why: "The compiler has to be asked again about these in ${l.name}:\n$why\nRun `blood run mop.checks.main -- calls ${l.name} --refresh`, and check what that changes." }
+    }
+    let all = Compared {}
+    for name in if only.is_empty() { l.folders()? } else { only.clone() } {
+        let .Some(folder) = saved.folder(name) else {
+            fail Failed { why: "${l.name} has no $name. It has: ${std.text.join(l.folders()?, " ")}" }
+        }
+        let path = l.file(name)
+        let one = compare_calls(run([mop.clone(), "facts", path.clone()])?, run([mop.clone(), "facts", path.clone(), "--calls"])?, folder.calls)
+        all.right += one.right
+        all.wrong.append_move(["  $name/$w" for w in one.wrong])
+        all.unresolved.append_move(["$name/$u" for u in one.unresolved])
+    }
+    if !all.wrong.is_empty() {
+        fail Failed { why: "mop picks the wrong function in ${l.name}:\n${std.text.join(all.wrong, "\n")}" }
+    }
+    if all.right == 0 {
+        fail Failed { why: "mop resolves nothing in ${l.name}" }
+    }
+    let list = l.file("unresolved.txt")
+    if accepts && only.is_empty() {
+        std.sys.write_text(list, "${std.text.join(all.unresolved, "\n")}\n")?
+    }
+    let known = [u.clone() for u in std.sys.Fs.read_text(list)?.lines() if only.is_empty() || only.contains(u.split("/")[0])]
+    let changes = differences(known, all.unresolved, "resolved or gone", "not resolved anymore, or new")
+    let out = Said { detail: "${l.name}: ${all.right} right, 0 wrong, ${all.unresolved.len()} not resolved" }
+    if !changes.is_empty() {
+        out.detail.push(" (${changes.len()} changed)")
+        out.notes = "Calls that ${l.name}'s unresolved.txt doesn't have right:\n${std.text.join(changes, "\n")}\nIf that's fine, run `blood run mop.checks.main -- calls ${l.name} --accept`.\n"
+    }
+    if compiler.is_empty() {
+        out.detail.push(", no compiler here to compare versions with")
+    }
+    out
+}

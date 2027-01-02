@@ -4,5 +4,4 @@
 /languages/kotlin/compare/lib/
 /languages/kotlin/compare/out/
 /languages/swift/compare/out/
-/.verify/
-__pycache__/
+/.checks/
